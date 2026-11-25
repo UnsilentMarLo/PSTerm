@@ -510,6 +510,34 @@ try {
         }
         finally { $frm.Close(); $frm.Dispose() }
     }
+    Test-Case 'a selection stays on its text while the buffer scrolls and drops old lines' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        $frm = New-Object System.Windows.Forms.Form; $frm.Controls.Add($term); $frm.Show(); Pump 200
+        try {
+            $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+            $chunk = (1..500 | ForEach-Object { "filler line $_" }) -join "`r`n"
+            for ($i = 0; $i -lt 11; $i++) { $term.Feed($chunk + "`r`n") }       # the 5000-line buffer is full
+            $term.Feed("MARKER")
+            $t = $term.Terminal
+            $abs = $t.Screen.TotalLines - $t.Rows + $t.CursorY
+            $term.GetType().GetMethod('SelectWordAt', $flags).Invoke($term, @($abs, 0))
+            Assert-Equal 'MARKER' $term.GetSelectedText() 'the selection was wrong before anything scrolled'
+            for ($i = 0; $i -lt 2; $i++) { $term.Feed("`r`n" + $chunk) }          # 1000 more lines: every old line moves up
+            Assert-Equal 'MARKER' $term.GetSelectedText() 'the selection moved off its text'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+    Test-Case 'closing a tab to the left of the selected one keeps the same tab selected' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $a = $strip.Add('a', $null); $b = $strip.Add('b', $null); $c = $strip.Add('c', $null)
+        $strip.SelectedIndex = 2
+        $strip.RemoveAt(0)
+        Assert-Equal 1 $strip.SelectedIndex 'the selected index did not follow its tab'
+        Assert-True ([object]::ReferenceEquals($strip.Items[$strip.SelectedIndex], $c)) 'another tab became selected'
+        $strip.RemoveAt(1)
+        Assert-Equal 0 $strip.SelectedIndex 'closing the selected last tab should select the one before it'
+        $strip.Dispose()
+    }
     Test-Case 'an unfocused cursor draws only inside its own cell, so nothing is left behind when it moves' {
         $term = New-Object PSTerm.Render.TerminalControl
         $term.SetFont((New-Object System.Drawing.Font('Consolas', 12)))

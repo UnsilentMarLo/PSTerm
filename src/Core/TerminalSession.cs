@@ -296,7 +296,13 @@ namespace PSTerm
             }
         }
 
-        private static readonly Regex NoiseLine = new Regex(new DeviceDriver().NoisePattern);
+        private static readonly Regex NoiseLine = new Regex(new DeviceDriver().NoisePattern, RegexOptions.None, TimeSpan.FromSeconds(1));
+
+        private static bool NoiseHit(string text)
+        {
+            try { return NoiseLine.IsMatch(text); }
+            catch (RegexMatchTimeoutException) { return false; }
+        }
 
         /// <summary>
         /// True when the device is waiting at a prompt. A device may print a log message
@@ -323,7 +329,7 @@ namespace PSTerm
                         if (k == 0) blankCursor = true;
                         continue;
                     }
-                    if (NoiseLine.IsMatch(line.TrimStart())) { sawMessage = true; continue; }
+                    if (NoiseHit(line.TrimStart())) { sawMessage = true; continue; }
                     if (blankCursor && !sawMessage) return false;
                     return EndsLikePrompt(line);
                 }
@@ -345,7 +351,7 @@ namespace PSTerm
                     string line = screen.GetLineText(row).TrimEnd();
                     if (line.Length == 0) continue;
                     string t = line.TrimStart();
-                    if (NoiseLine.IsMatch(t) || t.StartsWith("%") || t.StartsWith("*")) continue;
+                    if (NoiseHit(t) || t.StartsWith("%") || t.StartsWith("*")) continue;
                     return EndsLikePrompt(line);
                 }
                 return false;
@@ -401,7 +407,7 @@ namespace PSTerm
         {
             ExpectRule rule = new ExpectRule();
             rule.Name = name;
-            rule.Pattern = new Regex(pattern, RegexOptions.IgnoreCase);
+            rule.Pattern = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
             rule.Reply = reply;
             rule.DelayMs = delayMs;
             rule.Once = once;

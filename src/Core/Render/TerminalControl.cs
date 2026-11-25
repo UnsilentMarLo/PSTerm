@@ -201,8 +201,11 @@ namespace PSTerm.Render
         private bool _selecting;
         private bool _hasSelection;
         private bool _rectangularSelection;
-        private int _selAnchorAbs, _selAnchorCol;
-        private int _selEndAbs, _selEndCol;
+        // The selection's rows are "keys": a buffer row plus the number of lines the buffer has dropped from the
+        // top so far. A row's key stays the same while the buffer scrolls and evicts old lines (a plain row
+        // index would move by one for every line that scrolls off, and the selection with it).
+        private long _selAnchorKey; private int _selAnchorCol;
+        private long _selEndKey; private int _selEndCol;
 
         // ---- cursor ---------------------------------------------------------
         private bool _cursorOn = true;
@@ -680,7 +683,7 @@ namespace PSTerm.Render
             lock (_sync)
             {
                 changed = (cols != _term.Cols || rows != _term.Rows);
-                if (changed) _term.Resize(cols, rows);
+                if (changed) { _term.Resize(cols, rows); _hasSelection = false; }   // resizing moves lines in and out of the history
             }
 
             if (changed)
@@ -1553,6 +1556,18 @@ namespace PSTerm.Render
             return true;
         }
 
+        /// <summary>Lines dropped from the top of the active buffer so far. Call with _sync held.</summary>
+        private long EvictedLines()
+        {
+            ScreenBuffer screen = _term.Screen;
+            return screen.ScrolledLines - screen.HistoryCount;
+        }
+
+        private long KeyForScreenRow(int screenRow)
+        {
+            lock (_sync) { return AbsRowFor(screenRow) + EvictedLines(); }
+        }
+
         private int AbsRowFor(int screenRow)
         {
             int history;
@@ -1610,9 +1625,9 @@ namespace PSTerm.Render
             {
                 _selecting = true;
                 _rectangularSelection = (Control.ModifierKeys & System.Windows.Forms.Keys.Alt) != 0;
-                _selAnchorAbs = AbsRowFor(row);
+                _selAnchorKey = KeyForScreenRow(row);
                 _selAnchorCol = col;
-                _selEndAbs = _selAnchorAbs;
+                _selEndKey = _selAnchorKey;
                 _selEndCol = col;
                 _hasSelection = false;
                 InvalidateAll();
@@ -1644,9 +1659,9 @@ namespace PSTerm.Render
             if (e.Y < 0) ScrollLines(1);
             else if (e.Y > ClientSize.Height) ScrollLines(-1);
 
-            _selEndAbs = AbsRowFor(row);
+            _selEndKey = KeyForScreenRow(row);
             _selEndCol = col;
-            _hasSelection = (_selEndAbs != _selAnchorAbs || _selEndCol != _selAnchorCol);
+            _hasSelection = (_selEndKey != _selAnchorKey || _selEndCol != _selAnchorCol);
             InvalidateAll();
         }
 
@@ -1712,8 +1727,9 @@ namespace PSTerm.Render
                 while (start > 0 && IsWordChar(line.Cells[start - 1].Ch)) start--;
                 while (end + 1 < line.Cells.Length && IsWordChar(line.Cells[end + 1].Ch)) end++;
 
-                _selAnchorAbs = abs; _selAnchorCol = start;
-                _selEndAbs = abs; _selEndCol = end + 1;
+                long evicted = EvictedLines();
+                _selAnchorKey = abs + evicted; _selAnchorCol = start;
+                _selEndKey = abs + evicted; _selEndCol = end + 1;
                 _rectangularSelection = false;
                 _hasSelection = true;
             }
@@ -1723,13 +1739,14 @@ namespace PSTerm.Render
 
         private bool IsSelected(int abs, int col)
         {
-            int startAbs = _selAnchorAbs, startCol = _selAnchorCol;
-            int endAbs = _selEndAbs, endCol = _selEndCol;
+            long evicted = EvictedLines();
+            long startAbs = _selAnchorKey - evicted, endAbs = _selEndKey - evicted;
+            int startCol = _selAnchorCol, endCol = _selEndCol;
 
             if (startAbs > endAbs || (startAbs == endAbs && startCol > endCol))
             {
-                int t = startAbs; startAbs = endAbs; endAbs = t;
-                t = startCol; startCol = endCol; endCol = t;
+                long t = startAbs; startAbs = endAbs; endAbs = t;
+                int c = startCol; startCol = endCol; endCol = c;
             }
 
             if (abs < startAbs || abs > endAbs) return false;
@@ -1759,8 +1776,9 @@ namespace PSTerm.Render
             lock (_sync)
             {
                 ScreenBuffer screen = _term.Screen;
-                _selAnchorAbs = 0; _selAnchorCol = 0;
-                _selEndAbs = screen.TotalLines - 1;
+                long evicted = EvictedLines();
+                _selAnchorKey = evicted; _selAnchorCol = 0;
+                _selEndKey = screen.TotalLines - 1 + evicted;
                 _selEndCol = screen.Cols;
                 _rectangularSelection = false;
                 _hasSelection = true;
@@ -1773,8 +1791,17 @@ namespace PSTerm.Render
             if (!_hasSelection) return string.Empty;
             lock (_sync)
             {
-                return _term.Screen.GetText(_selAnchorAbs, _selAnchorCol,
-                                            _selEndAbs, _selEndCol, _rectangularSelection);
+                // Rows that have since been dropped from the buffer are no longer there to copy.
+                long evicted = EvictedLines();
+                long last = _term.Screen.TotalLines - 1;
+                long a = _selAnchorKey - evicted, b = _selEndKey - evicted;
+                if ((a < 0 && b < 0) || (a > last && b > last)) return string.Empty;
+                int aCol = _selAnchorCol, bCol = _selEndCol;
+                if (a < 0) { a = 0; aCol = 0; }
+                if (b < 0) { b = 0; bCol = 0; }
+                if (a > last) { a = last; aCol = _term.Cols; }
+                if (b > last) { b = last; bCol = _term.Cols; }
+                return _term.Screen.GetText((int)a, aCol, (int)b, bCol, _rectangularSelection);
             }
         }
 

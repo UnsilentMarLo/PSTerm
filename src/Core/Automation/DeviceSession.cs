@@ -102,6 +102,15 @@ namespace PSTerm.Automation
 
     public sealed class DeviceSession : IDisposable
     {
+        // A pattern from a driver file that backtracks badly must cost a moment, not hang the reader thread.
+        private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(1);
+
+        private static bool Hit(Regex rx, string text)
+        {
+            try { return rx.IsMatch(text); }
+            catch (RegexMatchTimeoutException) { return false; }
+        }
+
         private readonly ITerminalBackend _backend;
         private readonly StreamDecoder _decoder;
         private readonly DeviceDriver _driver;
@@ -129,20 +138,20 @@ namespace PSTerm.Automation
             _driver = driver ?? new DeviceDriver();
             _decoder = new StreamDecoder(encoding);
 
-            RegexOptions o = RegexOptions.IgnoreCase;
-            _noise = new Regex(_driver.NoisePattern, RegexOptions.None);
-            _prompt = new Regex(_driver.PromptPattern, o);
-            _user = new Regex(_driver.UserPromptPattern, o);
-            _privileged = new Regex(_driver.PrivilegedPromptPattern, o);
-            _config = new Regex(_driver.ConfigPromptPattern, o);
-            _pager = new Regex(_driver.PagerPattern, o);
-            _error = new Regex(_driver.ErrorPattern, RegexOptions.None);
-            _confirm = new Regex(_driver.ConfirmPattern, o);
-            _yesNo = new Regex(_driver.YesNoPattern, o);
-            _passwordPrompt = new Regex(_driver.PasswordPromptPattern, o);
-            _userPrompt = new Regex(_driver.UserNamePromptPattern, o);
-            _readOnlyAllow = new Regex(_driver.ReadOnlyPattern, o);
-            _readOnlyDeny = new Regex(_driver.ReadOnlyDenyPattern, RegexOptions.IgnoreCase);
+            RegexOptions o = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+            _noise = new Regex(_driver.NoisePattern, RegexOptions.None, MatchTimeout);
+            _prompt = new Regex(_driver.PromptPattern, o, MatchTimeout);
+            _user = new Regex(_driver.UserPromptPattern, o, MatchTimeout);
+            _privileged = new Regex(_driver.PrivilegedPromptPattern, o, MatchTimeout);
+            _config = new Regex(_driver.ConfigPromptPattern, o, MatchTimeout);
+            _pager = new Regex(_driver.PagerPattern, o, MatchTimeout);
+            _error = new Regex(_driver.ErrorPattern, RegexOptions.None, MatchTimeout);
+            _confirm = new Regex(_driver.ConfirmPattern, o, MatchTimeout);
+            _yesNo = new Regex(_driver.YesNoPattern, o, MatchTimeout);
+            _passwordPrompt = new Regex(_driver.PasswordPromptPattern, o, MatchTimeout);
+            _userPrompt = new Regex(_driver.UserNamePromptPattern, o, MatchTimeout);
+            _readOnlyAllow = new Regex(_driver.ReadOnlyPattern, o, MatchTimeout);
+            _readOnlyDeny = new Regex(_driver.ReadOnlyDenyPattern, RegexOptions.IgnoreCase, MatchTimeout);
 
             _backend.DataReceived += OnData;
             _backend.Closed += OnClosed;
@@ -161,13 +170,13 @@ namespace PSTerm.Automation
             lock (_gate)
             {
                 string pending = _assembler.Pending.Trim();
-                if (pending.Length > 0 && !_noise.IsMatch(pending)) return pending;
+                if (pending.Length > 0 && !Hit(_noise, pending)) return pending;
 
                 for (int i = _lines.Count - 1; i >= 0 && i >= _lines.Count - 12; i--)
                 {
                     string line = _lines[i].Trim();
-                    if (line.Length == 0 || _noise.IsMatch(line)) continue;
-                    return _prompt.IsMatch(line) ? line : "";
+                    if (line.Length == 0 || Hit(_noise, line)) continue;
+                    return Hit(_prompt, line) ? line : "";
                 }
                 return pending;
             }
@@ -184,11 +193,11 @@ namespace PSTerm.Automation
             {
                 string pending = _assembler.Pending.Trim();
                 index = _lines.Count;
-                if (pending.Length > 0 && !_noise.IsMatch(pending)) return pending;
+                if (pending.Length > 0 && !Hit(_noise, pending)) return pending;
                 for (int i = _lines.Count - 1; i >= 0 && i >= _lines.Count - 12; i--)
                 {
                     string line = _lines[i].Trim();
-                    if (line.Length == 0 || _noise.IsMatch(line)) continue;
+                    if (line.Length == 0 || Hit(_noise, line)) continue;
                     index = i;
                     return line;
                 }
@@ -207,9 +216,9 @@ namespace PSTerm.Automation
             {
                 string p = Prompt;
                 if (p.Length == 0) return "Unknown";
-                if (_config.IsMatch(p)) return "Config";
-                if (_privileged.IsMatch(p)) return "Privileged";
-                if (_user.IsMatch(p)) return "User";
+                if (Hit(_config, p)) return "Config";
+                if (Hit(_privileged, p)) return "Privileged";
+                if (Hit(_user, p)) return "User";
                 return "Unknown";
             }
         }
@@ -276,7 +285,7 @@ namespace PSTerm.Automation
         public bool CommandIsReadOnly(string command)
         {
             if (command == null) return false;
-            if (!_readOnlyAllow.IsMatch(command) || _readOnlyDeny.IsMatch(command)) return false;
+            if (!Hit(_readOnlyAllow, command) || Hit(_readOnlyDeny, command)) return false;
             foreach (char c in command) { if (c < ' ' || c > '~') return false; }
 
             int bar = command.IndexOf('|');
@@ -362,8 +371,8 @@ namespace PSTerm.Automation
                 if (autoConfirm) question = LastRealLine(out questionIndex);
                 if (autoConfirm && quiet >= 150 && questionIndex != answeredIndex)
                 {
-                    if (_confirm.IsMatch(question)) { answeredIndex = questionIndex; Write("\r"); WaitForChange(400); continue; }
-                    if (_yesNo.IsMatch(question)) { answeredIndex = questionIndex; Write(yesNoReply + "\r"); WaitForChange(400); continue; }
+                    if (Hit(_confirm, question)) { answeredIndex = questionIndex; Write("\r"); WaitForChange(400); continue; }
+                    if (Hit(_yesNo, question)) { answeredIndex = questionIndex; Write(yesNoReply + "\r"); WaitForChange(400); continue; }
                 }
 
                 // Some commands (reload in N) answer a confirmation with a banner and do not draw
@@ -392,7 +401,7 @@ namespace PSTerm.Automation
 
                 // A prompt ends the command only once the device has stopped talking.
                 string effective = EffectivePrompt();
-                if (quiet >= 120 && effective.Length > 0 && _prompt.IsMatch(effective)) return true;
+                if (quiet >= 120 && effective.Length > 0 && Hit(_prompt, effective)) return true;
 
                 WaitForChange(50);
             }
@@ -438,16 +447,16 @@ namespace PSTerm.Automation
 
                 // A question left unanswered by whoever was here before. "No" is the answer that
                 // changes nothing.
-                if ((_yesNo.IsMatch(pending) || _confirm.IsMatch(pending)) && !answeredLeftover)
+                if ((Hit(_yesNo, pending) || Hit(_confirm, pending)) && !answeredLeftover)
                 {
                     // For a [confirm] anything but a bare Enter declines, so "n" cancels.
                     answeredLeftover = true;
-                    Write(_yesNo.IsMatch(pending) ? "no\r" : "n\r");
+                    Write(Hit(_yesNo, pending) ? "no\r" : "n\r");
                     WaitForChange(400);
                     continue;
                 }
 
-                if (_passwordPrompt.IsMatch(pending))
+                if (Hit(_passwordPrompt, pending))
                 {
                     if (!sentPassword && !enableAsked)
                     {
@@ -463,14 +472,14 @@ namespace PSTerm.Automation
                     return enableAsked ? "The enable password was refused." : "The password was refused.";
                 }
 
-                if (_userPrompt.IsMatch(pending) && !sentUser && !string.IsNullOrEmpty(user))
+                if (Hit(_userPrompt, pending) && !sentUser && !string.IsNullOrEmpty(user))
                 {
                     sentUser = true; Write(user + "\r"); WaitForChange(300); continue;
                 }
 
-                if (_prompt.IsMatch(pending))
+                if (Hit(_prompt, pending))
                 {
-                    if (enter && !enableAsked && _user.IsMatch(pending))
+                    if (enter && !enableAsked && Hit(_user, pending))
                     {
                         enableAsked = true;
                         Write(_driver.EnableCommand + "\r");
@@ -560,8 +569,8 @@ namespace PSTerm.Automation
 
             foreach (string line in result.Lines)
             {
-                if (_noise.IsMatch(line.Trim())) result.NoiseSeen = true;
-                if (result.Error.Length == 0 && _error.IsMatch(line)) result.Error = line.Trim();
+                if (Hit(_noise, line.Trim())) result.NoiseSeen = true;
+                if (result.Error.Length == 0 && Hit(_error, line)) result.Error = line.Trim();
             }
 
             // Output is trimmed of the blank lines a device puts around it.

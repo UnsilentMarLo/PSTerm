@@ -77,6 +77,7 @@ namespace PSTerm.Backends
         private Thread _readerThread;
         private Timer _keepAliveTimer;
         private volatile bool _closing;
+        private int _tornDown;            // the sockets and the timer are released once, whoever closed first
         private int _closeRaised;
 
         private int _cols = 80;
@@ -179,6 +180,7 @@ namespace PSTerm.Backends
             {
                 int period = _settings.KeepAliveSeconds * 1000;
                 _keepAliveTimer = new Timer(OnKeepAlive, null, period, period);
+                if (_tornDown != 0) { try { _keepAliveTimer.Dispose(); } catch (Exception) { } _keepAliveTimer = null; }
             }
 
             RaiseConnected("Connected to " + _settings.Host + ":" + _settings.Port.ToString());
@@ -201,6 +203,9 @@ namespace PSTerm.Backends
             client.EndConnect(ar);
 
             _stream = client.GetStream();
+            // A peer that stops acknowledging (cable pulled, half-open link) must not hold the thread that
+            // types or pastes for the minutes TCP takes to give up; a timed-out write ends the session.
+            _stream.WriteTimeout = 5000;
         }
 
         /// <summary>
@@ -553,9 +558,12 @@ namespace PSTerm.Backends
         {
             if (cols > 0) _cols = cols;
             if (rows > 0) _rows = rows;
-            // SendWindowSize already declines unless NAWS was agreed, and writing
-            // with no socket is a no-op, so no connection check is needed here.
-            SendWindowSize();
+            // SendWindowSize declines unless NAWS was agreed. After the link has gone the write would throw
+            // into whoever resized the window, on every resize: nothing is sent then.
+            if (_testCapture == null && !IsConnected) return;
+            try { SendWindowSize(); }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
         }
 
         // =====================================================================
@@ -564,7 +572,9 @@ namespace PSTerm.Backends
 
         public void Disconnect()
         {
-            if (_closing) return;
+            // The link may already be closed (the peer hung up and RaiseClosed ran): the sockets and the
+            // timer still have to be let go of, so this is gated by its own flag, not by _closing.
+            if (Interlocked.Exchange(ref _tornDown, 1) != 0) return;
             _closing = true;
 
             if (_keepAliveTimer != null)
@@ -576,7 +586,7 @@ namespace PSTerm.Backends
             try { if (_stream != null) _stream.Close(); } catch (Exception) { }
             try { if (_client != null) _client.Close(); } catch (Exception) { }
 
-            if (_readerThread != null && _readerThread.IsAlive)
+            if (_readerThread != null && _readerThread.IsAlive && _readerThread != Thread.CurrentThread)
                 _readerThread.Join(1000);
 
             RaiseClosed(null, null);

@@ -25,6 +25,10 @@ namespace PSTerm.Io
 {
     public sealed class LineAssembler
     {
+        // No real line is longer. The cap is what stops a stream with no line ends, or a few bytes of
+        // cursor-forward sequences, from growing the line (and the work done on it) without limit.
+        private const int MaxLine = 4096;
+
         private readonly List<char> _cells = new List<char>(160);
         private int _col;
         // Cells before this index were already handed out as a partial line, so
@@ -156,7 +160,7 @@ namespace PSTerm.Io
                 case '\t':
                     {
                         int next = ((_col / 8) + 1) * 8;
-                        while (_col < next) Put(' ');
+                        while (_col < next && _col < MaxLine) Put(' ');
                         return;
                     }
             }
@@ -167,6 +171,7 @@ namespace PSTerm.Io
 
         private void Put(char c)
         {
+            if (_col >= MaxLine) return;
             if (_cells.Count == 0 && _lineStart == DateTime.MinValue) _lineStart = DateTime.Now;
             while (_cells.Count < _col) _cells.Add(' ');
             if (_col < _cells.Count) _cells[_col] = c; else _cells.Add(c);
@@ -197,7 +202,7 @@ namespace PSTerm.Io
                 case 'C': // cursor forward
                     {
                         int n = Math.Max(1, p[0]);
-                        while (n-- > 0) { Pad(); _col++; }
+                        while (n-- > 0 && _col < MaxLine) { Pad(); _col++; }
                         break;
                     }
                 case 'D': // cursor back
@@ -231,8 +236,12 @@ namespace PSTerm.Io
                 case '@': // insert blanks
                     {
                         int n = Math.Max(1, p[0]);
+                        if (_col >= MaxLine) break;
                         Pad();
-                        for (int i = 0; i < n; i++) _cells.Insert(_col, ' ');
+                        // Insert in one go (a loop of single inserts is quadratic), and never past the cap.
+                        n = Math.Min(n, MaxLine - _col);
+                        _cells.InsertRange(_col, new string(' ', n));
+                        if (_cells.Count > MaxLine) _cells.RemoveRange(MaxLine, _cells.Count - MaxLine);
                         break;
                     }
             }

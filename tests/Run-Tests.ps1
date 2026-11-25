@@ -374,6 +374,64 @@ Test-Case 'SGR 48;2 colon sub-parameter form does not corrupt the screen' {
     Assert-Equal 'X' (Get-Row $t 0)
 }
 
+Test-Case 'SGR colon forms: undercurl is an underline only, truecolor keeps its values, the underline colour is ignored' {
+    $t = New-Term
+    $underline = [int][PSTerm.Vt.CellFlags]::Underline; $italic = [int][PSTerm.Vt.CellFlags]::Italic
+    Write-Term $t "$ESC[4:3mA$ESC[0m"
+    $c = $t.Screen.GetCell(0, 0)
+    Assert-True (([int]$c.Flags -band $underline) -ne 0) 'no underline'
+    Assert-True (([int]$c.Flags -band $italic) -eq 0) 'italic came with it'
+    $t = New-Term
+    Write-Term $t "$ESC[38:2::10:20:30mX$ESC[38:2:40:50:60mY$ESC[38:5:196mZ"
+    $x = $t.Screen.GetCell(0, 0); $y = $t.Screen.GetCell(0, 1); $z = $t.Screen.GetCell(0, 2)
+    Assert-True ($x.Fg.IsRgb -and $x.Fg.R -eq 10 -and $x.Fg.G -eq 20 -and $x.Fg.B -eq 30) 'with a colour space slot'
+    Assert-True ($y.Fg.IsRgb -and $y.Fg.R -eq 40 -and $y.Fg.G -eq 50 -and $y.Fg.B -eq 60) 'without a colour space slot'
+    Assert-Equal 196 $z.Fg.Index
+    $t = New-Term
+    Write-Term $t "$ESC[58:2::31:32:33mQ"
+    Assert-True $t.Screen.GetCell(0, 0).Fg.IsDefault 'the underline colour changed the foreground'
+}
+
+Test-Case 'private CSI markers other than ? are ignored, not run as ordinary sequences' {
+    $t = New-Term
+    $replies = New-Object System.Collections.ArrayList
+    $t.add_Respond([Action[string]]{ param($s) [void]$replies.Add($s) }.GetNewClosure())
+    Write-Term $t "ab$ESC[>4;2mcd$ESC[>0c$ESC[>1u$ESC[<ue"
+    $flags = [int]$t.Screen.GetCell(0, 2).Flags
+    Assert-Equal 0 $flags 'modifyOtherKeys switched attributes on'
+    Assert-Equal 'abcde' (Get-Row $t 0) 'the cursor moved or text was lost'
+    Assert-Equal 0 $replies.Count "a reply was sent: $($replies -join '|')"
+}
+
+Test-Case 'a huge tab count returns at once' {
+    $t = New-Term -Cols 80
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Write-Term $t "$ESC[999999999I$ESC[999999999Zx"
+    Assert-True ($sw.Elapsed.TotalSeconds -lt 2) "took $($sw.Elapsed.TotalSeconds) s"
+    Assert-Equal 'x' (Get-Row $t 0)
+}
+
+Test-Case 'OSC ended by ESC backslash sets the title and a hyperlink ends cleanly' {
+    $t = New-Term
+    $script:title2 = $null
+    $t.add_TitleChanged([Action[string]]{ param($s) $script:title2 = $s })
+    Write-Term $t "$ESC]0;core-1$ESC\"
+    Assert-Equal 'core-1' $script:title2
+    Write-Term $t "$ESC]8;;http://example.test$ESC\link$ESC]8;;$ESC\plain"
+    Assert-True ($t.Screen.GetCell(0, 0).LinkId -ne 0) 'the link text has no link'
+    Assert-Equal 0 $t.Screen.GetCell(0, 5).LinkId 'text after the link end is still a link'
+}
+
+Test-Case 'a colour query is answered, a colour set is not' {
+    $t = New-Term
+    $replies = New-Object System.Collections.ArrayList
+    $t.add_Respond([Action[string]]{ param($s) [void]$replies.Add($s) }.GetNewClosure())
+    Write-Term $t "$ESC]11;?$([char]7)"
+    Assert-Equal 1 $replies.Count 'the query got no reply'
+    Write-Term $t "$ESC]11;rgb:0000/0000/0000$([char]7)"
+    Assert-Equal 1 $replies.Count 'a set command was answered like a query'
+}
+
 Test-Case 'bright colour codes 90-97 map to the upper palette' {
     $t = New-Term
     Write-Term $t "$ESC[92mX"
@@ -586,6 +644,29 @@ Test-Case 'DSR 5 reports terminal OK' {
 
 # ------------------------------------------------------------ key encoding --
 
+Write-Host "`nLine assembler limits" -ForegroundColor Yellow
+
+Test-Case 'a stream of cursor-forward sequences cannot grow a line without limit' {
+    $la = New-Object PSTerm.Io.LineAssembler
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt 2000; $i++) { $la.Feed("$ESC[10000C$ESC[10000@x", $lines) }
+    $la.Feed("end`n", $lines)
+    Assert-True ($sw.Elapsed.TotalSeconds -lt 10) "took $($sw.Elapsed.TotalSeconds) s"
+    Assert-True ($lines.Count -eq 1) "lines: $($lines.Count)"
+    Assert-True ($lines[0].Length -le 4096) "the line is $($lines[0].Length) characters"
+}
+
+Test-Case 'text with no line end is capped, and the next line is read normally' {
+    $la = New-Object PSTerm.Io.LineAssembler
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $la.Feed(('a' * 200000), $lines)
+    $la.Feed("`nnext`n", $lines)
+    Assert-Equal 2 $lines.Count
+    Assert-True ($lines[0].Length -le 4096) "first line is $($lines[0].Length) characters"
+    Assert-Equal 'next' $lines[1]
+}
+
 Write-Host "`nKey encoding" -ForegroundColor Yellow
 
 $ke = New-Object PSTerm.Vt.KeyEncoder(( New-Object PSTerm.Vt.KeyEncoderSettings ))
@@ -631,6 +712,14 @@ Test-Case 'function keys F1-F4 use SS3, F5+ use CSI tilde' {
     Assert-Equal "${ESC}OP"  ($ke.Encode($K::F1, [char]0, $M::None, $false, $false))
     Assert-Equal "$ESC[15~" ($ke.Encode($K::F5, [char]0, $M::None, $false, $false))
     Assert-Equal "$ESC[24~" ($ke.Encode($K::F12, [char]0, $M::None, $false, $false))
+}
+
+Test-Case 'Linux console function keys F1-F4 are ESC [ [ A..D, not the cursor keys' {
+    $s = New-Object PSTerm.Vt.KeyEncoderSettings
+    $s.FunctionKeys = [PSTerm.Vt.FunctionKeyMode]::LinuxConsole
+    $v = New-Object PSTerm.Vt.KeyEncoder($s)
+    Assert-Equal "$ESC[[A" ($v.Encode($K::F1, [char]0, $M::None, $false, $false))
+    Assert-Equal "$ESC[[D" ($v.Encode($K::F4, [char]0, $M::None, $false, $false))
 }
 
 Test-Case 'VT220 function key mode changes F1-F4' {

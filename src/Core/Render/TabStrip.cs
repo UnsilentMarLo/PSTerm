@@ -162,6 +162,10 @@ namespace PSTerm.Render
             if (index < 0 || index >= _items.Count) return;
             _items.RemoveAt(index);
 
+            // A tab to the left of the selected one went: the selected tab is now one place further left, and
+            // is still the selected tab (closing a background tab must not switch the window to another).
+            if (index < _selectedIndex) _selectedIndex--;
+
             if (_items.Count == 0)
             {
                 _selectedIndex = -1;

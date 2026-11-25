@@ -63,6 +63,7 @@ namespace PSTerm.Vt
 
         private State _state = State.Ground;
         private readonly int[] _params = new int[MaxParams];
+        private readonly bool[] _colon = new bool[MaxParams];   // _colon[i]: parameter i followed a ':' (a sub-parameter), not a ';'
         private int _paramCount;
         private bool _paramPending;       // a digit has been seen for the current param
         private char _prefix;             // CSI private marker: < = > ?
@@ -91,7 +92,7 @@ namespace PSTerm.Vt
             _intermediates.Length = 0;
             _stringBuffer.Length = 0;
             _stringOverflow = false;
-            for (int i = 0; i < MaxParams; i++) _params[i] = -1;
+            for (int i = 0; i < MaxParams; i++) { _params[i] = -1; _colon[i] = false; }
         }
 
         public void Parse(char[] buffer, int offset, int count)
@@ -120,10 +121,12 @@ namespace PSTerm.Vt
             _paramPending = true;
         }
 
-        private void ParamSeparator()
+        private void ParamSeparator() { ParamSeparator(false); }
+
+        private void ParamSeparator(bool subParameter)
         {
             if (_paramCount == 0) _paramCount = 1;
-            if (_paramCount < MaxParams) _paramCount++;
+            if (_paramCount < MaxParams) { _paramCount++; _colon[_paramCount - 1] = subParameter; }
             _paramPending = false;
         }
 
@@ -146,7 +149,7 @@ namespace PSTerm.Vt
                     Clear();
                     return true;
                 case '\x1B': // ESC
-                    if (_state == State.OscString) _sink.OscDispatch(-1, _stringBuffer.ToString());
+                    if (_state == State.OscString) DispatchOsc();   // ESC \ ends an OSC string like BEL and 0x9C do
                     if (_state == State.DcsPassthrough) _sink.DcsUnhook();
                     _state = State.Escape;
                     Clear();
@@ -284,9 +287,9 @@ namespace PSTerm.Vt
                     if (IsC0(ch)) { _sink.Execute(ch); break; }
                     if (IsParamChar(ch)) { ParamDigit(ch); break; }
                     if (ch == ';') { ParamSeparator(); break; }
-                    // Sub-parameters (SGR 38:2:...) are consumed but not split out; the
-                    // colon form is accepted so the sequence does not corrupt the screen.
-                    if (ch == ':') { ParamSeparator(); break; }
+                    // Sub-parameters (SGR 4:3, 38:2::r:g:b) are kept apart from the ';' separated ones;
+                    // DispatchCsi turns them into the plain forms the emulator understands.
+                    if (ch == ':') { ParamSeparator(true); break; }
                     if (IsCsiPrefix(ch)) { _state = State.CsiIgnore; break; }
                     if (IsIntermediate(ch)) { _intermediates.Append(ch); _state = State.CsiIntermediate; break; }
                     if (IsFinal(ch)) { DispatchCsi(ch); break; }
@@ -339,9 +342,49 @@ namespace PSTerm.Vt
             int count = _paramCount;
             // A trailing ';' means one more (empty) parameter.
             if (count > 0 && !_paramPending && _params[count - 1] < 0) { /* keep as omitted */ }
-            _sink.CsiDispatch(_prefix, _params, count, _intermediates.ToString(), final);
+            int[] args = _params;
+            if (final == 'm' && _prefix == '\0' && _intermediates.Length == 0 && count > 1)
+            {
+                bool any = false;
+                for (int i = 1; i < count; i++) { if (_colon[i]) { any = true; break; } }
+                if (any) { args = new int[MaxParams]; count = RewriteSubParameters(_params, count, args); }
+            }
+            _sink.CsiDispatch(_prefix, args, count, _intermediates.ToString(), final);
             _state = State.Ground;
             Clear();
+        }
+
+        /// <summary>
+        /// SGR with ':' sub-parameters, as plain ';' parameters. 38:5:n and 38:2:[space:]r:g:b become the
+        /// usual forms (the colour-space slot is dropped), 4:n becomes 4 or 24, the underline colour
+        /// (58, 59) is ignored, and any other sub-parameter is dropped. Without this ESC[4:3m would
+        /// turn on underline and italic and 38:2::r:g:b would shift every value by one.
+        /// </summary>
+        private int RewriteSubParameters(int[] src, int n, int[] dst)
+        {
+            int o = 0, i = 0;
+            while (i < n)
+            {
+                int j = i + 1;
+                while (j < n && _colon[j]) j++;
+                int head = src[i];
+                int sub = j - i - 1;
+                if (sub == 0) dst[o++] = head;
+                else if (head == 38 || head == 48)
+                {
+                    if (src[i + 1] == 5 && sub >= 2) { dst[o++] = head; dst[o++] = 5; dst[o++] = src[i + 2]; }
+                    else if (src[i + 1] == 2 && sub >= 4)
+                    {
+                        int k = sub >= 5 ? i + 3 : i + 2;
+                        dst[o++] = head; dst[o++] = 2; dst[o++] = src[k]; dst[o++] = src[k + 1]; dst[o++] = src[k + 2];
+                    }
+                }
+                else if (head == 4) dst[o++] = src[i + 1] == 0 ? 24 : 4;
+                else if (head == 58 || head == 59) { }
+                else dst[o++] = head;
+                i = j;
+            }
+            return o;
         }
 
         private void HookDcs(char final)
