@@ -19,8 +19,13 @@ if (`$name -eq '$FailFor') { throw 'simulated connection failure' }
     'show cdp neighbors detail' = "`$prefix-show-cdp-detail.txt"; 'show processes cpu | include CPU' = "`$prefix-show-processes-cpu.txt"
     'show memory statistics' = "`$prefix-show-memory.txt"
     'show interfaces transceiver' = 'synthetic-show-transceiver.txt'; 'show lldp neighbors detail' = 'synthetic-show-lldp-detail.txt'
+    'show interfaces description' = "`$prefix-show-interfaces-description.txt"
+    'show mac address-table address 0011.2233.4455' = "`$prefix-show-mac-0011.2233.4455.txt"
+    'show ip arp 192.168.77.50' = "`$prefix-show-arp-192.168.77.50.txt"
+    'show running-config' = 'synthetic-show-running-config.txt'
 }
 foreach (`$k in `$map.Keys) {
+    if (-not (Test-Path -LiteralPath (Join-Path `$fx `$map[`$k]))) { continue }
     `$t = [System.IO.File]::ReadAllText((Join-Path `$fx `$map[`$k]))
     $Mutate
     `$d.Canned[`$k] = `$t

@@ -1,0 +1,10 @@
+{
+  "title": "Compliance check",
+  "description": "Checks each device's running configuration against a list of rules (HTTP server off, SSH only on the VTY lines, no default SNMP communities, NTP and logging set, ...). Add your own rules in a JSON file.",
+  "version": "1.0",
+  "timeoutSec": 90,
+  "parameters": {
+    "RulesFile": { "label": "Rules file", "tip": "A JSON file of rules. Empty uses the rules that ship with PSTerm (compliance-check\\rules.json)." },
+    "OnlyFailures": { "label": "Only failures" }
+  }
+}

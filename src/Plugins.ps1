@@ -253,6 +253,8 @@ try {
     $session.MakeReadOnly()
     $Ctx.Session = $session
 
+    # The plugin's own folder, for a script that ships a data file next to itself (rules, templates).
+    $PSTermPluginFolder = $Ctx.PluginFolder
     $script = [scriptblock]::Create($Ctx.ScriptText)
     $splat = @{}
     foreach ($k in @($Ctx.Parameter.Keys)) { $splat[$k] = $Ctx.Parameter[$k] }
@@ -394,7 +396,7 @@ function Start-PSTermPluginRun {
         $ctx = [hashtable]::Synchronized(@{
             Profile = $profile; Login = $login; Driver = $driver; Enter = [bool]$Plugin.Enter
             AcceptHostKey = [bool]$AcceptHostKey; ConnectTimeoutSec = [Math]::Min(60, $timeout)
-            Factory = $SessionFactory; ScriptText = $scriptText; Parameter = $values; WantsTarget = $wantsTarget
+            Factory = $SessionFactory; ScriptText = $scriptText; PluginFolder = [string]$Plugin.Folder; Parameter = $values; WantsTarget = $wantsTarget
             TargetInfo = [pscustomobject]@{ Name = [string]$profile.name; Address = [string]$address; Type = [string]$profile.type }
             Status = 'Queued'; StartTick = 0; EndTick = 0; Finished = $false; Error = ''
             Rows = @(); Commands = @(); Session = $null

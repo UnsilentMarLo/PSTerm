@@ -1,0 +1,15 @@
+[
+  { "id": "http-off", "title": "The HTTP server is off", "severity": "high", "type": "absent", "pattern": "^ip http server$", "hint": "Add: no ip http server" },
+  { "id": "https-secure", "title": "No plain HTTP management", "severity": "medium", "type": "absent", "pattern": "^ip http (server|port 80)$", "hint": "Use only ip http secure-server if a web interface is needed." },
+  { "id": "password-encryption", "title": "Passwords are encrypted in the configuration", "severity": "medium", "type": "present", "pattern": "^service password-encryption$", "hint": "Add: service password-encryption" },
+  { "id": "enable-secret", "title": "The enable password is a secret, not a plain password", "severity": "high", "type": "present", "pattern": "^enable secret ", "hint": "Add: enable secret <password>" },
+  { "id": "no-enable-password", "title": "There is no plain 'enable password'", "severity": "high", "type": "absent", "pattern": "^enable password ", "hint": "Remove it: no enable password" },
+  { "id": "ssh-v2", "title": "SSH version 2 only", "severity": "high", "type": "present", "pattern": "^ip ssh version 2$", "hint": "Add: ip ssh version 2" },
+  { "id": "vty-ssh-only", "title": "VTY lines accept SSH only", "severity": "high", "type": "block", "block": "^line vty", "mustHave": "^transport input ssh$", "mustNotHave": "^transport input (all|telnet)", "hint": "Under line vty: transport input ssh" },
+  { "id": "vty-timeout", "title": "VTY lines time out idle sessions", "severity": "low", "type": "block", "block": "^line vty", "mustNotHave": "^exec-timeout 0 0$", "hint": "Do not disable the idle timeout." },
+  { "id": "no-snmp-public", "title": "No SNMP community called public or private", "severity": "high", "type": "absent", "pattern": "^snmp-server community (public|private)\\b", "hint": "Remove the default communities." },
+  { "id": "logging-host", "title": "Log messages go to a server", "severity": "low", "type": "present", "pattern": "^logging (host )?\\d+\\.\\d+\\.\\d+\\.\\d+|^logging host ", "hint": "Add: logging host <server>" },
+  { "id": "ntp", "title": "The clock is set by NTP", "severity": "low", "type": "present", "pattern": "^ntp (server|peer) ", "hint": "Add: ntp server <server>" },
+  { "id": "login-banner", "title": "A login banner is configured", "severity": "low", "type": "present", "pattern": "^banner (login|motd) ", "hint": "Add a login banner." },
+  { "id": "no-telnet-console-aux", "title": "No Telnet allowed on the auxiliary line", "severity": "low", "type": "block", "block": "^line aux", "mustNotHave": "^transport input (all|telnet)", "hint": "transport input none" }
+]

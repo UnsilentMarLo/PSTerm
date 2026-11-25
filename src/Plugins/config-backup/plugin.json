@@ -1,0 +1,10 @@
+{
+  "title": "Config backup",
+  "description": "Saves each device's running configuration as a dated file in a folder of its own and says whether it changed since the last copy, with the lines that were added and removed. A copy identical to the last one is not saved again. Secrets can be masked before the file is written.",
+  "version": "1.0",
+  "timeoutSec": 120,
+  "parameters": {
+    "Folder": { "label": "Save in", "tip": "The folder for the backups; a sub-folder is made for every device. Empty uses PSTerm Backups in your Documents folder." },
+    "MaskSecrets": { "label": "Mask passwords and keys", "tip": "Replace passwords, secrets, SNMP communities and keys in the saved file with <removed>. A change of a masked secret then does not show as a change." }
+  }
+}
