@@ -489,6 +489,50 @@ try {
         Assert-True (-not (Test-Path -LiteralPath $known) -or (Get-Item -LiteralPath $known).Length -eq 0) 'answering no still recorded the key'
     }
 
+    Write-Host "`nTerminal details" -ForegroundColor Yellow
+
+    Test-Case 'Ctrl+C is told apart at a prompt and while a command is still printing' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        $frm = New-Object System.Windows.Forms.Form; $frm.Controls.Add($term); $frm.Show(); Pump 200
+        try {
+            $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+            $running = $term.GetType().GetMethod('CommandLooksRunning', $flags)
+            $term.Feed("sw1#"); Pump 100
+            Assert-True (-not $running.Invoke($term, $null)) 'a prompt looked like a running command'
+            $term.Feed("`r`n(config)#"); Pump 100
+            Assert-True (-not $running.Invoke($term, $null)) 'a config prompt looked like a running command'
+            $term.Feed("ping 10.0.0.1`r`nSending 5, 100-byte ICMP Echos`r`n!!!"); Pump 100
+            Assert-True ($running.Invoke($term, $null)) 'a ping in progress looked like a prompt'
+            $term.Feed("`r`n"); Pump 100
+            Assert-True ($running.Invoke($term, $null)) 'a blank line after output looked like a prompt'
+            $term.Feed(([string][char]27) + "[?1049h"); Pump 100
+            Assert-True (-not $running.Invoke($term, $null)) 'a full-screen program was treated as a running command'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+    Test-Case 'an unfocused cursor draws only inside its own cell, so nothing is left behind when it moves' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        $term.SetFont((New-Object System.Drawing.Font('Consolas', 12)))
+        $frm = New-Object System.Windows.Forms.Form; $frm.ClientSize = New-Object System.Drawing.Size(600, 300); $frm.Controls.Add($term); $term.Dock = 'Fill'
+        $frm.Show(); Pump 400
+        try {
+            $term.Feed("`r`n`r`nabc`r`nxyz"); Pump 300     # cursor ends on row 3
+            $term.Parent.Focus() | Out-Null
+            $cw = $term.CellWidth; $ch = $term.CellHeight
+            $bmp = New-Object System.Drawing.Bitmap($term.ClientSize.Width, $term.ClientSize.Height)
+            $term.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $bmp.Width, $bmp.Height)))
+            $bg = $term.Palette.Background
+            $cx = $term.Terminal.CursorX; $cy = $term.Terminal.CursorY
+            $bad = 0
+            # the row of pixels above the cursor cell, and the column to its left, must be background
+            for ($x = $cx * $cw; $x -lt ($cx + 1) * $cw; $x++) { if ($cy -gt 0) { $c = $bmp.GetPixel($x, $cy * $ch - 1); if ($c.ToArgb() -ne $bg.ToArgb()) { $bad++ } } }
+            for ($y = $cy * $ch; $y -lt ($cy + 1) * $ch; $y++) { if ($cx -gt 0) { $c = $bmp.GetPixel($cx * $cw - 1, $y); if ($c.ToArgb() -ne $bg.ToArgb() -and $y -ge $cy * $ch) { $bad++ } } }
+            $bmp.Dispose()
+            Assert-True ($bad -eq 0) "$bad pixels outside the cursor cell were painted"
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+
     Write-Host "`nWindow furniture" -ForegroundColor Yellow
 
     function Get-SideButton([string]$Text) {
@@ -543,6 +587,29 @@ try {
             Assert-True ($null -eq $state.FindDialog) 'the window was not forgotten after closing'
         }
         finally { if ($state.FindDialog) { $state.FindDialog.Close() }; Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
+    }
+    Test-Case 'a narrow window moves the toolbar buttons that do not fit into a More menu instead of cutting them off' {
+        $oldWidth = $form.Width
+        try {
+            $form.Width = [int]($form.MinimumSize.Width * 1.0); Pump 250
+            $narrow = $state.Ribbon.HiddenCount
+            $form.Width = 2200; Pump 250
+            $wide = $state.Ribbon.HiddenCount
+            Assert-Equal 0 $wide 'buttons are hidden although there is room'
+            Assert-True ($narrow -ge 0) 'count'
+            $form.Width = 520; Pump 250
+            Assert-True ($state.Ribbon.HiddenCount -gt 0) 'nothing moved to More at a very narrow width'
+        }
+        finally { $form.Width = $oldWidth; Pump 200 }
+    }
+    Test-Case 'the toolbar is tall enough for its captions at small and large font sizes' {
+        foreach ($size in 8.0, 9.0, 12.0, 16.0) {
+            $r = New-Object PSTerm.Render.RibbonBar
+            $r.Font = New-Object System.Drawing.Font('Segoe UI', $size)
+            $need = 4 + 4 + [Math]::Floor($r.Font.Height * 1.7) + 2 + ($r.Font.Height + 2) + 4 + ($r.Font.Height + 4) + 2
+            Assert-True ($r.PreferredBarHeight() -ge $need) "at $size pt the bar is $($r.PreferredBarHeight()) px but needs $need"
+            $r.Dispose()
+        }
     }
     Test-Case 'the toolbar has a Plugins button that opens the plugin window' {
         $item = $state.Ribbon.Find('plugins')

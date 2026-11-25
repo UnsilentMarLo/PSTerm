@@ -249,6 +249,8 @@ namespace PSTerm.Render
         public bool Checked = false;
 
         internal Rectangle Bounds;
+        /// <summary>Does not fit at the current width and is in the "more" menu.</summary>
+        internal bool Overflowed;
     }
 
     public class RibbonEventArgs : EventArgs
@@ -270,6 +272,12 @@ namespace PSTerm.Render
         private int _iconSize;
         private int _padX;
         private int _gap;
+        private int _labelHeight;
+        private int _vPad;
+        private int _buttonHeight;
+
+        // The "more" button that holds whatever does not fit the width of the window.
+        private readonly RibbonItem _more = new RibbonItem();
 
         public event EventHandler<RibbonEventArgs> ItemClicked;
 
@@ -279,6 +287,13 @@ namespace PSTerm.Render
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Dock = DockStyle.Top;
             TabStop = false;
+
+            _more.Key = "more";
+            _more.Text = "More";
+            _more.Glyph = "\uE712";
+            _more.Fallback = "...";
+            _more.Tip = "More commands: the window is too narrow for the whole toolbar.";
+            _more.Overflowed = true;       // not a real item: only shown when something is hidden
         }
 
         public IList<RibbonItem> Items { get { return _items; } }
@@ -308,52 +323,119 @@ namespace PSTerm.Render
             return item;
         }
 
+        /// <summary>Remove a button (for a command that is no longer offered).</summary>
+        public bool Remove(string key)
+        {
+            RibbonItem item = Find(key);
+            if (item == null) return false;
+            _items.Remove(item);
+            Invalidate();
+            return true;
+        }
+
         public void SetEnabled(string key, bool enabled)
         {
             RibbonItem item = Find(key);
             if (item != null && item.Enabled != enabled) { item.Enabled = enabled; Invalidate(); }
         }
 
+        /// <summary>How many buttons are in the "more" menu at the current width.</summary>
+        public int HiddenCount
+        {
+            get
+            {
+                int n = 0;
+                foreach (RibbonItem item in _items) if (item.Overflowed) n++;
+                return n;
+            }
+        }
+
+        // ---- metrics --------------------------------------------------------
+        // Everything is derived from the font, and the bar's height from the same numbers, so a
+        // label can never be given less room than its text needs (at 100 percent scaling the old
+        // proportions left the bottom of every caption outside its box).
+
+        private void Metrics(out int icon, out int label, out int vPad, out int button, out int caption)
+        {
+            int line = Font.Height;
+            icon = (int)(line * 1.7);
+            label = line + 2;
+            vPad = 4;
+            button = vPad + icon + 2 + label + vPad;
+            caption = line + 4;
+        }
+
         /// <summary>The height needed for the current font.</summary>
         public int PreferredBarHeight()
         {
-            int line = Font.Height;
-            return (int)(line * 1.9) + line + (int)(line * 1.0) + 10;
+            int icon, label, vPad, button, caption;
+            Metrics(out icon, out label, out vPad, out button, out caption);
+            return 4 + button + caption + 2;
         }
 
         // ---- layout ---------------------------------------------------------
 
-        private void LayoutItems()
+        private int TextWidth(RibbonItem item)
         {
-            int line = Font.Height;
-            _iconSize = (int)(line * 1.7);
-            _padX = (int)(line * 0.7);
-            _gap = (int)(line * 0.5);
+            Size text = TextRenderer.MeasureText(item.Text, Font, new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            return text.Width + (item.DropDown ? (int)(Font.Height * 0.9) : 0);
+        }
 
-            int captionHeight = (int)(line * 1.0) + 4;
-            int buttonTop = 4;
-            int buttonHeight = Height - captionHeight - buttonTop - 2;
-
-            int x = _gap;
+        /// <summary>Lay the buttons out left to right until one would pass <paramref name="limit"/>.
+        /// Returns how many were placed; the rest are marked as not fitting.</summary>
+        private int Place(int padX, int gap, int limit)
+        {
+            int x = gap;
             string group = null;
-            int groupStart = x;
+            int placed = 0;
+            bool stopped = false;
 
             foreach (RibbonItem item in _items)
             {
-                if (group != null && item.Group != group)
-                {
-                    x += _gap;      // space for the divider
-                    groupStart = x;
-                }
-                group = item.Group;
+                if (stopped) { item.Overflowed = true; item.Bounds = Rectangle.Empty; continue; }
 
-                Size text = TextRenderer.MeasureText(item.Text, Font, new Size(int.MaxValue, int.MaxValue),
-                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-                int width = Math.Max(text.Width + (item.DropDown ? (int)(line * 0.9) : 0), _iconSize) + _padX * 2;
-                item.Bounds = new Rectangle(x, buttonTop, width, buttonHeight);
+                int extra = (group != null && item.Group != group) ? gap : 0;
+                int width = Math.Max(TextWidth(item), _iconSize) + padX * 2;
+                if (x + extra + width > limit)
+                {
+                    stopped = true;
+                    item.Overflowed = true; item.Bounds = Rectangle.Empty;
+                    continue;
+                }
+
+                x += extra;
+                group = item.Group;
+                item.Overflowed = false;
+                item.Bounds = new Rectangle(x, 4, width, _buttonHeight);
                 x += width + 2;
+                placed++;
             }
+            return placed;
         }
+
+        private void LayoutItems()
+        {
+            int line = Font.Height;
+            int icon, label, vPad, button, caption;
+            Metrics(out icon, out label, out vPad, out button, out caption);
+            _iconSize = icon; _labelHeight = label; _vPad = vPad; _buttonHeight = button;
+
+            // Roomy first; tighter if the window is narrow; and only then a "more" button.
+            double[] pads = new double[] { 0.7, 0.45, 0.25 };
+            for (int i = 0; i < pads.Length; i++)
+            {
+                _padX = (int)(line * pads[i]);
+                _gap = (int)(line * (i == 0 ? 0.5 : 0.3));
+                if (Place(_padX, _gap, Width) == _items.Count) { _more.Bounds = Rectangle.Empty; return; }
+            }
+
+            int moreWidth = _iconSize + _padX * 2;
+            Place(_padX, _gap, Math.Max(0, Width - moreWidth - _gap));
+            _more.Bounds = new Rectangle(Math.Max(0, Width - moreWidth - 2), 4, moreWidth, _buttonHeight);
+        }
+
+        private bool MoreShown { get { return !_more.Bounds.IsEmpty; } }
 
         // ---- painting -------------------------------------------------------
 
@@ -367,25 +449,28 @@ namespace PSTerm.Render
             LayoutItems();
 
             int line = Font.Height;
-            int captionHeight = (int)(line * 1.0) + 4;
+            int captionHeight = line + 4;
             Font captionFont = new Font(Font.FontFamily, Math.Max(6.5f, Font.SizeInPoints * 0.82f), FontStyle.Regular, GraphicsUnit.Point);
 
             try
             {
+                List<RibbonItem> shown = new List<RibbonItem>();
+                foreach (RibbonItem item in _items) if (!item.Overflowed) shown.Add(item);
+
                 // Group captions and the dividers between groups.
                 int i = 0;
-                while (i < _items.Count)
+                while (i < shown.Count)
                 {
                     int j = i;
-                    while (j + 1 < _items.Count && _items[j + 1].Group == _items[i].Group) j++;
+                    while (j + 1 < shown.Count && shown[j + 1].Group == shown[i].Group) j++;
 
-                    Rectangle first = _items[i].Bounds, last = _items[j].Bounds;
+                    Rectangle first = shown[i].Bounds, last = shown[j].Bounds;
                     Rectangle caption = new Rectangle(first.Left, Height - captionHeight - 1, last.Right - first.Left, captionHeight);
-                    TextRenderer.DrawText(g, _items[i].Group, captionFont, caption, _theme.TextMuted,
+                    TextRenderer.DrawText(g, shown[i].Group, captionFont, caption, _theme.TextMuted,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
                         TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
-                    if (j + 1 < _items.Count)
+                    if (j + 1 < shown.Count)
                     {
                         int dx = last.Right + _gap - 1;
                         using (Pen pen = new Pen(_theme.Border))
@@ -394,7 +479,8 @@ namespace PSTerm.Render
                     i = j + 1;
                 }
 
-                foreach (RibbonItem item in _items) DrawItem(g, item);
+                foreach (RibbonItem item in shown) DrawItem(g, item);
+                if (MoreShown) DrawItem(g, _more);
             }
             finally { captionFont.Dispose(); }
 
@@ -426,10 +512,13 @@ namespace PSTerm.Render
             Color ink = item.Enabled ? _theme.Text : _theme.TextDisabled;
             Color accent = item.Enabled ? _theme.Accent : _theme.TextDisabled;
 
-            Rectangle icon = new Rectangle(item.Bounds.Left, item.Bounds.Top + 4, item.Bounds.Width, _iconSize);
+            Rectangle icon = new Rectangle(item.Bounds.Left, item.Bounds.Top + _vPad, item.Bounds.Width, _iconSize);
             IconFont.Draw(g, item.Glyph, item.Fallback, icon, accent, _iconSize * 0.82f);
 
-            Rectangle label = new Rectangle(item.Bounds.Left, icon.Bottom + 2, item.Bounds.Width, item.Bounds.Bottom - icon.Bottom - 3);
+            // The "more" button is just the glyph; everything else has a caption underneath.
+            if (ReferenceEquals(item, _more)) return;
+
+            Rectangle label = new Rectangle(item.Bounds.Left, icon.Bottom + 2, item.Bounds.Width, _labelHeight);
             TextFormatFlags flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.Top |
                                     TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
             if (item.DropDown)
@@ -442,7 +531,7 @@ namespace PSTerm.Render
                 int left = label.Left + (label.Width - total) / 2;
                 TextRenderer.DrawText(g, item.Text, Font, new Point(left, label.Top), ink,
                     TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-                IconFont.Draw(g, "", "v", new Rectangle(left + text.Width + 1, label.Top, arrow, Font.Height),
+                IconFont.Draw(g, "", "v", new Rectangle(left + text.Width + 1, label.Top, arrow, Font.Height),
                     ink, Font.Height * 0.62f);
             }
             else
@@ -455,7 +544,8 @@ namespace PSTerm.Render
 
         private RibbonItem HitTest(Point p)
         {
-            foreach (RibbonItem item in _items) if (item.Bounds.Contains(p)) return item;
+            foreach (RibbonItem item in _items) if (!item.Overflowed && item.Bounds.Contains(p)) return item;
+            if (MoreShown && _more.Bounds.Contains(p)) return _more;
             return null;
         }
 
@@ -505,14 +595,43 @@ namespace PSTerm.Render
             if (pressed == null || e.Button != MouseButtons.Left) return;
             if (!ReferenceEquals(pressed, HitTest(e.Location)) || !pressed.Enabled) return;
 
-            if (pressed.Toggle) pressed.Checked = !pressed.Checked;
+            if (ReferenceEquals(pressed, _more)) { ShowMoreMenu(); return; }
+            RaiseClicked(pressed, new Point(pressed.Bounds.Left, pressed.Bounds.Bottom));
+        }
 
+        private void RaiseClicked(RibbonItem item, Point menuAnchor)
+        {
+            if (item.Toggle) item.Checked = !item.Checked;
             EventHandler<RibbonEventArgs> h = ItemClicked;
-            if (h != null)
+            if (h != null) h(this, new RibbonEventArgs(item, PointToScreen(menuAnchor)));
+        }
+
+        /// <summary>The menu of the buttons that did not fit, in toolbar order.</summary>
+        private void ShowMoreMenu()
+        {
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Renderer = new ThemedMenuRenderer(_theme);
+            menu.BackColor = _theme.Surface;
+            menu.ForeColor = _theme.Text;
+            menu.Font = Font;
+            menu.ShowImageMargin = false;
+
+            string group = null;
+            foreach (RibbonItem item in _items)
             {
-                Point menu = PointToScreen(new Point(pressed.Bounds.Left, pressed.Bounds.Bottom));
-                h(this, new RibbonEventArgs(pressed, menu));
+                if (!item.Overflowed) continue;
+                if (group != null && item.Group != group) menu.Items.Add(new ToolStripSeparator());
+                group = item.Group;
+
+                RibbonItem target = item;
+                ToolStripMenuItem entry = new ToolStripMenuItem(item.Text + (item.DropDown ? "..." : ""));
+                entry.Enabled = item.Enabled;
+                entry.Checked = item.Checked;
+                entry.Click += delegate { RaiseClicked(target, new Point(_more.Bounds.Left, _more.Bounds.Bottom)); };
+                menu.Items.Add(entry);
             }
+            menu.Closed += delegate { menu.Dispose(); };
+            menu.Show(this, new Point(_more.Bounds.Left, _more.Bounds.Bottom));
         }
 
         protected override void Dispose(bool disposing)

@@ -257,6 +257,7 @@ function Invoke-PSTermEditProfile {
     $termFontSize = Add-PSTermField $termGrid 'Font size' (New-PSTermTextField $Profile.terminal.fontSize) $theme -Tip 'Font size in points.'
     $termScrollback = Add-PSTermField $termGrid 'Scrollback lines' (New-PSTermTextField $Profile.terminal.scrollback) $theme -Tip 'How many lines are kept to scroll back through.'
     $termAltEscape = Add-PSTermField $termGrid '' (New-PSTermCheckField 'Alt sends Escape (meta key)' ([bool]$Profile.terminal.altSendsEscape)) $theme -Tip 'Alt+key sends Escape then the key, which is what Emacs-style editing on a device expects.'
+    $termCtrlC = Add-PSTermField $termGrid '' (New-PSTermCheckField 'Ctrl+C also stops a running ping (sends Ctrl+Shift+6)' ([bool]$Profile.terminal.ctrlCAbort)) $theme -Tip 'Cisco devices stop a ping, a traceroute or a long listing with Ctrl+Shift+6, not Ctrl+C. With this on, Ctrl+C sends both while a command is still printing. At a prompt it stays a plain Ctrl+C.'
 
     $backspaceHint = New-PSTermLabel -Text "Tip: if Backspace prints ^H or ~ on a device, switch it to the other setting." -Theme $theme
     $backspaceHint.ForeColor = $theme.TextMuted
@@ -485,6 +486,7 @@ function Invoke-PSTermEditProfile {
     $Profile.terminal.fontSize = if ([double]::TryParse(($termFontSize.Text -replace ',', '.'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$size) -and $size -gt 4) { $size } else { 10.5 }
     $Profile.terminal.scrollback = ConvertTo-PSTermInt $termScrollback.Text 10000
     $Profile.terminal.altSendsEscape = $termAltEscape.Checked
+    $Profile.terminal.ctrlCAbort = $termCtrlC.Checked
 
     $Profile.logging.enabled = $logEnabled.Checked
     $Profile.logging.pathTemplate = $logPath.Text.Trim()

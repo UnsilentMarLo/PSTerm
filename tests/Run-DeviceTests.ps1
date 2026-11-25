@@ -319,6 +319,32 @@ Test-Case 'a paced paste in blocks sends a block together and waits for the devi
     $t.Session.Dispose()
 }
 
+Test-Case 'a log message of the device''s own, in any of its usual forms, does not stall a paced paste' {
+    $forms = @(
+        '*Nov 18 16:20:53.817: %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to up',
+        '000123: *Nov 18 2026 16:20:53.817 UTC: %SYS-5-CONFIG_I: Configured from console by console',
+        'Nov 18 16:20:53 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface Vlan1, changed state to up',
+        '*Mar  1 00:01:02.003: %SYS-5-RESTART: System restarted',
+        '%LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down'
+    )
+    foreach ($form in $forms) {
+        $t = New-PasteSession
+        $t.Device.MessageText = $form
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $t.Session.SendPaced("show version`rmsg`rshow version`rshow version`r")
+        Wait-NotPacing $t.Session 30000
+        Assert-Equal 4 @($t.Device.Sent).Count "lines that arrived for: $form"
+        Assert-True ($sw.Elapsed.TotalSeconds -lt 12) "the paste waited $([int]$sw.Elapsed.TotalSeconds) s behind: $form"
+        $t.Session.Dispose()
+    }
+}
+
+Test-Case 'the noise pattern recognises the forms of a log line, and not ordinary output' {
+    $rx = New-Object System.Text.RegularExpressions.Regex((New-Object PSTerm.Automation.DeviceDriver).NoisePattern)
+    foreach ($yes in '*Nov 18 16:20:53.817: %SYS-5-X: y', '000123: *Nov 18 2026 16:20:53.817 UTC: %SYS-5-X: y', 'Nov 18 16:20:53 CET: %LINK-3-UPDOWN: x', '*.Nov 18 16:20:53.817: %X-1-Y: z', '%LINK-3-UPDOWN: x', '*** shutdown ***') { Assert-True $rx.IsMatch($yes) "not recognised: $yes" }
+    foreach ($no in 'sw1#show version', 'Cisco IOS Software, Version 15.2(7)E3', 'Nov 18 is a date', '% Invalid input detected at marker.', 'GigabitEthernet0/1 is up') { Assert-True (-not $rx.IsMatch($no)) "taken for noise: $no" }
+}
+
 Test-Case 'a block size of zero or less means line by line' {
     $t = New-PasteSession
     $t.Session.SendPaced("show version`rslow`rshow version`r", 0)

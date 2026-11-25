@@ -60,7 +60,7 @@ namespace PSTerm.Automation
         /// message, a shutdown banner). It can land straight after a prompt and, left
         /// unconsidered, hides the prompt from whoever is waiting for it.
         /// </summary>
-        public string NoisePattern = @"^\*?[A-Za-z]{3}\s+\d+\s+[\d:.]+:\s*%|^\*{3}|^%\S";
+        public string NoisePattern = @"^(\d+:\s*)?\*?\.?[A-Za-z]{3}\s+\d+\s+(\d{4}\s+)?[\d:.]+(\s+[A-Za-z]{2,5})?:\s*%|^\*{3}|^%\S";
 
         public string PasswordPromptPattern = @"(password|passphrase|passcode)[^:\r\n]*:\s*$";
         public string UserNamePromptPattern = @"(user ?name|login)[^:\r\n]*:\s*$";

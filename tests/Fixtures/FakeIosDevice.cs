@@ -26,6 +26,8 @@ public class FakeIosDevice : ITerminalBackend
     /// <summary>Output for exact commands ("show version"), as the lines a real device would print.</summary>
     public readonly Dictionary<string, string> Canned = new Dictionary<string, string>();
     public int CannedDelayMs = 0;
+    /// <summary>What the "msg" command makes the device print on its own.</summary>
+    public string MessageText = "*Nov 18 16:20:53.817: %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to up";
 
     private string _mode = "user";       // user, priv, config, config-if
     private string _stage = "";           // "", login, enable-pw, reload-save, reload-confirm, paging
@@ -141,6 +143,14 @@ public class FakeIosDevice : ITerminalBackend
         string cmd = w[0];
 
         // A command that takes a while: the echo is immediate, the prompt comes later.
+        // A command that answers normally, and a moment later the device prints a log message of its
+        // own and does not draw the prompt again (IOS often does not).
+        if (cmd == "msg")
+        {
+            o.Append(Prompt);
+            ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(120); Syslog(MessageText, false); });
+            return;
+        }
         if (cmd == "slow" || (cmd == "show" && w.Length == 2 && w[1] == "slow"))
         {
             ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(1500); Emit(Prompt); });

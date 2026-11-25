@@ -1404,6 +1404,7 @@ function New-PSTermSessionTab {
     $terminal.Dock = 'Fill'
     $terminal.Palette = New-PSTermTerminalPalette -Name ([string]$Profile.terminal.theme)
     $terminal.KeyMap = New-PSTermKeyEncoder -Profile $Profile
+    $terminal.CtrlCAbort = $(if ($Profile.terminal.PSObject.Properties['ctrlCAbort']) { [bool]$Profile.terminal.ctrlCAbort } else { $true })
     $terminal.SetFont((New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)))
 
     $State.TabHost.Controls.Add($terminal)

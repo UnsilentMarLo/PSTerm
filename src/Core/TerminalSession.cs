@@ -289,6 +289,9 @@ namespace PSTerm
             {
                 if (_cancelPacing || _hasClosed) return;
                 if (IdleMilliseconds >= 200 && CursorLineLooksLikePrompt()) return;
+                // A device that has said nothing for a while and whose last real line is a prompt is
+                // waiting, even if a message of a kind we do not recognise was printed after it.
+                if (IdleMilliseconds >= 2500 && LastRealLineLooksLikePrompt()) return;
                 Thread.Sleep(20);
             }
         }
@@ -306,6 +309,7 @@ namespace PSTerm
             {
                 ScreenBuffer screen = _term.Screen;
                 int abs = screen.HistoryCount + _term.CursorY;
+                bool blankCursor = false, sawMessage = false;
                 for (int k = 0; k < 10 && abs - k >= 0; k++)
                 {
                     int row = abs - k;
@@ -313,12 +317,35 @@ namespace PSTerm
                     string line = screen.GetLineText(row).TrimEnd();
                     if (line.Length == 0)
                     {
-                        // An empty cursor line is a device still working; an empty line above
-                        // a log message is just spacing.
-                        if (k == 0) return false;
+                        // An empty cursor line is a device still working - unless a log message
+                        // was printed there on its own: the device does not always draw the
+                        // prompt again after one. An empty line above a message is just spacing.
+                        if (k == 0) blankCursor = true;
                         continue;
                     }
-                    if (NoiseLine.IsMatch(line.TrimStart())) continue;
+                    if (NoiseLine.IsMatch(line.TrimStart())) { sawMessage = true; continue; }
+                    if (blankCursor && !sawMessage) return false;
+                    return EndsLikePrompt(line);
+                }
+                return false;
+            }
+        }
+
+        /// <summary>The newest line that is neither empty nor a message beginning with %, and whether it ends like a prompt.</summary>
+        private bool LastRealLineLooksLikePrompt()
+        {
+            lock (_sink.SyncRoot)
+            {
+                ScreenBuffer screen = _term.Screen;
+                int abs = screen.HistoryCount + _term.CursorY;
+                for (int k = 0; k < 12 && abs - k >= 0; k++)
+                {
+                    int row = abs - k;
+                    if (row >= screen.TotalLines) continue;
+                    string line = screen.GetLineText(row).TrimEnd();
+                    if (line.Length == 0) continue;
+                    string t = line.TrimStart();
+                    if (NoiseLine.IsMatch(t) || t.StartsWith("%") || t.StartsWith("*")) continue;
                     return EndsLikePrompt(line);
                 }
                 return false;

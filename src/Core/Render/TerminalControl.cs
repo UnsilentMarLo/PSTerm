@@ -546,6 +546,12 @@ namespace PSTerm.Render
             catch (InvalidOperationException) { }
         }
 
+        /// <summary>Input the terminal makes up itself (mouse and focus reports): not typing.</summary>
+        private void RaiseReport(string text)
+        {
+            RaiseInput(text, false, true);
+        }
+
         private void RaiseInput(string text)
         {
             RaiseInput(text, false, false);
@@ -809,7 +815,7 @@ namespace PSTerm.Render
             if (!TryHitTest(e.Location, out col, out row)) return;
             string seq = KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, button, true,
                                                 col, row, CurrentModifiers());
-            RaiseInput(seq);
+            RaiseInput(seq, false, true);
         }
 
         // =====================================================================
@@ -1207,7 +1213,16 @@ namespace PSTerm.Render
             {
                 // Unfocused terminals show a hollow box, the xterm convention, so it
                 // is obvious at a glance which pane has the keyboard.
-                g.DrawRectangle(GetPen(_palette.CursorColor), x, y, _cellWidth - 1, _cellHeight - 1);
+                // Four strips strictly inside the cell. A GDI+ pen centres its line on the edge it
+                // is given, so an outline drawn as a rectangle spills a pixel row into the line
+                // above and the column to the left, and what spills is never repainted when the
+                // cursor moves away: it was left behind as a short line at the start of the row.
+                Brush edge = GetBrush(_palette.CursorColor);
+                int w = Math.Max(1, _cellHeight / 18);
+                g.FillRectangle(edge, x, y, _cellWidth, w);
+                g.FillRectangle(edge, x, y + _cellHeight - w, _cellWidth, w);
+                g.FillRectangle(edge, x, y, w, _cellHeight);
+                g.FillRectangle(edge, x + _cellWidth - w, y, w, _cellHeight);
                 return;
             }
 
@@ -1240,7 +1255,7 @@ namespace PSTerm.Render
             _cursorOn = true;
             bool report;
             lock (_sync) { report = _term.FocusReporting; }
-            if (report) RaiseInput("\x1b[I");
+            if (report) RaiseInput("\x1b[I", false, true);
             InvalidateCursorRow();
         }
 
@@ -1250,7 +1265,7 @@ namespace PSTerm.Render
             _hostFocused = false;
             bool report;
             lock (_sync) { report = _term.FocusReporting; }
-            if (report) RaiseInput("\x1b[O");
+            if (report) RaiseInput("\x1b[O", false, true);
             InvalidateCursorRow();
         }
 
@@ -1313,6 +1328,18 @@ namespace PSTerm.Render
                 }
             }
 
+            // The Cisco abort key is Ctrl+Shift+6, which sends Ctrl+^ (0x1E). On a keyboard where
+            // ^ is not Shift+6 (German, French...) Windows never produces that character, so the
+            // key is recognised by its position: Ctrl plus the 6 key, shifted or not.
+            if ((mods & TermModifiers.Control) != 0 && (mods & TermModifiers.Alt) == 0 && e.KeyCode == System.Windows.Forms.Keys.D6)
+            {
+                ScrollToBottom();
+                RaiseInput("\x1e");
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            }
+
             TermKey key = MapKey(e.KeyCode);
             char ch = '\0';
             if (key == TermKey.None)
@@ -1333,12 +1360,38 @@ namespace PSTerm.Render
             }
 
             string seq = _keys.Encode(key, ch, mods, appCursor, appKeypad);
+
+            // Ctrl+C does not stop a ping or a traceroute on a Cisco device: the abort key there is
+            // Ctrl+Shift+6. While a command is still printing, send that as well, so Ctrl+C does
+            // what people expect. At a prompt, or on a full-screen program, it stays a plain ^C.
+            if (seq == "\x03" && CtrlCAbort && CommandLooksRunning()) seq += "\x1e";
+
             if (seq != null)
             {
                 ScrollToBottom();
                 RaiseInput(seq);
                 e.Handled = true;
                 e.SuppressKeyPress = true;
+            }
+        }
+
+        /// <summary>
+        /// Ctrl+C also sends the break key of network equipment (Ctrl+Shift+6) while the
+        /// cursor is not at a prompt. Set from the connection's settings.
+        /// </summary>
+        public bool CtrlCAbort = true;
+
+        /// <summary>True when the last line is not a prompt: something is still printing.</summary>
+        private bool CommandLooksRunning()
+        {
+            lock (_sync)
+            {
+                if (_term.IsAlternateScreen) return false;
+                ScreenBuffer screen = _term.Screen;
+                string line = screen.GetLineText(screen.HistoryCount + _term.CursorY).TrimEnd();
+                if (line.Length == 0) return true;
+                char last = line[line.Length - 1];
+                return !(last == '>' || last == '#' || last == '$' || last == '%' || last == ']' || last == ')');
             }
         }
 
@@ -1525,7 +1578,7 @@ namespace PSTerm.Render
             if (mouseReported && !forceLocal)
             {
                 int button = e.Button == MouseButtons.Left ? 0 : e.Button == MouseButtons.Middle ? 1 : 2;
-                RaiseInput(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, button, true,
+                RaiseReport(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, button, true,
                                                   col, row, CurrentModifiers()));
                 return;
             }
@@ -1578,7 +1631,7 @@ namespace PSTerm.Render
                 {
                     int c2, r2;
                     TryHitTest(e.Location, out c2, out r2);
-                    RaiseInput(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, 32, true,
+                    RaiseReport(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, 32, true,
                                                       c2, r2, CurrentModifiers()));
                 }
                 return;
@@ -1610,7 +1663,7 @@ namespace PSTerm.Render
                 int col, row;
                 TryHitTest(e.Location, out col, out row);
                 int button = e.Button == MouseButtons.Left ? 0 : e.Button == MouseButtons.Middle ? 1 : 2;
-                RaiseInput(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, button, false,
+                RaiseReport(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, button, false,
                                                   col, row, CurrentModifiers()));
                 return;
             }

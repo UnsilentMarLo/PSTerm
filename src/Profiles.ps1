@@ -100,6 +100,8 @@ function New-PSTermProfile {
             backspace     = 'Delete'
             functionKeys  = 'Xterm'
             altSendsEscape = $true
+            # Ctrl+C also sends Cisco's break key (Ctrl+Shift+6) while a command is running.
+            ctrlCAbort     = $true
             enterSendsCrLf = $false
             theme         = 'Dark'
             fontFamily    = 'Consolas'
