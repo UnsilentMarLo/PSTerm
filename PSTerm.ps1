@@ -111,6 +111,8 @@ catch {
 . (Join-Path $Root 'src\Connect.ps1')
 . (Join-Path $Root 'src\Device.ps1')
 . (Join-Path $Root 'src\DeviceParsers.ps1')
+. (Join-Path $Root 'src\DeviceParsersNet.ps1')
+. (Join-Path $Root 'src\Compliance.ps1')
 . (Join-Path $Root 'src\Topology.ps1')
 . (Join-Path $Root 'src\Plugins.ps1')
 . (Join-Path $Root 'src\Ui\Theme.ps1')

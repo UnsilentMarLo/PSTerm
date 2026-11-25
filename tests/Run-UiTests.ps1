@@ -28,7 +28,7 @@ Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'Topology', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'Compliance', 'Topology', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
 foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
@@ -659,6 +659,46 @@ try {
         $item = $m.Items.Add('Manage credentials...')
         Assert-True $item.Enabled 'the manage entry is dimmed'
         $m.Dispose()
+    }
+    Test-Case 'saving a credential twice in the manager updates it instead of adding a second one' {
+        Reset-Store
+        $seen = @{ Ticks = 0; Found = $false; Error = '' }
+        $t = New-Object System.Windows.Forms.Timer; $t.Interval = 250
+        $t.Add_Tick({
+            $seen.Ticks++
+            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Quick credentials' } | Select-Object -First 1
+            try {
+                if ($f) {
+                    $seen.Found = $true
+                    $boxes = New-Object System.Collections.ArrayList; $buttons = @{}
+                    $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                    while ($stack.Count) {
+                        $c = $stack.Pop()
+                        if ($c -is [System.Windows.Forms.TextBox]) { [void]$boxes.Add($c) }
+                        if ($c -is [System.Windows.Forms.Button]) { $buttons[$c.Text] = $c }
+                        foreach ($k in $c.Controls) { $stack.Push($k) }
+                    }
+                    $ordered = @($boxes | Sort-Object { $_.PointToScreen([System.Drawing.Point]::Empty).Y })
+                    $ordered[0].Text = 'one'; $ordered[2].Text = 'secret-1'
+                    $buttons['Save'].PerformClick()
+                    $ordered[0].Text = 'two'
+                    $buttons['Save'].PerformClick()
+                }
+            }
+            catch { $seen.Error = "$_" }
+            finally {
+                if ($f -or $seen.Ticks -gt 40) {
+                    $t.Stop()
+                    foreach ($other in @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form })) { try { $other.Close() } catch { } }
+                }
+            }
+        }.GetNewClosure())
+        $t.Start(); Show-PSTermCredentialManager -State $state; $t.Dispose()
+        Assert-True $seen.Found 'the credential manager did not open'
+        Assert-True ($seen.Error -eq '') "the dialog code failed: $($seen.Error)"
+        $creds = @($state.Store.credentials)
+        Assert-Equal 1 $creds.Count "there are $($creds.Count) credentials"
+        Assert-Equal 'two' ([string]$creds[0].name) 'the second save did not update the first'
     }
     Test-Case 'hovering a menu item with a tooltip raises no error' {
         $m = New-PSTermMenu -Theme $state.Theme

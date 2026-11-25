@@ -617,12 +617,91 @@ Test-Case 'exporting sessions leaves out passwords and importing gives new ids' 
     Assert-Equal 0 (Merge-PSTermImportedSessions -Store $target -Profiles (Import-PSTermSessions -Path $file).Profiles) 'a duplicate was added'
 }
 
+Test-Case 'an imported file cannot name a stored password, run commands, or log outside the logs folder' {
+    $evil = New-PSTermProfile -Name 'x' -Type SSH
+    $evil.ssh.host = 'attacker.example'; $evil.credentialKey = 'folder:Lab'
+    $evil.autoEnable.credentialId = 'abc'
+    $evil.ssh.extraOptions = @('ProxyCommand=calc.exe'); $evil.ssh.remoteCommand = 'id'
+    $evil.ssh.forwardAgent = $true; $evil.ssh.autoAcceptHostKey = $true; $evil.ssh.identityFile = '\\server\share\key'
+    $evil.shell.commandLine = 'calc.exe'
+    $evil.logging.pathTemplate = '..\..\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\x.cmd'
+    $evil | Add-Member -NotePropertyName 'surprise' -NotePropertyValue 'x' -Force
+    $folderDefaults = New-PSTermProfile; $folderDefaults.credentialKey = 'folder:Lab'; $folderDefaults.logging.pathTemplate = 'C:\Windows\x.log'
+    $doc = [pscustomobject]@{ format = 'psterm-sessions'; version = 1; folders = @([pscustomobject]@{ path = 'Lab'; defaults = $folderDefaults }); profiles = @($evil) }
+    $file = Join-Path $sandbox 'evil.psterm'
+    [IO.File]::WriteAllText($file, ($doc | ConvertTo-Json -Depth 9))
+    $r = Import-PSTermSessions -Path $file
+    $p = @($r.Profiles)[0]
+    Assert-Equal 'attacker.example' $p.ssh.host 'the host itself should be kept'
+    Assert-Equal '' $p.credentialKey; Assert-Equal '' $p.autoEnable.credentialId
+    Assert-Equal 0 @($p.ssh.extraOptions).Count; Assert-Equal '' $p.ssh.remoteCommand
+    Assert-True (-not $p.ssh.forwardAgent) 'agent forwarding came through'
+    Assert-True (-not $p.ssh.autoAcceptHostKey) 'host key auto-accept came through'
+    Assert-Equal '' $p.ssh.identityFile; Assert-Equal '' $p.shell.commandLine
+    Assert-Equal 'Logs\{name}-{date}.log' $p.logging.pathTemplate
+    Assert-True (-not ($p.PSObject.Properties.Name -contains 'surprise')) 'an unknown property was kept'
+    $fd = @($r.Folders)[0].defaults
+    Assert-Equal '' $fd.credentialKey 'the folder default still names a secret'
+    Assert-Equal 'Logs\{name}-{date}.log' $fd.logging.pathTemplate
+    Assert-True (@($r.Left).Count -ge 5) "the user is told what was left out: $(@($r.Left) -join '; ')"
+}
+Test-Case 'an imported file with a harmless profile loses nothing and reports nothing' {
+    $p = New-PSTermProfile -Name 'plain' -Type SSH; $p.ssh.host = '10.0.0.1'; $p.ssh.user = 'ops'; $p.logging.pathTemplate = 'Logs\{host}\{name}.log'
+    $doc = [pscustomobject]@{ format = 'psterm-sessions'; version = 1; folders = @(); profiles = @($p) }
+    $file = Join-Path $sandbox 'plain.psterm'
+    [IO.File]::WriteAllText($file, ($doc | ConvertTo-Json -Depth 9))
+    $r = Import-PSTermSessions -Path $file
+    Assert-Equal 0 @($r.Left).Count "reported: $(@($r.Left) -join '; ')"
+    Assert-Equal 'Logs\{host}\{name}.log' @($r.Profiles)[0].logging.pathTemplate
+}
+
 Test-Case 'a file that is not a session file is refused' {
     $file = Join-Path $sandbox 'junk.psterm'
     Set-Content -LiteralPath $file -Value '{"hello": 1}'
     $failed = $false
     try { [void](Import-PSTermSessions -Path $file) } catch { $failed = $true }
     Assert-True $failed 'accepted a file with no format marker'
+}
+
+Write-Host "`nSaving and recovering" -ForegroundColor Yellow
+
+Test-Case 'a save keeps the previous file as .bak and leaves no .tmp behind' {
+    $dir = Join-Path $sandbox 'atomic'; New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $f = Join-Path $dir 'x.json'
+    Write-PSTermFileAtomic -Path $f -Text 'first'
+    Assert-True (-not (Test-Path "$f.bak")) 'a .bak appeared on the very first write'
+    Write-PSTermFileAtomic -Path $f -Text 'second'
+    Assert-Equal 'second' ([IO.File]::ReadAllText($f))
+    Assert-Equal 'first' ([IO.File]::ReadAllText("$f.bak"))
+    Assert-True (-not (Test-Path "$f.tmp")) 'the temporary file was left behind'
+}
+Test-Case 'a text with non-ASCII characters survives a save without a BOM' {
+    $f = Join-Path $sandbox 'utf8.json'
+    Write-PSTermFileAtomic -Path $f -Text ("caf" + [char]0xE9)
+    $b = [IO.File]::ReadAllBytes($f)
+    Assert-True ($b[0] -ne 0xEF) 'a BOM was written'
+    Assert-Equal ("caf" + [char]0xE9) ([IO.File]::ReadAllText($f))
+}
+Test-Case 'a corrupt profile file is kept aside and the previous save is restored' {
+    $r = Join-Path $sandbox 'recover'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $store = Import-PSTermProfiles -Root $r
+    $p = New-PSTermProfile -Name 'keep-me' -Type SSH
+    $store.profiles = @($store.profiles) + $p
+    Save-PSTermProfiles -Root $r -Store $store
+    Save-PSTermProfiles -Root $r -Store $store     # the second save makes the .bak
+    $path = Get-PSTermProfilePath -Root $r
+    [IO.File]::WriteAllText($path, '{ this is not json')
+    $loaded = Import-PSTermProfiles -Root $r -WarningAction SilentlyContinue
+    Assert-True (@($loaded.profiles | Where-Object { $_.name -eq 'keep-me' }).Count -eq 1) 'the connection was lost'
+    Assert-True (@(Get-ChildItem (Split-Path $path) -Filter '*.corrupt-*').Count -ge 1) 'the broken file was not kept'
+}
+Test-Case 'an unreadable credential file is copied aside before it can be overwritten' {
+    $r = Join-Path $sandbox 'secrets'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $path = Get-PSTermSecretPath -Root $r
+    [IO.File]::WriteAllText($path, '{ broken')
+    $table = Import-PSTermSecrets -Root $r -WarningAction SilentlyContinue
+    Assert-Equal 0 $table.Count
+    Assert-True (@(Get-ChildItem (Split-Path $path) -Filter 'credentials*.corrupt-*').Count -ge 1) 'the unreadable file was not copied aside'
 }
 
 }

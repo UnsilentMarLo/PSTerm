@@ -527,21 +527,76 @@ function Import-PSTermSessions {
         throw "This file was written by a newer PSTerm (format version $($data.version))."
     }
 
+    # What the file asked for that was not taken over, counted by kind, so the user can be told.
+    $left = [ordered]@{}
     $profiles = @()
     foreach ($p in @($data.profiles)) {
         if (-not $p) { continue }
         $merged = Merge-PSTermProfileDefaults -Profile $p
         $merged.id = [guid]::NewGuid().ToString('N')
-        $merged.credentialKey = ''
+        Protect-PSTermImportedProfile -Profile $merged -Left $left
         $profiles += $merged
     }
 
     $folders = @()
     foreach ($f in @($data.folders)) {
-        if ($f) { $folders += (ConvertTo-PSTermFolderRecord -Value $f) }
+        if (-not $f) { continue }
+        $record = ConvertTo-PSTermFolderRecord -Value $f
+        if ($record.defaults) { Protect-PSTermImportedProfile -Profile $record.defaults -Left $left }
+        $folders += $record
     }
 
-    [pscustomobject]@{ Profiles = $profiles; Folders = $folders }
+    [pscustomobject]@{ Profiles = $profiles; Folders = $folders; Left = @($left.Keys | ForEach-Object { "$_ ($($left[$_]))" }) }
+}
+
+function Protect-PSTermImportedProfile {
+    <#
+    .SYNOPSIS
+        Take the things out of a profile read from a shared file that would act on this computer or on a
+        stored secret without the user having looked at them.
+    .DESCRIPTION
+        A file somebody else wrote may name any stored secret (so it is typed into their host), run a command
+        line, pass extra options to ssh, trust host keys without asking, or log to any path. None of that is
+        taken over; what the file is for - host, user, port, type and the rest - is. -Left collects what was
+        dropped, by kind, for the message the user gets.
+    #>
+    param([Parameter(Mandatory)]$Profile, [Parameter(Mandatory)]$Left)
+
+    $note = { param($what) if ($Left.Contains($what)) { $Left[$what] = [int]$Left[$what] + 1 } else { $Left[$what] = 1 } }
+
+    # Only fields the schema knows.
+    $template = New-PSTermProfile
+    $known = $template.PSObject.Properties.Name
+    foreach ($name in @($Profile.PSObject.Properties.Name)) {
+        if ($known -notcontains $name) { $Profile.PSObject.Properties.Remove($name) }
+    }
+    # A section that is not a section (a string where the settings should be) is replaced by the default one.
+    foreach ($prop in $template.PSObject.Properties) {
+        if ($prop.Value -is [pscustomobject] -and -not ($Profile.($prop.Name) -is [pscustomobject])) { $Profile.($prop.Name) = $prop.Value }
+    }
+
+    if ($Profile.credentialKey) { & $note 'stored password references' }
+    $Profile.credentialKey = ''
+    if ($Profile.autoEnable.credentialId) { & $note 'stored password references' }
+    $Profile.autoEnable.credentialId = ''
+
+    if ($Profile.shell.commandLine) { & $note 'shell command lines'; $Profile.shell.commandLine = '' }
+    if ($Profile.shell.workingDirectory -match '^\s*[\\/]{2}') { & $note 'network paths'; $Profile.shell.workingDirectory = '' }
+
+    $ssh = $Profile.ssh
+    if (@($ssh.extraOptions).Count -gt 0) { & $note 'extra ssh options'; $ssh.extraOptions = @() }
+    if ($ssh.remoteCommand) { & $note 'remote commands'; $ssh.remoteCommand = '' }
+    if ($ssh.forwardAgent) { & $note 'agent forwarding'; $ssh.forwardAgent = $false }
+    if ($ssh.autoAcceptHostKey) { & $note 'automatic host key acceptance'; $ssh.autoAcceptHostKey = $false }
+    if ($ssh.allowLegacyAlgorithms) { & $note 'legacy algorithm switches'; $ssh.allowLegacyAlgorithms = $false }
+    if ($ssh.identityFile -match '^\s*[\\/]{2}') { & $note 'network paths'; $ssh.identityFile = '' }
+
+    # A log may only be written below the logs folder: no drive, no network path, no '..'.
+    $logTemplate = [string]$Profile.logging.pathTemplate
+    if ($logTemplate -match '^\s*([A-Za-z]:|[\\/])' -or $logTemplate -match '(^|[\\/])\.\.([\\/]|$)') {
+        & $note 'log locations'
+        $Profile.logging.pathTemplate = 'Logs\{name}-{date}.log'
+    }
 }
 
 function Merge-PSTermImportedSessions {

@@ -103,7 +103,8 @@ function Import-PSTermSecrets {
         return $table
     }
     catch {
-        Write-Warning "The credential store could not be read and will be ignored: $($_.Exception.Message)"
+        $kept = Keep-PSTermUnreadableFile -Path $path
+        Write-Warning "The credential store could not be read and will be ignored: $($_.Exception.Message)$(if ($kept) { " The file was kept as '$kept'." })"
         return @{}
     }
 }
@@ -115,19 +116,13 @@ function Save-PSTermSecrets {
     )
 
     $path = Get-PSTermSecretPath -Root $Root
-    $dir = Split-Path -Parent $path
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
 
     $object = [pscustomobject]@{}
     foreach ($key in $Secrets.Keys) {
         Add-Member -InputObject $object -NotePropertyName $key -NotePropertyValue $Secrets[$key] -Force
     }
 
-    $temp = "$path.tmp"
-    ($object | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $temp -Encoding UTF8
-    Move-Item -LiteralPath $temp -Destination $path -Force
+    Write-PSTermFileAtomic -Path $path -Text ($object | ConvertTo-Json -Depth 4)
 }
 
 function Set-PSTermSecret {

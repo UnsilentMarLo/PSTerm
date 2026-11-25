@@ -166,6 +166,7 @@ function Import-PSTermProfiles {
         return $store
     }
 
+    $reason = ''; $backup = ''
     try {
         $raw = Get-Content -Raw -LiteralPath $path -Encoding UTF8
         if ([string]::IsNullOrWhiteSpace($raw)) { throw 'The profile file is empty.' }
@@ -175,8 +176,23 @@ function Import-PSTermProfiles {
         # Never destroy the user's file on a parse error: move it aside so it can
         # be recovered, and carry on with a fresh store.
         $backup = "$path.corrupt-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        $reason = $_.Exception.Message
         try { Move-Item -LiteralPath $path -Destination $backup -Force } catch { }
-        Write-Warning "Could not read '$path' ($($_.Exception.Message)). It has been kept as '$backup' and a new profile file created."
+        # The copy kept by the last save is the next best thing.
+        $data = $null
+        if (Test-Path -LiteralPath "$path.bak") {
+            try {
+                $rawBackup = Get-Content -Raw -LiteralPath "$path.bak" -Encoding UTF8
+                if (-not [string]::IsNullOrWhiteSpace($rawBackup)) { $data = $rawBackup | ConvertFrom-Json }
+            }
+            catch { $data = $null }
+        }
+        if ($null -ne $data) {
+            Write-Warning "Could not read '$path' ($reason). It has been kept as '$backup'; the connections were restored from the previous save."
+        }
+    }
+    if ($null -eq $data) {
+        Write-Warning "Could not read '$path' ($reason). It has been kept as '$backup' and a new profile file created."
         $store = [pscustomobject]@{
             version  = $script:ProfileSchemaVersion
             folders  = @()
@@ -379,18 +395,8 @@ function Save-PSTermProfiles {
     )
 
     $path = Get-PSTermProfilePath -Root $Root
-    $dir = Split-Path -Parent $path
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
-
-    $json = $Store | ConvertTo-Json -Depth 8
-
-    # Write via a temporary file so an interrupted save cannot leave a truncated
-    # profile store behind.
-    $temp = "$path.tmp"
-    Set-Content -LiteralPath $temp -Value $json -Encoding UTF8
-    Move-Item -LiteralPath $temp -Destination $path -Force
+    # Written through a temporary file, so an interrupted save cannot leave a truncated store behind.
+    Write-PSTermFileAtomic -Path $path -Text ($Store | ConvertTo-Json -Depth 8)
 }
 
 function Get-PSTermProfileByName {

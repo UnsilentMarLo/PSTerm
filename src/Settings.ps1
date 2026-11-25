@@ -5,6 +5,38 @@
 
 Set-StrictMode -Version Latest
 
+function Write-PSTermFileAtomic {
+    <#
+    .SYNOPSIS
+        Replace a file so that a crash or a full disk cannot leave half a file behind: the text is written
+        to a temporary file next to it and swapped in. The file that was there is kept as '<name>.bak'.
+    #>
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $temp = "$Path.tmp"
+    [System.IO.File]::WriteAllText($temp, $Text, (New-Object System.Text.UTF8Encoding($false)))
+    if ([System.IO.File]::Exists($Path)) {
+        # Unlike Move-Item -Force this is one operation that keeps the old file until the new one is in place.
+        [System.IO.File]::Replace($temp, $Path, "$Path.bak", $true)
+    }
+    else {
+        [System.IO.File]::Move($temp, $Path)
+    }
+}
+
+function Keep-PSTermUnreadableFile {
+    <#
+    .SYNOPSIS
+        Copy a file that could not be read to '<name>.corrupt-<time>', so that going on with an empty
+        replacement (and saving it) does not destroy the only copy. Returns the new path, or '' when it failed.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    $copy = "$Path.corrupt-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+    try { Copy-Item -LiteralPath $Path -Destination $copy -Force -ErrorAction Stop; return $copy } catch { return '' }
+}
+
 function Get-PSTermSettingsPath {
     param([Parameter(Mandatory)][string]$Root)
     Join-Path $Root 'Profiles\settings.json'
@@ -64,7 +96,8 @@ function Import-PSTermSettings {
         return $defaults
     }
     catch {
-        Write-Warning "Settings could not be read and defaults will be used: $($_.Exception.Message)"
+        $kept = Keep-PSTermUnreadableFile -Path $path
+        Write-Warning "Settings could not be read and defaults will be used: $($_.Exception.Message)$(if ($kept) { " The file was kept as '$kept'." })"
         return $defaults
     }
 }
@@ -77,12 +110,5 @@ function Save-PSTermSettings {
     )
 
     $path = Get-PSTermSettingsPath -Root $Root
-    $dir = Split-Path -Parent $path
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
-
-    $temp = "$path.tmp"
-    ($Settings | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $temp -Encoding UTF8
-    Move-Item -LiteralPath $temp -Destination $path -Force
+    Write-PSTermFileAtomic -Path $path -Text ($Settings | ConvertTo-Json -Depth 5)
 }

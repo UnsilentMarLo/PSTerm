@@ -337,7 +337,8 @@ function Show-PSTermCredentialManager {
     $shell.Body.Controls.Add($right)
     $shell.Body.Controls.Add($list)
 
-    $script:credEditingId = ''
+    # One object shared by the handlers below (a closure copies variables, but not what a variable points at).
+    $edit = @{ Id = '' }
     $refresh = {
         $list.Items.Clear()
         foreach ($c in @($State.Store.credentials)) { [void]$list.Items.Add([string]$c.name) }
@@ -349,7 +350,7 @@ function Show-PSTermCredentialManager {
         $creds = @($State.Store.credentials)
         if ($index -lt 0 -or $index -ge $creds.Count) { return }
         $c = $creds[$index]
-        $script:credEditingId = [string]$c.id
+        $edit.Id = [string]$c.id
         $nameBox.Text = [string]$c.name
         $userBox.Text = [string]$c.username
         $secretBox.Text = ''
@@ -358,7 +359,7 @@ function Show-PSTermCredentialManager {
 
     $new.Add_Click({
         $list.ClearSelected()
-        $script:credEditingId = ''
+        $edit.Id = ''
         $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''
         $nameBox.Focus() | Out-Null
     }.GetNewClosure())
@@ -370,9 +371,9 @@ function Show-PSTermCredentialManager {
             return
         }
         $splat = @{ Store = $State.Store; Root = $State.Root; Name = $name; Username = $userBox.Text.Trim(); Secret = $secretBox.Text }
-        if ($script:credEditingId) { $splat.Id = $script:credEditingId }
+        if ($edit.Id) { $splat.Id = $edit.Id }
         $saved = Set-PSTermCredential @splat
-        $script:credEditingId = [string]$saved.id
+        $edit.Id = [string]$saved.id
         Save-PSTermProfiles -Root $State.Root -Store $State.Store
         $secretBox.Text = ''
         & $refresh
@@ -382,15 +383,15 @@ function Show-PSTermCredentialManager {
     }.GetNewClosure())
 
     $delete.Add_Click({
-        if (-not $script:credEditingId) { return }
-        $c = Get-PSTermCredentialById -Store $State.Store -Id $script:credEditingId
+        if (-not $edit.Id) { return }
+        $c = Get-PSTermCredentialById -Store $State.Store -Id $edit.Id
         if (-not $c) { return }
         $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete credential' -Buttons YesNo -Level Warning `
             -Message "Delete '$($c.name)' and its stored secret?"
         if ($answer -ne 'Yes') { return }
-        Remove-PSTermCredential -Store $State.Store -Root $State.Root -Id $script:credEditingId
+        Remove-PSTermCredential -Store $State.Store -Root $State.Root -Id $edit.Id
         Save-PSTermProfiles -Root $State.Root -Store $State.Store
-        $script:credEditingId = ''
+        $edit.Id = ''
         $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''
         & $refresh
     }.GetNewClosure())
@@ -520,22 +521,22 @@ function Invoke-PSTermImportCsv {
     $shell.Body.Controls.Add($summary)
     $shell.Body.Controls.Add($grid)
 
-    $script:csvProfiles = @()
+    $csvState = @{ Profiles = @() }
     $rebuild = {
         $mapping = @{ Host = [string]$hostBox.SelectedItem; Name = [string]$nameBox.SelectedItem; Notes = [string]$notesBox.SelectedItem; Folder = '' }
-        $script:csvProfiles = @()
+        $csvState.Profiles = @()
         $preview.Text = ''
         if (-not $mapping.Host) { $summary.Text = 'Choose the column that holds the address.'; return }
-        $script:csvProfiles = @(ConvertFrom-PSTermCsvRows -Store $State.Store -Rows $csv.Rows -Mapping $mapping `
+        $csvState.Profiles = @(ConvertFrom-PSTermCsvRows -Store $State.Store -Rows $csv.Rows -Mapping $mapping `
             -Type ([string]$typeBox.SelectedItem) -BaseFolder $folderBox.Text.Trim() -GroupBy ([string]$groupBox.SelectedItem) `
             -StripPrefixLength:$stripBox.Checked)
-        $lines = @($script:csvProfiles | Select-Object -First 12 | ForEach-Object {
+        $lines = @($csvState.Profiles | Select-Object -First 12 | ForEach-Object {
             $where = if ($_.folder) { "$($_.folder)/" } else { '' }
             "$where$($_.name)  -  $(Get-PSTermProfileTarget -Profile $_)"
         })
         $preview.Text = $lines -join "`r`n"
-        $summary.Text = "$(@($script:csvProfiles).Count) of $(@($csv.Rows).Count) rows will be imported" +
-            $(if (@($script:csvProfiles).Count -gt 12) { ' (first 12 shown)' } else { '' })
+        $summary.Text = "$(@($csvState.Profiles).Count) of $(@($csv.Rows).Count) rows will be imported" +
+            $(if (@($csvState.Profiles).Count -gt 12) { ' (first 12 shown)' } else { '' })
     }.GetNewClosure()
 
     foreach ($c in @($typeBox, $hostBox, $nameBox, $notesBox, $groupBox)) { $c.Add_SelectedIndexChanged($rebuild) }
@@ -544,13 +545,13 @@ function Invoke-PSTermImportCsv {
     & $rebuild
 
     $result = Show-PSTermDialogShell -Shell $shell -State $State
-    if ($result -ne [System.Windows.Forms.DialogResult]::OK -or @($script:csvProfiles).Count -eq 0) { return }
+    if ($result -ne [System.Windows.Forms.DialogResult]::OK -or @($csvState.Profiles).Count -eq 0) { return }
 
-    $added = Merge-PSTermImportedSessions -Store $State.Store -Profiles $script:csvProfiles
+    $added = Merge-PSTermImportedSessions -Store $State.Store -Profiles $csvState.Profiles
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
     Update-PSTermTree -State $State
-    foreach ($p in $script:csvProfiles) { if ($p.autoName) { Register-PSTermAutoName -State $State -Profile $p } }
-    $skipped = @($script:csvProfiles).Count - $added
+    foreach ($p in $csvState.Profiles) { if ($p.autoName) { Register-PSTermAutoName -State $State -Profile $p } }
+    $skipped = @($csvState.Profiles).Count - $added
     Set-PSTermStatusMessage -State $State -Message "Imported $added connection(s) from $(Split-Path -Leaf $Path)$(if ($skipped -gt 0) { "; $skipped already existed" })."
 }
 
@@ -623,6 +624,12 @@ function Invoke-PSTermImportSessions {
     Update-PSTermTree -State $State
     $skipped = @($imported.Profiles).Count - $added
     Set-PSTermStatusMessage -State $State -Message "Imported $added connection(s)$(if ($skipped -gt 0) { "; $skipped already existed and were skipped" }). Passwords are not part of a session file, so set them again if needed."
+    if (@($imported.Left).Count -gt 0) {
+        [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Import' -Level Warning -Message (
+            "Some settings in the file were not taken over, because they run commands, reach files or use stored passwords on this computer:`r`n`r`n" +
+            ((@($imported.Left) | ForEach-Object { "  - $_" }) -join "`r`n") +
+            "`r`n`r`nSet them again in the connection's own settings if you want them and trust the file."))
+    }
 }
 
 # =============================================================================
