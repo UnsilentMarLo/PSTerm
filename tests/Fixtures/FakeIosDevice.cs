@@ -27,6 +27,8 @@ public class FakeIosDevice : ITerminalBackend
     public readonly Dictionary<string, string> Canned = new Dictionary<string, string>();
     public int CannedDelayMs = 0;
     /// <summary>What the "msg" command makes the device print on its own.</summary>
+    /// <summary>A command the device refuses with "Invalid input", whatever mode it is in (for testing how a caller copes).</summary>
+    public string Refuse = "";
     public string MessageText = "*Nov 18 16:20:53.817: %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to up";
 
     private string _mode = "user";       // user, priv, config, config-if
@@ -141,6 +143,7 @@ public class FakeIosDevice : ITerminalBackend
 
         string[] w = text.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
         string cmd = w[0];
+        if (Refuse.Length > 0 && text == Refuse) { o.Append("% Invalid input detected at '^' marker.\r\n\r\n" + Prompt); return; }
 
         // A command that takes a while: the echo is immediate, the prompt comes later.
         // A command that answers normally, and a moment later the device prints a log message of its

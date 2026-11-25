@@ -634,7 +634,8 @@ function Show-PSTermCommandPalette {
     foreach ($profile in @($State.Store.profiles)) {
         $target = Get-PSTermProfileTarget -Profile $profile
         $id = [string]$profile.id
-        Add-Command "Connect: $($profile.name)" $target ([scriptblock]::Create("Connect-PSTermProfileById -State `$State -Id '$id'")).GetNewClosure()
+        # A closure, not a script block built from text: an id from a hand-edited file could hold code.
+        Add-Command "Connect: $($profile.name)" $target { Connect-PSTermProfileById -State $State -Id $id }.GetNewClosure()
     }
 
     $palette = New-Object PSTerm.Render.ThemedForm
@@ -729,7 +730,7 @@ function Show-PSTermCommandPalette {
         $text = $query.Text.Trim()
         $filtered.Clear()
         foreach ($command in $commands) {
-            if (-not $text -or $command.Title -like "*$text*" -or $command.Hint -like "*$text*") {
+            if (-not $text -or (Test-PSTermTextContains $command.Title $text) -or (Test-PSTermTextContains $command.Hint $text)) {
                 $filtered.Add($command)
             }
         }
@@ -855,7 +856,7 @@ function Show-PSTermFind {
 
     $grid = New-PSTermFieldGrid
     $grid.Dock = 'Top'
-    $queryBox = Add-PSTermField $grid 'Find' (New-PSTermTextField '') $theme -Tips $shell.Tips -Tip 'The text to look for in the scrollback. Next searches towards the newest output, Previous towards the oldest.'
+    $queryBox = Add-PSTermField $grid 'Find' (New-PSTermTextField '') $theme -Tips $shell.Tips -Tip 'The text to look for in the scrollback. Older (Enter) searches back from the newest output, Newer forwards.'
     $caseBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Match case' $false) $theme -Tips $shell.Tips
 
     $result = New-Object System.Windows.Forms.Label
@@ -867,12 +868,12 @@ function Show-PSTermFind {
     $result.Text = ''
 
     $prevButton = New-Object System.Windows.Forms.Button
-    $prevButton.Text = 'Previous'
+    $prevButton.Text = 'Newer'
     $nextButton = New-Object System.Windows.Forms.Button
-    $nextButton.Text = 'Next'
+    $nextButton.Text = 'Older'
     foreach ($b in @($prevButton, $nextButton)) { $b.Width = [int](96 * $scale); $b.Height = $shell.RowHeight }
-    $shell.Tips.SetTip($prevButton, 'Find the previous match, towards older output.')
-    $shell.Tips.SetTip($nextButton, 'Find the next match, towards newer output (Enter).')
+    $shell.Tips.SetTip($prevButton, 'Find the next match towards newer output.')
+    $shell.Tips.SetTip($nextButton, 'Find the next match going back towards older output (Enter). The search starts at the newest line.')
     # The row runs right to left: Close is already at the end, these go to its left.
     $shell.Flow.Controls.Add($nextButton)
     $shell.Flow.Controls.Add($prevButton)
@@ -991,7 +992,7 @@ function Show-PSTermNewSessionMenu {
             $id = [string]$profile.id
             $entry = $menu.Items.Add($label)
             $entry.ToolTipText = Get-PSTermProfileTarget -Profile $profile
-            $entry.Add_Click(([scriptblock]::Create("Connect-PSTermProfileById -State `$State -Id '$id'")).GetNewClosure())
+            $entry.Add_Click({ Connect-PSTermProfileById -State $State -Id $id }.GetNewClosure())
         }
     }
 

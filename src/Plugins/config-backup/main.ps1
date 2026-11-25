@@ -36,7 +36,7 @@ if ($previous) {
 }
 if ($status -ne 'unchanged') {
     # Never over an existing copy, even when two are taken in the same second.
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture)
     $path = Join-Path $dir ("{0}-{1}.cfg" -f $safe, $stamp)
     $n = 1
     while (Test-Path -LiteralPath $path) { $n++; $path = Join-Path $dir ("{0}-{1}-{2}.cfg" -f $safe, $stamp, $n) }

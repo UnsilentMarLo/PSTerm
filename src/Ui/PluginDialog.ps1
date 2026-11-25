@@ -67,7 +67,7 @@ function ConvertTo-PSTermDataTable {
         $numeric = $true; $integral = $true; $seen = $false
         foreach ($r in $Row) {
             $prop = $r.PSObject.Properties[$n]
-            if (-not $prop -or $null -eq $prop.Value -or $prop.Value -eq '') { continue }
+            if (-not $prop -or $null -eq $prop.Value -or ($prop.Value -is [string] -and $prop.Value.Length -eq 0)) { continue }
             $seen = $true
             $v = $prop.Value
             if ($v -is [int] -or $v -is [long] -or $v -is [int16] -or $v -is [byte]) { continue }
@@ -81,7 +81,7 @@ function ConvertTo-PSTermDataTable {
         $dr = $table.NewRow()
         foreach ($n in $names) {
             $prop = $r.PSObject.Properties[$n]
-            if (-not $prop -or $null -eq $prop.Value -or $prop.Value -eq '') { $dr[$n] = [System.DBNull]::Value; continue }
+            if (-not $prop -or $null -eq $prop.Value -or ($prop.Value -is [string] -and $prop.Value.Length -eq 0)) { $dr[$n] = [System.DBNull]::Value; continue }
             $col = $table.Columns[$n]
             $dr[$n] = $(if ($col.DataType -eq [string]) { [string]$prop.Value } else { $prop.Value })
         }
@@ -368,7 +368,7 @@ function New-PSTermPluginDialog {
         try {
             $needle = $(if (Test-PSTermPlaceholderActive -TextBox $filter) { '' } else { $filter.Text.Trim() })
             $all = @(Get-PSTermPluginTargetEntries -State $State)
-            $st.Targets = @($all | Where-Object { -not $needle -or $_.Label -like "*$needle*" })
+            $st.Targets = @($all | Where-Object { -not $needle -or (Test-PSTermTextContains $_.Label $needle) })
             $targetList.BeginUpdate()
             $targetList.Items.Clear()
             foreach ($entry in $st.Targets) { [void]$targetList.Items.Add($(if ($entry.Busy) { "$($entry.Label)   (open in a tab)" } else { $entry.Label })) }
@@ -532,9 +532,18 @@ function New-PSTermPluginDialog {
         $timer.Stop()
         $run = $st.Run
         $st.Rows = @($run.Rows)
-        $st.Table = ConvertTo-PSTermDataTable -Row $st.Rows
-        $st.HostsTable = ConvertTo-PSTermDataTable -Row @($run.Hosts)
-        $st.Topology = $(if ($run.Plugin.Topology -and $st.Rows.Count -gt 0) { Get-PSTermTopology -Row $st.Rows } else { $null })
+        # Whatever goes wrong while the results are prepared (a plugin that returns rows the table or the
+        # topology cannot take) must leave the window usable: the buttons are enabled again below, always.
+        $prepared = ''
+        try {
+            $st.Table = ConvertTo-PSTermDataTable -Row $st.Rows
+            $st.HostsTable = ConvertTo-PSTermDataTable -Row @($run.Hosts)
+            $st.Topology = $(if ($run.Plugin.Topology -and $st.Rows.Count -gt 0) { Get-PSTermTopology -Row $st.Rows } else { $null })
+        }
+        catch {
+            $prepared = $_.Exception.Message
+            $st.Table = ConvertTo-PSTermDataTable -Row @(); $st.HostsTable = ConvertTo-PSTermDataTable -Row @(); $st.Topology = $null
+        }
 
         $ok = @($run.Hosts | Where-Object { $_.Status -eq 'OK' }).Count
         $failed = @($run.Hosts | Where-Object { $_.Status -eq 'Failed' }).Count
@@ -546,6 +555,8 @@ function New-PSTermPluginDialog {
         if ($timed) { $text += ", $timed timed out" }
         if ($stopped) { $text += ", $stopped stopped" }
         $text += " - $($st.Rows.Count) rows in $secs s"
+        if ($prepared) { $text += ". The results could not be shown as a table: $prepared"; $failed = [Math]::Max(1, $failed) }
+        if ($run.PSObject.Properties['LogError'] -and $run.LogError) { $text += ". The log could not be written: $($run.LogError)" }
         & $setStatus $text $(if ($failed -or $timed) { 'Warning' } else { 'Info' })
 
         $runButton.Enabled = $true; $stopButton.Enabled = $false; $pluginList.Enabled = $true
@@ -555,7 +566,7 @@ function New-PSTermPluginDialog {
 
         # Show the table; when nothing came back but something went wrong, show why.
         $viewBox.SelectedIndex = $(if ($st.Rows.Count -eq 0 -and ($failed -or $timed)) { 1 } elseif ($run.Plugin.Topology -and $svgButton.Enabled) { 2 } else { 0 })
-        & $showView
+        try { & $showView } catch { & $setStatus "The picture could not be drawn: $($_.Exception.Message)" 'Warning' }
     }.GetNewClosure()
 
     $timer.Add_Tick({
@@ -620,8 +631,9 @@ function New-PSTermPluginDialog {
     $csvButton.Add_Click({
         if ($st.Rows.Count -eq 0) { return }
         $dlg = New-Object System.Windows.Forms.SaveFileDialog
-        $dlg.Filter = 'CSV file (*.csv)|*.csv'; $dlg.FileName = "$($st.Plugin.Id)-$(Get-Date -Format 'yyyyMMdd-HHmm').csv"
+        $dlg.Filter = 'CSV file (*.csv)|*.csv'; $dlg.FileName = "$($st.Plugin.Id)-$((Get-Date).ToString('yyyyMMdd-HHmm', [System.Globalization.CultureInfo]::InvariantCulture)).csv"
         try { if ($dlg.ShowDialog($form) -eq 'OK') { Export-PSTermPluginRows -Row $st.Rows -Path $dlg.FileName; & $setStatus "Saved $($dlg.FileName)" } }
+        catch { & $setStatus "The file could not be saved: $($_.Exception.Message)" 'Danger' }   # a CSV open in Excel is the usual cause
         finally { $dlg.Dispose() }
     }.GetNewClosure())
 
@@ -636,6 +648,7 @@ function New-PSTermPluginDialog {
                 & $setStatus "Saved $($dlg.FileName)"
             }
         }
+        catch { & $setStatus "The file could not be saved: $($_.Exception.Message)" 'Danger' }
         finally { $dlg.Dispose() }
     }.GetNewClosure())
 

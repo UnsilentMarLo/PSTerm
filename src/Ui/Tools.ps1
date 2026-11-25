@@ -495,7 +495,7 @@ function Invoke-PSTermImportCsv {
     $hostBox = Add-PSTermField $grid 'Address column' (New-PSTermComboField -Items $columns -Value $guess.Host) $theme -Tip 'The column holding the IP address or host name to connect to. A prefix length such as /24 is removed.' -Tips $tips
     $nameBox = Add-PSTermField $grid 'Name column' (New-PSTermComboField -Items $columns -Value $guess.Name) $theme -Tip 'The column used as the connection name. Rows where it is empty are named by their address, and then by the device itself once it is known.' -Tips $tips
     $notesBox = Add-PSTermField $grid 'Notes column' (New-PSTermComboField -Items $columns -Value $guess.Notes) $theme -Tip 'The column copied into the connection''s notes.' -Tips $tips
-    $groupBox = Add-PSTermField $grid 'Subfolders by' (New-PSTermComboField -Items $columns -Value $guess.Notes) $theme -Tip 'Sort the connections into a subfolder per value of this column, for example one folder per switch model. Choose the empty entry for none.' -Tips $tips
+    $groupBox = Add-PSTermField $grid 'Subfolders by' (New-PSTermComboField -Items $columns -Value $guess.Folder) $theme -Tip 'Sort the connections into a subfolder per value of this column, for example one folder per switch model. Choose the empty entry for none.' -Tips $tips
     $folderBox = Add-PSTermField $grid 'Into folder' (New-PSTermComboField -Items (Get-PSTermAllFolderPaths -Store $State.Store) -Value $Folder -Editable) $theme -Tip 'The folder the imported connections go into. A new name creates it. New connections start from that folder''s default settings.' -Tips $tips
     $stripBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remove the prefix length from addresses (10.0.0.5/24 -> 10.0.0.5)' $true) $theme -Tip 'NetBox and most IPAM exports write addresses with their subnet mask length, which ssh cannot use.' -Tips $tips
 
@@ -574,7 +574,7 @@ function Invoke-PSTermExportSessions {
 
     switch ($Scope) {
         'Folder' {
-            $profiles = @($profiles | Where-Object { $_.folder -eq $Target -or ([string]$_.folder) -like "$Target/*" })
+            $profiles = @($profiles | Where-Object { $_.folder -eq $Target -or (Test-PSTermPathBelow -Path ([string]$_.folder) -Parent $Target) })
             $folders = @($Target)
             $name = ($Target -replace '[\\/:*?"<>|]', '-')
         }
@@ -646,7 +646,7 @@ function Show-PSTermSettings {
     $settings = Import-PSTermSettings -Root $State.Root
     $theme = $State.Theme
 
-    $shell = New-PSTermDialogShell -State $State -Title 'Settings' -Width 560 -Height 380 -OkText 'Save'
+    $shell = New-PSTermDialogShell -State $State -Title 'Settings' -Width 560 -Height 420 -OkText 'Save'
     $grid = New-PSTermFieldGrid
     $grid.Dock = 'Top'
 
@@ -662,6 +662,8 @@ function Show-PSTermSettings {
     $blockCurrent = switch ([int]$settings.pacePasteLines) { 5 { $blockChoices[1] } 10 { $blockChoices[2] } 20 { $blockChoices[3] } 50 { $blockChoices[4] } default { $blockChoices[0] } }
     $paceLines = Add-PSTermField $grid 'Paste in blocks of' (New-PSTermComboField -Items $blockChoices -Value $blockCurrent) $theme -Tips $shell.Tips `
         -Tip 'How many lines go out together before PSTerm waits for the device. Line by line is the safest and slowest; larger blocks are quicker. Only used when paced paste is on.'
+    $highlight = Add-PSTermField $grid '' (New-PSTermCheckField 'Highlight keywords (down, errors, warnings, ...)' ([bool]$settings.highlightKeywords)) $theme -Tips $shell.Tips `
+        -Tip 'Paints words such as down, err-disabled, % Invalid input and non-zero error counters in colour as they are drawn. The text itself is not changed, so copying and logs are the same. Your own rules go in Profiles\highlights.json (see the README).'
     $paste = Add-PSTermField $grid '' (New-PSTermCheckField 'Ask before pasting several lines' ([bool]$settings.confirmMultilinePaste)) $theme -Tips $shell.Tips `
         -Tip 'A pasted line break is an Enter keypress, so every line runs at once. This gives you the chance to say no.'
     $shell.Body.Controls.Add($grid)
@@ -672,8 +674,10 @@ function Show-PSTermSettings {
     $settings.detectSerialPorts = $detect.Checked
     $settings.detectedPortBaud = ConvertTo-PSTermInt $baud.Text 9600
     $settings.confirmMultilinePaste = $paste.Checked
+    $settings.highlightKeywords = $highlight.Checked
     $settings.pacePaste = [string]$pace.SelectedItem
     $settings.pacePasteLines = switch ([int]$paceLines.SelectedIndex) { 1 { 5 } 2 { 10 } 3 { 20 } 4 { 50 } default { 1 } }
     Save-PSTermSettings -Root $State.Root -Settings $settings
+    Update-PSTermHighlights -State $State
     Set-PSTermStatusMessage -State $State -Message 'Settings saved. The serial port setting applies the next time PSTerm starts.'
 }

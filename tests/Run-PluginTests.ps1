@@ -148,6 +148,14 @@ try {
         $bytes = [System.IO.File]::ReadAllBytes($path)
         Assert-True ($bytes.Length -gt 2000 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47) 'not a PNG'
     }
+    Test-Case 'a hub with 300 neighbours is wrapped into rows instead of one enormous one' {
+        $many = @(1..300 | ForEach-Object { [pscustomobject]@{ Device = 'hub'; Protocol = 'CDP'; LocalPort = "Gi1/0/$_"; RemoteDevice = "sw$_"; RemotePort = 'Gi0/1' } })
+        $layout = Get-PSTermTopologyLayout -Topology (Get-PSTermTopology $many)
+        Assert-True ($layout.Width -lt 5000) "the picture is $($layout.Width) px wide"
+        $path = Join-Path $sandbox 'hub.png'
+        Save-PSTermTopologyPng (Get-PSTermTopology $many) $path
+        Assert-True ((Get-Item -LiteralPath $path).Length -gt 2000) 'the PNG was not written'
+    }
     Test-Case 'an empty topology still draws' {
         [void]([xml](ConvertTo-PSTermTopologySvg (Get-PSTermTopology @())))
     }
@@ -355,6 +363,17 @@ $t = $t -replace '(?s)(GigabitEthernet0/1 is up.*?)0 input errors, 0 CRC', '${1}
         Assert-Equal 'enable secret 5 <removed>' $out[0]; Assert-Equal 'snmp-server community <removed> RW' $out[2]; Assert-Equal ' password <removed>' $out[4]
         Assert-Equal 'ip ospf message-digest-key 1 md5 7 <removed>' $out[5]; Assert-Equal 'ntp authentication-key 1 md5 <removed> 7' $out[6]
         foreach ($keep in 7, 8, 9) { Assert-Equal $in[$keep] $out[$keep] "line $keep must not change" }
+    }
+
+    Test-Case 'secrets are masked in the forms with a level, an SNMP host and SNMPv3 keys' {
+        $in = @('enable password level 15 7 0822455D0A16', 'snmp-server host 10.1.1.9 version 2c s3cretco', 'snmp-server host 10.1.1.9 traps public', 'snmp-server user ops grp v3 auth sha AuthKey123 priv aes 128 PrivKey456', 'snmp-server user ops2 grp v3 auth md5 K1 priv des K2', 'snmp-server host 10.1.1.9 version 3 priv ops')
+        $out = @(Protect-PSTermConfigText -Line $in)
+        Assert-Equal 'enable password level 15 7 <removed>' $out[0]
+        Assert-Equal 'snmp-server host 10.1.1.9 version 2c <removed>' $out[1]
+        Assert-Equal 'snmp-server host 10.1.1.9 traps <removed>' $out[2]
+        Assert-Equal 'snmp-server user ops grp v3 auth sha <removed> priv aes 128 <removed>' $out[3]
+        Assert-Equal 'snmp-server user ops2 grp v3 auth md5 <removed> priv des <removed>' $out[4]
+        Assert-Equal $in[5] $out[5] 'a v3 host line names a user, not a community'
     }
 
     $pair = New-Targets 'lab-core', 'lab-edge'

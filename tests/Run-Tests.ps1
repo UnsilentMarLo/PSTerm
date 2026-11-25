@@ -644,6 +644,60 @@ Test-Case 'DSR 5 reports terminal OK' {
 
 # ------------------------------------------------------------ key encoding --
 
+Write-Host "`nKeyword highlighting" -ForegroundColor Yellow
+
+Add-Type -AssemblyName System.Drawing
+function New-Rule { param([string]$Pattern, [string]$Colour = '#ff0000', [bool]$IgnoreCase = $true)
+    $r = New-Object PSTerm.Render.HighlightRule; $r.Pattern = $Pattern; $r.Fore = [System.Drawing.ColorTranslator]::FromHtml($Colour); $r.IgnoreCase = $IgnoreCase; $r }
+function Get-HitMap { param($Highlighter, [string]$Text)
+    $map = New-Object 'int[]' $Text.Length
+    [void]$Highlighter.Map($Text, $map)
+    ,$map }
+
+Test-Case 'a rule colours exactly the characters it matches' {
+    $h = New-Object PSTerm.Render.Highlighter(,[PSTerm.Render.HighlightRule[]]@((New-Rule '\bdown\b')))
+    $text = 'Gi1/0/1 is down, line protocol is down'
+    $map = Get-HitMap $h $text
+    $first = $text.IndexOf('down')
+    foreach ($i in $first..($first + 3)) { Assert-Equal 0 $map[$i] "at $i" }
+    Assert-Equal -1 $map[0] 'the start of the row'
+    Assert-Equal -1 ($map[$first + 4]) 'the comma'
+    Assert-Equal 0 $map[$text.LastIndexOf('down')] 'the second match'
+    $none = Get-HitMap $h 'shutdown countdown'
+    Assert-True (-not ($none -ne -1).Count) 'a word that merely contains down was coloured'
+}
+
+Test-Case 'where rules overlap the earlier one wins, and a blank row is skipped' {
+    $rules = [PSTerm.Render.HighlightRule[]]@((New-Rule 'err-disabled' '#ff0000'), (New-Rule 'err' '#00ff00'))
+    $h = New-Object PSTerm.Render.Highlighter(,$rules)
+    $map = Get-HitMap $h 'port err-disabled'
+    Assert-Equal 0 $map[5] 'the first rule did not win'
+    Assert-Equal -1 $map[0]
+    Assert-True (-not $h.Map('      ', (New-Object 'int[]' 6))) 'a blank row matched'
+}
+
+Test-Case 'an invalid pattern is skipped and reported, and a runaway pattern costs little' {
+    $rules = [PSTerm.Render.HighlightRule[]]@((New-Rule '(unclosed'), (New-Rule '(a+)+$'), (New-Rule 'ok'))
+    $h = New-Object PSTerm.Render.Highlighter(,$rules)
+    Assert-Equal 2 $h.Count 'the invalid rule was kept'
+    Assert-Equal 1 @($h.Errors).Count
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $text = ('a' * 40) + '!'
+    $map = Get-HitMap $h ($text + ' ok')
+    Assert-True ($sw.Elapsed.TotalSeconds -lt 2) "took $($sw.Elapsed.TotalSeconds) s"
+    Assert-Equal 1 $map[$text.Length + 1] 'the rule after the runaway one still worked'
+}
+
+Test-Case 'two hundred rows against ten rules take a small fraction of a second' {
+    $rules = [PSTerm.Render.HighlightRule[]]@(1..10 | ForEach-Object { New-Rule ("\b(down|err-disabled|notconnect|rule$_)\b") })
+    $h = New-Object PSTerm.Render.Highlighter(,$rules)
+    $row = 'Gi1/0/12   Uplink to core-1          connected    1         a-full a-1000 10/100/1000BaseTX'
+    $map = New-Object 'int[]' 160
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt 200; $i++) { [void]$h.Map($row, $map) }
+    Assert-True ($sw.Elapsed.TotalMilliseconds -lt 500) "took $($sw.Elapsed.TotalMilliseconds) ms"
+}
+
 Write-Host "`nLine assembler limits" -ForegroundColor Yellow
 
 Test-Case 'a stream of cursor-forward sequences cannot grow a line without limit' {

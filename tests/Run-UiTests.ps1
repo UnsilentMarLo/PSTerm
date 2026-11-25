@@ -28,7 +28,7 @@ Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'Compliance', 'Topology', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
 foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
@@ -527,6 +527,33 @@ try {
         }
         finally { $frm.Close(); $frm.Dispose() }
     }
+    Test-Case 'a highlighted word is painted in its colour, and the text, selection and copy are untouched' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        $term.SetFont((New-Object System.Drawing.Font('Consolas', 14)))
+        $frm = New-Object System.Windows.Forms.Form; $frm.ClientSize = New-Object System.Drawing.Size(700, 200); $frm.Controls.Add($term); $term.Dock = 'Fill'
+        $frm.Show(); Pump 400
+        try {
+            $count = {
+                param($t)
+                $bmp = New-Object System.Drawing.Bitmap($t.ClientSize.Width, $t.ClientSize.Height)
+                $t.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $bmp.Width, $bmp.Height)))
+                $n = 0
+                for ($x = 0; $x -lt [Math]::Min($bmp.Width, 12 * $t.CellWidth); $x++) { for ($y = 0; $y -lt $t.CellHeight; $y++) { $c = $bmp.GetPixel($x, $y); if ($c.R -gt 240 -and $c.G -lt 40 -and $c.B -lt 40) { $n++ } } }
+                $bmp.Dispose(); $n
+            }
+            $term.Feed("ERROR foo bar"); Pump 300
+            $before = & $count $term
+            $rule = New-Object PSTerm.Render.HighlightRule; $rule.Pattern = 'ERROR'; $rule.Fore = [System.Drawing.Color]::FromArgb(255, 0, 0)
+            $term.SetHighlights([PSTerm.Render.HighlightRule[]]@($rule)); Pump 300
+            $after = & $count $term
+            Assert-True ($after -gt 20 -and $after -gt $before) "red pixels: $before before, $after after"
+            $term.SelectAll()
+            Assert-True ($term.GetSelectedText() -match '^ERROR foo bar') 'the copied text changed'
+            $term.SetHighlights($null); Pump 300
+            Assert-Equal $before (& $count $term) 'the colour stayed after the rules were removed'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
     Test-Case 'closing a tab to the left of the selected one keeps the same tab selected' {
         $strip = New-Object PSTerm.Render.TabStrip
         $a = $strip.Add('a', $null); $b = $strip.Add('b', $null); $c = $strip.Add('c', $null)
@@ -638,6 +665,17 @@ try {
             Assert-True ($r.PreferredBarHeight() -ge $need) "at $size pt the bar is $($r.PreferredBarHeight()) px but needs $need"
             $r.Dispose()
         }
+    }
+    Test-Case 'the results grid keeps zeros and false values, and a column of zeros stays a number column' {
+        $rows = @(
+            [pscustomobject]@{ Device = 'a'; Crc = 0; Up = $false; Note = '' },
+            [pscustomobject]@{ Device = 'b'; Crc = 0; Up = $true; Note = 'x' })
+        $table = ConvertTo-PSTermDataTable -Row $rows
+        Assert-Equal 'System.Int64' $table.Columns['Crc'].DataType.FullName 'a column of zeros is not numeric'
+        Assert-True ($table.Rows[0]['Crc'] -isnot [System.DBNull]) 'a zero became blank'
+        Assert-Equal '0' ([string]$table.Rows[0]['Crc'])
+        Assert-Equal 'False' ([string]$table.Rows[0]['Up']) 'false became blank'
+        Assert-True ($table.Rows[0]['Note'] -is [System.DBNull]) 'an empty string should still be blank'
     }
     Test-Case 'the toolbar has a Plugins button that opens the plugin window' {
         $item = $state.Ribbon.Find('plugins')

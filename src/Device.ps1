@@ -96,6 +96,9 @@ function Resolve-PSTermDeviceLogin {
         if (-not $cred) { throw "There is no quick credential called '$Credential'." }
         if ($cred.username) { $user = [string]$cred.username }
         $password = Get-PSTermSecret -Root $Root -Key ([string]$cred.secretKey)
+        # A credential whose secret cannot be read (another Windows account, a damaged store) must say so;
+        # quietly using the connection's own password instead would try the wrong one on every device.
+        if ($null -eq $password -and [string]$cred.secretKey) { throw "The secret of the quick credential '$Credential' could not be read." }
     }
 
     $enablePassword = $null
@@ -140,19 +143,23 @@ function Open-PSTermDeviceSession {
     # A wide virtual screen, so a long line is not broken by the pseudo-console.
     $backend = New-PSTermBackend -Profile $Profile -Cols 250 -Rows 60 -User $user
     $encoding = if ($Profile.type -eq 'Serial') { [PSTerm.Vt.TerminalEncoding]::Latin1 } else { [PSTerm.Vt.TerminalEncoding]::Utf8 }
-    $session = New-Object PSTerm.Automation.DeviceSession($backend, $Driver, $encoding)
-    if ($ReadOnly) { $session.MakeReadOnly() }
-    if ($Publish) { $Publish['Session'] = $session }
+    $session = $null
+    try {
+        $session = New-Object PSTerm.Automation.DeviceSession($backend, $Driver, $encoding)
+        if ($ReadOnly) { $session.MakeReadOnly() }
+        if ($Publish) { $Publish['Session'] = $session }
 
-    try { $session.Connect() }
-    catch { $session.Dispose(); throw }
-
-    $problem = $session.Open($user, $Login.Password, $Login.EnablePassword, [bool]$Enter, $TimeoutSec * 1000)
-    if ($problem) {
-        $session.Dispose()
-        throw "Could not log in to '$($Profile.name)': $problem"
+        $session.Connect()
+        $problem = $session.Open($user, $Login.Password, $Login.EnablePassword, [bool]$Enter, $TimeoutSec * 1000)
+        if ($problem) { throw "Could not log in to '$($Profile.name)': $problem" }
+        $session.DisablePager()
     }
-    $session.DisablePager()
+    catch {
+        # Whatever went wrong, the ssh process or the serial port is not left open behind the error.
+        if ($session) { try { $session.Dispose() } catch { } }
+        else { try { $backend.Dispose() } catch { } }
+        throw
+    }
     $session
 }
 function Get-PSTermSessionHostname {
@@ -226,7 +233,7 @@ function Send-PSTermConfig {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]$Session,
-        [Parameter(Mandatory)][string[]]$Line,
+        [Parameter(Mandatory)][AllowEmptyString()][string[]]$Line,
         [switch]$Safe,
         [int]$RollbackMinutes = 5,
         [scriptblock]$Verify,
@@ -235,7 +242,7 @@ function Send-PSTermConfig {
     )
 
     $driver = $Session.Driver
-    $result = [pscustomobject]@{ Applied = 0; Failed = $null; Error = ''; RolledBack = $false; Saved = $false; Sent = @() }
+    $result = [pscustomobject]@{ Applied = 0; Failed = $null; Error = ''; RolledBack = $false; Saved = $false; Sent = @(); TimerStillArmed = $false; StillInConfigMode = $false }
 
     $clean = @($Line | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ -and -not $_.TrimStart().StartsWith('!') })
     if ($DryRun) { $result.Sent = $clean; return $result }
@@ -249,7 +256,13 @@ function Send-PSTermConfig {
         $armed = $true
     }
 
-    $null = $Session.Invoke($driver.ConfigureCommand, 10000)
+    $r = $Session.Invoke($driver.ConfigureCommand, 10000)
+    if (-not $r.Succeeded -or $Session.Mode -notmatch 'Config') {
+        # Not in configuration mode: the lines would run as ordinary commands. Nothing was changed, so
+        # a timer that was armed is taken off again.
+        if ($armed) { $null = $Session.Invoke($driver.ReloadCancelCommand, 10000, $true) }
+        throw "The device did not enter configuration mode: $(if ($r.TimedOut) { 'it did not answer' } else { $r.Error })"
+    }
     foreach ($text in $clean) {
         $r = $Session.Invoke($text, 20000, $true)
         if (-not $r.Succeeded) {
@@ -260,20 +273,32 @@ function Send-PSTermConfig {
         $result.Applied++
         $result.Sent += $text
     }
-    $null = $Session.Invoke($driver.EndConfigCommand, 10000)
+    # Leaving configuration mode is checked, not assumed: the reload timer is cancelled with a command
+    # that only works outside it.
+    $r = $Session.Invoke($driver.EndConfigCommand, 10000)
+    if (-not $r.Succeeded -or $Session.Mode -match 'Config') { $r = $Session.Invoke($driver.EndConfigCommand, 10000) }
+    if ($Session.Mode -match 'Config') {
+        $result.StillInConfigMode = $true
+        if (-not $result.Error) { $result.Error = 'The device is still in configuration mode.' }
+    }
 
     if ($armed) {
-        $healthy = ($null -eq $result.Failed)
+        $healthy = ($null -eq $result.Failed -and -not $result.StillInConfigMode)
         if ($healthy -and $Verify) { try { $healthy = [bool](& $Verify) } catch { $healthy = $false } }
         if ($healthy -or $null -ne $result.Failed) {
-            $null = $Session.Invoke($driver.ReloadCancelCommand, 10000, $true)
+            $cancel = $Session.Invoke($driver.ReloadCancelCommand, 10000, $true)
+            if (-not $cancel.Succeeded) {
+                # The device may still reload by itself: said loudly, never only in a flag nobody reads.
+                $result.TimerStillArmed = $true
+                $result.Error = (@($result.Error, "The rollback timer ($RollbackMinutes minutes) could NOT be cancelled and may still reload the device: $($cancel.Error)") | Where-Object { $_ }) -join ' '
+            }
         }
         else {
             $result.RolledBack = $true
         }
     }
 
-    if ($Save -and -not $result.RolledBack -and $null -eq $result.Failed) {
+    if ($Save -and -not $result.RolledBack -and $null -eq $result.Failed -and -not $result.StillInConfigMode) {
         $r = $Session.Invoke($driver.SaveCommand, 60000, $true, 'yes')
         $result.Saved = $r.Succeeded
     }
@@ -332,7 +357,7 @@ function Save-PSTermConfigBackup {
     if ($config.Count -lt 3) { throw 'The configuration that came back is too short to be a configuration.' }
 
     $previous = Get-ChildItem -LiteralPath $dir -Filter '*.cfg' -File | Sort-Object Name | Select-Object -Last 1
-    $path = Join-Path $dir ("{0}-{1}.cfg" -f $safeName, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    $path = Join-Path $dir ("{0}-{1}.cfg" -f $safeName, ((Get-Date).ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture)))
     [System.IO.File]::WriteAllLines($path, $config, (New-Object System.Text.UTF8Encoding($false)))
 
     $added = @(); $removed = @()

@@ -175,7 +175,7 @@ function Import-PSTermProfiles {
     catch {
         # Never destroy the user's file on a parse error: move it aside so it can
         # be recovered, and carry on with a fresh store.
-        $backup = "$path.corrupt-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        $backup = "$path.corrupt-$((Get-Date).ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture))"
         $reason = $_.Exception.Message
         try { Move-Item -LiteralPath $path -Destination $backup -Force } catch { }
         # The copy kept by the last save is the next best thing.

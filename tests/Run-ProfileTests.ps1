@@ -24,6 +24,9 @@ Initialize-PSTermCore -Root $root
 . (Join-Path $root 'src\Profiles.ps1')
 . (Join-Path $root 'src\Store.ps1')
 . (Join-Path $root 'src\Connect.ps1')
+. (Join-Path $root 'src\Highlights.ps1')
+. (Join-Path $root 'src\PasteGuard.ps1')
+Add-Type -AssemblyName System.Drawing
 
 $script:Passed = 0
 $script:Failed = 0
@@ -504,6 +507,29 @@ Test-Case 'renaming a folder moves its subfolders and connections' {
     Assert-True ($null -eq (Get-PSTermFolderRecord -Store $store -Path 'Lab')) 'old record left behind'
 }
 
+Test-Case 'folder names with wildcard characters are plain text when renaming and deleting' {
+    $store = New-TestStore
+    [void](Add-PSTermFolder -Store $store -Path 'Lab [old]/Sub')
+    $inside = New-PSTermProfile -Name 'a'; $inside.folder = 'Lab [old]/Sub'; [void](Set-PSTermProfile -Store $store -Profile $inside)
+    [void](Rename-PSTermFolder -Store $store -OldPath 'Lab [old]' -NewPath 'Lab new')
+    Assert-Equal 'Lab new/Sub' $inside.folder 'the connection did not move with its folder'
+    Assert-True ($null -eq (Get-PSTermFolderRecord -Store $store -Path 'Lab [old]/Sub')) 'the subfolder record stayed behind'
+
+    $s2 = New-TestStore
+    [void](Add-PSTermFolder -Store $s2 -Path 'Test*'); [void](Add-PSTermFolder -Store $s2 -Path 'Testing')
+    $keep = New-PSTermProfile -Name 'keep'; $keep.folder = 'Testing'; [void](Set-PSTermProfile -Store $s2 -Profile $keep)
+    $gone = New-PSTermProfile -Name 'gone'; $gone.folder = 'Test*'; [void](Set-PSTermProfile -Store $s2 -Profile $gone)
+    [void](Remove-PSTermFolder -Store $s2 -Path 'Test*' -DeleteContents)
+    Assert-True (@($s2.profiles | Where-Object { $_.name -eq 'keep' }).Count -eq 1) 'a connection in another folder was deleted'
+    Assert-True (@($s2.profiles | Where-Object { $_.name -eq 'gone' }).Count -eq 0) 'the folder''s own connection was kept'
+}
+
+Test-Case 'text filters treat what is typed as plain text' {
+    Assert-True (Test-PSTermTextContains 'Core [lab]' '[lab') 'a lone bracket did not match'
+    Assert-True (Test-PSTermTextContains 'Core' '') 'an empty filter hid something'
+    Assert-True (-not (Test-PSTermTextContains 'Core' '*')) 'a star acted as a wildcard'
+}
+
 Test-Case 'a folder cannot be moved into itself' {
     $store = New-TestStore
     [void](Add-PSTermFolder -Store $store -Path 'A')
@@ -555,7 +581,21 @@ Test-Case 'login falls back from the connection to its folder' {
     Assert-Equal 'folderuser' $login.User
     Assert-Equal 'folderpw' $login.Password
     $p.ssh.user = 'mine'
-    Assert-Equal 'mine' (Resolve-PSTermLogin -Store $store -Root $sandbox -Profile $p).User
+    $mineLogin = Resolve-PSTermLogin -Store $store -Root $sandbox -Profile $p
+    Assert-Equal 'mine' $mineLogin.User
+    Assert-True ($null -eq $mineLogin.Password) 'the folder user''s password was tried for a different user'
+    $p.ssh.user = 'folderuser'
+    Assert-Equal 'folderpw' (Resolve-PSTermLogin -Store $store -Root $sandbox -Profile $p).Password 'the same user lost the folder password'
+}
+
+Test-Case 'an SSH connection with no user falls back to the default SSH user from the settings' {
+    $r = Join-Path $sandbox 'defuser'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $s = Import-PSTermSettings -Root $r; $s.defaultSshUser = 'netops'; Save-PSTermSettings -Root $r -Settings $s
+    $store = New-TestStore
+    $p = New-PSTermProfile -Type SSH
+    Assert-Equal 'netops' (Resolve-PSTermLogin -Store $store -Root $r -Profile $p).User
+    $t = New-PSTermProfile -Type Telnet
+    Assert-Equal '' (Resolve-PSTermLogin -Store $store -Root $r -Profile $t).User 'a Telnet connection got an SSH user'
 }
 
 # --------------------------------------------------------- csv import -------
@@ -572,6 +612,18 @@ Test-Case 'a NetBox export is read and its columns recognised' {
     Assert-Equal 'IP-Adresse' $guess.Host
     Assert-Equal 'DNS-Name' $guess.Name
     Assert-Equal 'Beschreibung' $guess.Notes
+}
+
+Test-Case 'a CSV saved in the Windows code page keeps its umlauts, and a UTF-8 one with a BOM loses nothing' {
+    $latin = Join-Path $sandbox 'latin1.csv'
+    [IO.File]::WriteAllBytes($latin, [System.Text.Encoding]::GetEncoding(28591).GetBytes("IP;Name`r`n10.0.0.1;B" + [char]0xFC + "ro`r`n"))
+    $r = Read-PSTermCsv -Path $latin
+    Assert-Equal ('B' + [char]0xFC + 'ro') ([string]$r.Rows[0].Name) 'the umlaut was lost'
+    $utf = Join-Path $sandbox 'utf8bom.csv'
+    [IO.File]::WriteAllText($utf, "IP;Name`r`n10.0.0.1;B" + [char]0xFC + "ro`r`n", (New-Object System.Text.UTF8Encoding($true)))
+    $r = Read-PSTermCsv -Path $utf
+    Assert-Equal 'IP' ([string]$r.Columns[0]) 'the BOM ended up in the first column name'
+    Assert-Equal ('B' + [char]0xFC + 'ro') ([string]$r.Rows[0].Name)
 }
 
 Test-Case 'CSV rows become connections: prefix length stripped, models become subfolders' {
@@ -653,6 +705,49 @@ Test-Case 'an imported file with a harmless profile loses nothing and reports no
     $r = Import-PSTermSessions -Path $file
     Assert-Equal 0 @($r.Left).Count "reported: $(@($r.Left) -join '; ')"
     Assert-Equal 'Logs\{host}\{name}.log' @($r.Profiles)[0].logging.pathTemplate
+}
+
+Test-Case 'the Cisco highlight preset compiles, has colours for both themes, and does not colour zero counters' {
+    foreach ($dark in $true, $false) {
+        $rules = [PSTerm.Render.HighlightRule[]]@(ConvertTo-PSTermHighlightRule -Rule @(Get-PSTermHighlightPreset -Dark $dark))
+        $h = New-Object PSTerm.Render.Highlighter(,$rules)
+        Assert-Equal 0 @($h.Errors).Count "errors: $(@($h.Errors) -join '; ')"
+        Assert-Equal $rules.Count $h.Count
+        $map = New-Object 'int[]' 80
+        Assert-True (-not $h.Map('     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored', $map)) 'a zero counter was coloured'
+        Assert-True ($h.Map('     7 input errors, 3 CRC', $map)) 'a real counter was not coloured'
+        Assert-True ($h.Map('Gi1/0/3  uplink  notconnect 1 auto auto', $map)) 'notconnect was not coloured'
+        Assert-True ($h.Map('%LINK-3-UPDOWN: Interface Gi0/1, changed state to down', $map)) 'a severity 3 message was not coloured'
+        Assert-True ($h.Map('% Invalid input detected at the ^ marker.', $map)) 'an invalid-input error was not coloured'
+    }
+}
+
+Test-Case 'highlighting is off unless it is switched on, your own rules come first, and bad colours are dropped' {
+    $r = Join-Path $sandbox 'hl'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $s = New-PSTermDefaultSettings
+    Assert-Equal 0 @(Get-PSTermHighlightRules -Root $r -Settings $s).Count 'rules were returned while highlighting was off'
+    $s.highlightKeywords = $true
+    $presetCount = @(Get-PSTermHighlightRules -Root $r -Settings $s).Count
+    Assert-True ($presetCount -gt 3) 'the preset is missing'
+    [IO.File]::WriteAllText((Join-Path $r 'Profiles\highlights.json'), '[ {"pattern":"core-[0-9]+","fore":"#112233"}, {"pattern":"x","fore":"not a colour"}, {"nopattern":1} ]')
+    $rules = @(Get-PSTermHighlightRules -Root $r -Settings $s)
+    Assert-Equal ($presetCount + 1) $rules.Count 'a rule with no valid colour should be left out, the good one added'
+    Assert-Equal 'core-[0-9]+' $rules[0].Pattern 'the user rule is not first'
+    Assert-Equal 17 $rules[0].Fore.R
+    [IO.File]::WriteAllText((Join-Path $r 'Profiles\highlights.json'), '{ broken')
+    Assert-Equal $presetCount @(Get-PSTermHighlightRules -Root $r -Settings $s).Count 'a broken file stopped the preset'
+}
+
+Test-Case 'a paste with a reload, an erase or a shutdown of a management interface is flagged, an ordinary one is not' {
+    $risky = "interface Vlan1`r`n ip address 10.0.0.2 255.255.255.0`r`n shutdown`r`nexit`r`nreload`r`nwrite erase`r`ndo reload in 5`r`nno vlan 20`r`ncopy tftp: startup-config`r`ncrypto key zeroize rsa"
+    $found = @(Find-PSTermRiskyLine -Text $risky)
+    Assert-Equal 7 $found.Count "found: $(@($found | ForEach-Object { $_.Text }) -join ' | ')"
+    Assert-Equal 3 $found[0].LineNumber 'the shutdown on Vlan1'
+    $calm = "interface Gi1/0/5`r`n description printer`r`n shutdown`r`n!`r`nip route 0.0.0.0 0.0.0.0 10.0.0.1`r`nhostname reloader`r`ndescription reload the printer`r`nreload cancel"
+    Assert-Equal 0 @(Find-PSTermRiskyLine -Text $calm).Count "wrongly flagged: $(@(Find-PSTermRiskyLine -Text $calm | ForEach-Object { $_.Text }) -join ' | ')"
+    Assert-Equal '' (Get-PSTermPasteWarning -Text $calm)
+    Assert-True ((Get-PSTermPasteWarning -Text $risky) -match 'line 5: reload') 'the warning does not name the line'
+    Assert-Equal 0 @(Find-PSTermRiskyLine -Text '').Count
 }
 
 Test-Case 'a file that is not a session file is refused' {

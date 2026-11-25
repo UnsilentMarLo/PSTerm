@@ -33,7 +33,7 @@ function Keep-PSTermUnreadableFile {
         replacement (and saving it) does not destroy the only copy. Returns the new path, or '' when it failed.
     #>
     param([Parameter(Mandatory)][string]$Path)
-    $copy = "$Path.corrupt-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+    $copy = "$Path.corrupt-$((Get-Date).ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture))"
     try { Copy-Item -LiteralPath $Path -Destination $copy -Force -ErrorAction Stop; return $copy } catch { return '' }
 }
 
@@ -68,6 +68,8 @@ function New-PSTermDefaultSettings {
         pacePaste        = 'Off'
         # How many lines go out together when pacing is on: 1 is line by line.
         pacePasteLines   = 1
+        # Paint a few words in colour as they are drawn (down, err-disabled, % Invalid input, ...).
+        highlightKeywords = $false
         sidebarVisible   = $true
         sidebarWidth     = 310
     }

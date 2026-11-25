@@ -148,15 +148,25 @@ function Protect-PSTermConfigText {
     param([Parameter(Mandatory)][AllowEmptyCollection()][AllowEmptyString()][string[]]$Line)
 
     $skip = New-Object System.Text.RegularExpressions.Regex('^\s*(key chain|key \d+$|crypto (key|pki)|ip ssh|ssh-key|show )', 'IgnoreCase')
-    $secret = New-Object System.Text.RegularExpressions.Regex('^(?<head>.*?\b(?:password|secret|key-string|authentication-key|pre-shared-key|community|md5|key)\s+(?:[0-9]\s+)?)(?<value>\S+)(?<tail>.*)$', 'IgnoreCase')
+    $secret = New-Object System.Text.RegularExpressions.Regex('^(?<head>.*?\b(?:password|secret|key-string|authentication-key|pre-shared-key|community|md5|key)\s+(?:level\s+\d+\s+)?(?:[0-9]\s+)?)(?<value>\S+)(?<tail>.*)$', 'IgnoreCase')
+    # "snmp-server host 10.1.1.1 [traps|informs] [version 1|2c] <community>" - the community has no keyword of its own.
+    $snmpHost = New-Object System.Text.RegularExpressions.Regex('^(?<head>\s*snmp-server host\s+\S+\s+(?:(?:traps|informs)\s+)?(?:version\s+(?:1|2c)\s+)?)(?<value>\S+)(?<tail>.*)$', 'IgnoreCase')
+    # "snmp-server user u g v3 auth sha <key> priv aes 128 <key>" - the keys follow the algorithm.
+    $authKey = New-Object System.Text.RegularExpressions.Regex('(?<head>\bauth\s+(?:md5|sha|sha256|sha384|sha512)\s+)(?!<removed>)\S+', 'IgnoreCase')
+    $privKey = New-Object System.Text.RegularExpressions.Regex('(?<head>\bpriv\s+(?:des|3des|aes)(?:\s+(?:128|192|256))?\s+)(?!<removed>)\S+', 'IgnoreCase')
     $md5 = New-Object System.Text.RegularExpressions.Regex('^(?<head>.*?\bmd5\s+(?:[0-9]\s+)?)(?<value>\S+)(?<tail>.*)$', 'IgnoreCase')
     foreach ($l in $Line) {
         if ($skip.IsMatch($l)) { $l; continue }
+        $out = $l
+        $ms = $snmpHost.Match($out)
+        if ($ms.Success -and $ms.Groups['value'].Value -ne '<removed>' -and $out -notmatch '\bversion\s+3\b') { $out = $ms.Groups['head'].Value + '<removed>' + $ms.Groups['tail'].Value }
+        $out = $authKey.Replace($out, '${head}<removed>')
+        $out = $privKey.Replace($out, '${head}<removed>')
         # An md5 key is named by the word md5, whatever came before it (message-digest-key 1 md5 7 ...).
-        $m5 = $md5.Match($l)
+        $m5 = $md5.Match($out)
         if ($m5.Success) { $m5.Groups['head'].Value + '<removed>' + $m5.Groups['tail'].Value; continue }
-        $m = $secret.Match($l)
+        $m = $secret.Match($out)
         if ($m.Success -and $m.Groups['value'].Value -ne '<removed>') { $m.Groups['head'].Value + '<removed>' + $m.Groups['tail'].Value }
-        else { $l }
+        else { $out }
     }
 }

@@ -1034,6 +1034,41 @@ namespace PSTerm.Render
             }
         }
 
+        // ---- keyword highlighting -------------------------------------------------------------------
+
+        private Highlighter _highlighter;
+        private int[] _rowMap = new int[0];
+        private bool _rowHasHits;
+        private char[] _rowChars = new char[0];
+
+        /// <summary>The highlight rules in use (null or empty for none). Painted over the text, never stored in it.</summary>
+        public void SetHighlights(System.Collections.Generic.IList<HighlightRule> rules)
+        {
+            Highlighter h = (rules == null || rules.Count == 0) ? null : new Highlighter(rules);
+            if (h != null && h.Count == 0) h = null;
+            _highlighter = h;
+            _rowHasHits = false;
+            InvalidateAll();
+        }
+
+        /// <summary>Patterns that could not be used, from the last SetHighlights.</summary>
+        public string[] HighlightErrors { get { Highlighter h = _highlighter; return h == null ? new string[0] : h.Errors; } }
+
+        private void MapHighlights(Line line, int cols)
+        {
+            _rowHasHits = false;
+            Highlighter h = _highlighter;
+            // A full-screen program (vi, a pager, top) draws its own colours.
+            if (h == null || _term.IsAlternateScreen) return;
+            if (_rowMap.Length < cols) { _rowMap = new int[cols]; _rowChars = new char[cols]; }
+            for (int i = 0; i < cols; i++)
+            {
+                char ch = line.Cells[i].Ch;
+                _rowChars[i] = (ch == '\0' || (line.Cells[i].Flags & CellFlags.WideTrail) != 0) ? ' ' : ch;
+            }
+            _rowHasHits = h.Map(new string(_rowChars, 0, cols), _rowMap);
+        }
+
         private void RenderRow(Graphics g, int row, int abs, Line line, int cols, bool reversed)
         {
             int y = row * _cellHeight;
@@ -1043,6 +1078,8 @@ namespace PSTerm.Render
                 g.FillRectangle(GetBrush(_palette.Background), 0, y, ClientSize.Width, _cellHeight);
                 return;
             }
+
+            MapHighlights(line, cols);
 
             // Pass 1: backgrounds, merged into runs.
             int c = 0;
@@ -1184,6 +1221,13 @@ namespace PSTerm.Render
         {
             Cell cell = line.Cells[col];
             _palette.Resolve(cell, reversed, out fore, out back);
+
+            if (_rowHasHits && col < _rowMap.Length && _rowMap[col] >= 0)
+            {
+                HighlightRule rule = _highlighter.Rule(_rowMap[col]);
+                if (!rule.Fore.IsEmpty) fore = rule.Fore;
+                if (!rule.Back.IsEmpty) back = rule.Back;
+            }
 
             if (_hasSelection && IsSelected(abs, col))
             {

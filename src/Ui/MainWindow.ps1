@@ -543,6 +543,28 @@ function New-PSTermMainWindow {
 # Theming
 # =============================================================================
 
+function Set-PSTermTerminalHighlights {
+    <#
+    .SYNOPSIS
+        Give one terminal the highlight rules that suit its own colours (or none, when highlighting is off).
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal)
+    $dark = $Terminal.Palette.Background.GetBrightness() -lt 0.5
+    $rules = [PSTerm.Render.HighlightRule[]]@(Get-PSTermHighlightRules -Root $State.Root -Settings (Import-PSTermSettings -Root $State.Root) -Dark $dark)
+    $Terminal.SetHighlights($rules)
+}
+
+function Update-PSTermHighlights {
+    <#
+    .SYNOPSIS
+        Apply the highlighting setting to every open tab (after the setting or highlights.json changed).
+    #>
+    param([Parameter(Mandatory)]$State)
+    foreach ($tab in @($State.Tabs)) {
+        if ($tab -and $tab.Control) { Set-PSTermTerminalHighlights -State $State -Terminal $tab.Control }
+    }
+}
+
 function Apply-PSTermTheme {
     param([Parameter(Mandatory)]$State)
 
@@ -922,7 +944,7 @@ function Test-PSTermDrop {
     if ($s.Kind -eq 'f') {
         if (-not $t) { return [bool](Get-PSTermParentFolder -Path $s.Value) }
         if ($t.Kind -ne 'f') { return $false }
-        if ($t.Value -eq $s.Value -or $t.Value -like "$($s.Value)/*") { return $false }
+        if ($t.Value -eq $s.Value -or (Test-PSTermPathBelow -Path $t.Value -Parent $s.Value)) { return $false }
         return ((Get-PSTermParentFolder -Path $s.Value) -ne $t.Value)
     }
     $false
@@ -1107,7 +1129,7 @@ function Invoke-PSTermRenameFolder {
 function Invoke-PSTermDeleteFolder {
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Path)
 
-    $inside = @(@($State.Store.profiles) | Where-Object { $_.folder -eq $Path -or ([string]$_.folder) -like "$Path/*" })
+    $inside = @(@($State.Store.profiles) | Where-Object { $_.folder -eq $Path -or (Test-PSTermPathBelow -Path ([string]$_.folder) -Parent $Path) })
     $contents = $false
     if ($inside.Count -gt 0) {
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Delete folder' -Buttons YesNo -Level Warning `
@@ -1406,6 +1428,7 @@ function New-PSTermSessionTab {
     $terminal.KeyMap = New-PSTermKeyEncoder -Profile $Profile
     $terminal.CtrlCAbort = $(if ($Profile.terminal.PSObject.Properties['ctrlCAbort']) { [bool]$Profile.terminal.ctrlCAbort } else { $true })
     $terminal.SetFont((New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)))
+    Set-PSTermTerminalHighlights -State $State -Terminal $terminal
 
     $State.TabHost.Controls.Add($terminal)
     $terminal.BringToFront()
@@ -1473,10 +1496,13 @@ function New-PSTermSessionTab {
     $terminal.Add_PasteRequested({
         param($sender, $e)
         $current = Import-PSTermSettings -Root $State.Root
-        if (-not $current.confirmMultilinePaste) { return }
+        # The question is asked when the setting says so, and always when the text holds a command that
+        # can take the device out of service (reload, erase, ...): that one is not worth a setting.
+        $warning = Get-PSTermPasteWarning -Text $e.Text
+        if (-not $current.confirmMultilinePaste -and -not $warning) { return }
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
-            -Title 'Paste' -Buttons YesNo `
-            -Message "Paste $($e.LineCount) lines? Each line break is sent as Enter, so every line runs as soon as it arrives."
+            -Title 'Paste' -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
+            -Message ("Paste $($e.LineCount) lines? Each line break is sent as Enter, so every line runs as soon as it arrives." + $(if ($warning) { "`r`n`r`n$warning" } else { '' }))
         if ($answer -ne 'Yes') { $e.Cancel = $true }
     }.GetNewClosure())
 

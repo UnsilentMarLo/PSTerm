@@ -247,6 +247,8 @@ param($Ctx)
 $ErrorActionPreference = 'Stop'
 $session = $null
 try {
+    # Stop was pressed while this device was still waiting for a free worker: it never starts.
+    if ($Ctx.Cancelled) { $Ctx.Status = 'Cancelled'; return }
     $Ctx.StartTick = [long]([System.Diagnostics.Stopwatch]::GetTimestamp() / ([System.Diagnostics.Stopwatch]::Frequency / 1000.0))
     $Ctx.Status = 'Running'
 
@@ -322,10 +324,15 @@ function Get-PSTermWorkerFunctions {
 function ConvertTo-PSTermPluginValue {
     param($Spec, $Value)
     switch ($Spec.Kind) {
-        'check' { return [bool]$Value }
+        'check' {
+            # The word "false" is a string, and a non-empty string is $true to [bool]: read it as a word.
+            if ($Value -is [string]) { return ($Value.Trim() -notmatch '^(|0|false|no|off)$') }
+            return [bool]$Value
+        }
         'number' {
             if ($null -eq $Value -or "$Value" -eq '') { return $Spec.Default }
-            return $(if ($Spec.Type -in @([double], [single], [decimal])) { [double]$Value } else { [int]$Value })
+            if ($Spec.Type -in @([double], [single], [decimal])) { return [double]$Value }
+            return $(if ($Spec.Type -eq [long]) { [long]$Value } else { [int]$Value })
         }
         'lines' {
             if ($Value -is [array]) { return @($Value | ForEach-Object { [string]$_ }) }
@@ -376,7 +383,13 @@ function Start-PSTermPluginRun {
     # Parameters: the script's defaults, then what the caller gave, coerced to the declared types.
     $values = @{}
     foreach ($spec in ($Plugin.Parameters | Where-Object { -not $_.Reserved })) {
-        if ($Parameter.ContainsKey($spec.Name)) { $values[$spec.Name] = ConvertTo-PSTermPluginValue -Spec $spec -Value $Parameter[$spec.Name] }
+        if ($Parameter.ContainsKey($spec.Name)) {
+            $values[$spec.Name] = ConvertTo-PSTermPluginValue -Spec $spec -Value $Parameter[$spec.Name]
+            # A text box left empty arrives as '' - which is an answer to the binder, but not to the user.
+            if ($spec.Mandatory -and $spec.Kind -in @('text', 'lines', 'choice') -and -not (@($values[$spec.Name]) -join '').Trim()) {
+                throw "The parameter '$($spec.Label)' is required."
+            }
+        }
         elseif ($spec.Mandatory -and $null -eq $spec.Default) { throw "The parameter '$($spec.Label)' is required." }
     }
     foreach ($key in $Parameter.Keys) {
@@ -413,7 +426,7 @@ function Start-PSTermPluginRun {
             AcceptHostKey = [bool]$AcceptHostKey; ConnectTimeoutSec = [Math]::Min(60, $timeout)
             Factory = $SessionFactory; ScriptText = $scriptText; PluginFolder = [string]$Plugin.Folder; Parameter = $values; WantsTarget = $wantsTarget
             TargetInfo = [pscustomobject]@{ Name = [string]$profile.name; Address = [string]$address; Type = [string]$profile.type }
-            Status = 'Queued'; StartTick = 0; EndTick = 0; Finished = $false; Error = ''
+            Status = 'Queued'; StartTick = 0; EndTick = 0; Finished = $false; Error = ''; Cancelled = $false
             Rows = @(); Commands = @(); Session = $null
         })
         $ps = [powershell]::Create()
@@ -455,6 +468,8 @@ function Update-PSTermPluginRun {
         elseif ($ctx.Status -eq 'Running' -and ($now - $ctx.StartTick) -gt ($Run.TimeoutSec * 1000)) { $stopIt = 'TimedOut' }
 
         if ($stopIt) {
+            # A device still queued behind the busy workers must not start after all.
+            $ctx.Cancelled = $true
             # What was sent is read before the session is let go of (the worker's own list comes too late).
             # Letting go wakes a script that is blocked waiting for the device.
             # Nothing here may wait: this runs on the window's thread.
@@ -470,7 +485,7 @@ function Update-PSTermPluginRun {
 
         if ($finished) {
             try { [void]$job.PS.EndInvoke($job.Handle) } catch { if (-not $ctx.Error) { $ctx.Error = $_.Exception.Message; $ctx.Status = 'Failed' } }
-            $job.Status = $(if ($ctx.Status -eq 'OK') { 'OK' } else { 'Failed' })
+            $job.Status = $(if ($ctx.Status -eq 'OK') { 'OK' } elseif ($ctx.Status -eq 'Cancelled') { 'Cancelled' } else { 'Failed' })
             $job.Error = [string]$ctx.Error
             $job.Rows = @($ctx.Rows)
             $job.Commands = @($ctx.Commands)
@@ -593,14 +608,14 @@ function Write-PSTermPluginLog {
 
     $dir = $Run.LogFolder
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    $path = Join-Path $dir ("{0}-{1}.log" -f $Run.Started.ToString('yyyyMMdd-HHmmss'), ($Run.Plugin.Id -replace '[^\w\-]', '_'))
+    $path = Join-Path $dir ("{0}-{1}.log" -f $Run.Started.ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture), ($Run.Plugin.Id -replace '[^\w\-]', '_'))
 
     $out = New-Object System.Collections.Generic.List[string]
     $out.Add("Plugin    : $($Run.Plugin.Title) ($($Run.Plugin.Id)) version $($Run.Plugin.Version)")
     $out.Add("Files     : sha256 $($Run.Plugin.Hash)")
     $out.Add("Access    : $($Run.Plugin.Access) (the session refuses anything that is not a look-only command)")
-    $out.Add("Started   : $($Run.Started.ToString('yyyy-MM-dd HH:mm:ss'))   by $($env:USERNAME) on $($env:COMPUTERNAME)")
-    $out.Add("Finished  : $($Run.Finished.ToString('yyyy-MM-dd HH:mm:ss'))")
+    $out.Add("Started   : $($Run.Started.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))   by $($env:USERNAME) on $($env:COMPUTERNAME)")
+    $out.Add("Finished  : $($Run.Finished.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))")
     $pairs = @()
     foreach ($key in @($Run.Parameter.Keys | Sort-Object)) { $pairs += ('{0}={1}' -f $key, $Run.Parameter[$key]) }
     $out.Add('Parameters: ' + ($pairs -join '; '))

@@ -18,6 +18,28 @@ Set-StrictMode -Version Latest
 # Folders
 # =============================================================================
 
+function Test-PSTermPathBelow {
+    <#
+    .SYNOPSIS
+        True when a folder path lies inside another one ("Lab/Core" is below "Lab"). Plain string
+        comparison: folder names are free text, and -like would read the [ ] * ? in them as wildcards.
+    #>
+    param([AllowNull()][string]$Path, [AllowNull()][string]$Parent)
+    if ([string]::IsNullOrEmpty($Path) -or [string]::IsNullOrEmpty($Parent)) { return $false }
+    $Path.StartsWith($Parent + '/', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-PSTermTextContains {
+    <#
+    .SYNOPSIS
+        Case-insensitive "contains" for text the user typed into a filter box (no wildcard meaning).
+    #>
+    param([AllowNull()][string]$Text, [AllowNull()][string]$Needle)
+    if ([string]::IsNullOrEmpty($Needle)) { return $true }
+    if ($null -eq $Text) { return $false }
+    $Text.IndexOf($Needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+}
+
 function Get-PSTermFolderRecord {
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Path)
     @($Store.folders) | Where-Object { $_.path -eq $Path } | Select-Object -First 1
@@ -99,12 +121,12 @@ function Rename-PSTermFolder {
     if (-not $OldPath -or $OldPath -eq $NewPath) { return $false }
 
     # A folder cannot be moved into itself.
-    if ($NewPath -like "$OldPath/*") { return $false }
+    if (Test-PSTermPathBelow -Path $NewPath -Parent $OldPath) { return $false }
 
     $remap = {
         param([string]$p)
         if ($p -eq $OldPath) { return $NewPath }
-        if ($p -like "$OldPath/*") { return $NewPath + $p.Substring($OldPath.Length) }
+        if (Test-PSTermPathBelow -Path $p -Parent $OldPath) { return $NewPath + $p.Substring($OldPath.Length) }
         $p
     }
 
@@ -145,7 +167,7 @@ function Remove-PSTermFolder {
 
     $inside = {
         param([string]$p)
-        $p -eq $Path -or $p -like "$Path/*"
+        $p -eq $Path -or (Test-PSTermPathBelow -Path $p -Parent $Path)
     }
 
     if ($DeleteContents) {
@@ -324,10 +346,17 @@ function Resolve-PSTermLogin {
     if (-not $user -or -not $key) {
         $folder = Get-PSTermFolderDefaults -Store $Store -Path ([string]$Profile.folder)
         if ($folder) {
-            if (-not $user) { $user = [string]$folder.ssh.user }
-            if (-not $key) { $key = [string]$folder.credentialKey }
+            $folderUser = [string]$folder.ssh.user
+            $folderKey = [string]$folder.credentialKey
+            if (-not $user) { $user = $folderUser }
+            # The folder's password belongs to the folder's user. A connection that names a different user
+            # must not be tried with it (on a device with central logins that is a failed attempt - and a
+            # lockout - for somebody else's account).
+            if (-not $key -and $folderKey -and (-not $folderUser -or $folderUser -eq $user)) { $key = $folderKey }
         }
     }
+    # The setting every SSH connection falls back to, in one place, so the terminal and the plugin host agree.
+    if (-not $user -and [string]$Profile.type -eq 'SSH') { $user = [string](Import-PSTermSettings -Root $Root).defaultSshUser }
 
     $password = if ($key) { Get-PSTermSecret -Root $Root -Key $key } else { $null }
     [pscustomobject]@{ User = $user; Password = $password }
@@ -346,7 +375,12 @@ function Read-PSTermCsv {
     #>
     param([Parameter(Mandatory)][string]$Path)
 
-    $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    # UTF-8 if it is UTF-8; an Excel "CSV" saved on a German Windows is not, and read as UTF-8 its
+    # umlauts silently become replacement characters. Latin-1 holds the same letters as Windows-1252.
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    try { $text = (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes) }
+    catch { $text = [System.Text.Encoding]::GetEncoding(28591).GetString($bytes) }
+    $text = $text.TrimStart([char]0xFEFF)
     $firstLine = ($text -split "`r?`n" | Select-Object -First 1)
     $delimiter = ','
     $best = -1

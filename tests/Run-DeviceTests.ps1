@@ -189,6 +189,34 @@ Test-Case 'the first refused line stops the run and later lines are not sent' {
     $t.Session.Dispose()
 }
 
+Test-Case 'a device that refuses to enter configuration mode is not sent the lines, and the timer is taken off' {
+    $t = New-Device -Open
+    $t.Device.Refuse = 'configure terminal'
+    $failed = ''
+    try { [void](Send-PSTermConfig -Session $t.Session -Line @('hostname x') -Safe -RollbackMinutes 2) } catch { $failed = $_.Exception.Message }
+    Assert-True ($failed -match 'configuration mode') "no error, or the wrong one: '$failed'"
+    Assert-True ($t.Device.Sent -notcontains 'hostname x') 'the line was sent in exec mode'
+    Assert-True (-not $t.Device.ReloadArmed) 'the timer was left running'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a device that does not leave configuration mode is reported, and nothing is saved' {
+    $t = New-Device -Open
+    $t.Device.Refuse = 'end'
+    $r = Send-PSTermConfig -Session $t.Session -Line @('description x') -Save
+    Assert-True $r.StillInConfigMode 'not noticed'
+    Assert-True (-not $r.Saved) 'saved while still in configuration mode'
+    Assert-True ($r.Error -match 'configuration mode') $r.Error
+    $t.Session.Dispose()
+}
+
+Test-Case 'a blank line in a pasted block is skipped instead of refusing the whole block' {
+    $t = New-Device -Open
+    $r = Send-PSTermConfig -Session $t.Session -Line @('interface gi0/1', '', 'description x')
+    Assert-Equal 2 $r.Applied
+    $t.Session.Dispose()
+}
+
 Test-Case 'safe apply: the timer is armed, answers "no" to saving, and is cancelled when the change is fine' {
     $t = New-Device -Open
     $t.Device.Dirty = $true                         # unsaved changes make IOS ask "Save?"
