@@ -54,6 +54,9 @@ What a script can use:
 | `Get-PSTermSessionHostname -Session $Session` | the device's own name, read from its prompt |
 | `ConvertFrom-PSTermIosVersion`, `...Inventory`, `...Interfaces`, `...InterfaceStatus`, `...Transceiver`, `...Cdp`, `...Lldp`, `...Cpu`, `...Memory` | turn the text of a `show` command into objects (`src\DeviceParsers.ps1`) |
 | `Get-PSTermShortPort`, `Get-PSTermShortName` | `GigabitEthernet0/10` becomes `Gi0/10`; `sw1.example.net` becomes `sw1` |
+| `ConvertTo-PSTermMac`, `ConvertFrom-PSTermIosMacTable`, `...Arp`, `...InterfaceDescription` | a MAC address in any notation becomes `0011.2233.4455`; the MAC table, ARP table and interface descriptions into objects (`src\DeviceParsersNet.ps1`) |
+| `Get-PSTermRunningConfig`, `Get-PSTermConfigBlocks`, `Test-PSTermCompliance`, `Protect-PSTermConfigText` | read the running configuration, split it into indented blocks, check it against rules, and mask secrets in it (`src\Compliance.ps1`) |
+| `$PSTermPluginFolder` | the plugin's own folder, for a data file shipped next to the script (the compliance rules are one) |
 
 Throwing an error fails that device only, with your message in the *Devices* view.
 
@@ -85,19 +88,26 @@ Throwing an error fails that device only, with your message in the *Devices* vie
 
 ## What a plugin cannot do
 
-* **Change a device.** The session is read-only: the engine refuses everything that is not
-  `show`, `ping`, `traceroute`, `terminal length|width N`, `dir`, `more` or `verify`, and a
-  `show` piped to `redirect`, `tee` or `append`, whatever the script does. `$Session.SendRaw`
-  throws. Refused commands appear in the run's log as `(refused)`.
-* **See a password.** PSTerm resolves the quick credential and logs in; the script gets an
-  open session.
+* **Change a device.** The session is read-only, decided by what is allowed rather than by what
+  is forbidden: a command must start with `show`, `ping`, `traceroute`, `terminal length|width N`,
+  `dir`, `more` or `verify`, hold only printable ASCII (no control characters, no look-alike
+  letters), and may be piped only into `begin`, `include`, `exclude`, `section` or `count` (or an
+  abbreviation of one). Everything else, `redirect`, `tee`, `append` and abbreviations such as
+  `| redi` included, is refused whatever the script does. `$Session.SendRaw` throws. Refused
+  commands appear in the run's log as `(refused)`.
+* **Be handed a password.** PSTerm resolves the quick credential and logs in; the script gets an
+  open session, and the code that reads the secret store, the settings and the connection file is
+  not loaded into the plugin's runspace. This keeps a careless script away from a password. It is
+  not a defence against a hostile one - see the next section.
 
 ## What a plugin *can* do, and the approval
 
 A plugin is PowerShell code and it runs on your computer with your rights - the read-only
 session limits what it can do to a *device*, not to your machine. So a plugin that is not part
 of PSTerm asks for approval the first time it runs, showing where it came from. The approval is
-for exactly those files (a hash); change a byte and it asks again. Run only plugins you trust.
+for exactly those files (a hash, checked again just before every run); change a byte and it asks
+again. There is no sandbox: a plugin could read your files, use the network or call .NET directly,
+and nothing in PSTerm stops that. Read a plugin before approving it and run only plugins you trust.
 
 ## Where the logs are
 

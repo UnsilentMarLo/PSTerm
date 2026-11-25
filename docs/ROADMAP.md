@@ -60,9 +60,16 @@ last copy.
 PSTerm runs it for every chosen device in its own runspace pool (ten at once by default, the same
 code on Windows PowerShell 5.1 and 7), with a time limit per device, a cancel button, a
 read-only session, credentials from the quick credentials, an approval by file hash for plugins
-that are not shipped with PSTerm, and a log of every command sent. Five read-only plugins ship:
-device health, interface health, transceiver levels, inventory, and neighbours with a topology
-diagram (SVG and PNG). How to write one: [PLUGINS.md](PLUGINS.md).
+that are not shipped with PSTerm, and a log of every command sent. Nine read-only plugins ship:
+device health, interface health, transceiver levels, inventory, neighbours with a topology
+diagram (SVG and PNG), run commands, config backup, find an endpoint, and a compliance check
+(rules in a JSON file). The host is honest about what it is not: a plugin is PowerShell with the
+user's rights, so the read-only session protects the *device*, and approval by hash plus reading
+the plugin is what protects the computer. How to write one: [PLUGINS.md](PLUGINS.md).
+
+**More parsers** (`src\DeviceParsersNet.ps1`) - the MAC address table, ARP table and interface descriptions,
+and a MAC-address normaliser. **Compliance** (`src\Compliance.ps1`) - indentation blocks, rules (must have,
+must not have, in a block, ...), and secret masking.
 
 **Parsers** (`src\DeviceParsers.ps1`) - `show version`, `inventory`, `interfaces`, `interfaces
 status`, `interfaces transceiver`, CDP and LLDP detail, CPU and memory, into objects. Written

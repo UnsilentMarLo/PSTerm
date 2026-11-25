@@ -266,6 +266,39 @@ namespace PSTerm.Automation
         public bool ReadOnly { get { return _readOnly; } }
         public void MakeReadOnly() { _readOnly = true; }
 
+        /// <summary>
+        /// Whether a command only looks at the device. It must start like a look-only command, hold nothing but
+        /// printable ASCII (no control characters that edit the line on the device, no look-alike letters), and
+        /// pipe only into the filters that change what is shown (begin, include, exclude, section, count - or an
+        /// abbreviation of one). Everything else is refused: IOS accepts abbreviated words, so a list of
+        /// forbidden words can always be talked around, while a list of allowed ones cannot.
+        /// </summary>
+        public bool CommandIsReadOnly(string command)
+        {
+            if (command == null) return false;
+            if (!_readOnlyAllow.IsMatch(command) || _readOnlyDeny.IsMatch(command)) return false;
+            foreach (char c in command) { if (c < ' ' || c > '~') return false; }
+
+            int bar = command.IndexOf('|');
+            if (bar < 0) return true;
+            string[] parts = command.Substring(bar).Split('|');
+            for (int i = 1; i < parts.Length; i++)
+            {
+                string text = parts[i].Trim();
+                int space = text.IndexOf(' ');
+                string word = (space < 0 ? text : text.Substring(0, space)).ToLowerInvariant();
+                if (word.Length == 0) return false;
+                if (!IsPrefixOf(word, "begin") && !IsPrefixOf(word, "include") && !IsPrefixOf(word, "exclude")
+                    && !IsPrefixOf(word, "section") && !IsPrefixOf(word, "count")) return false;
+            }
+            return true;
+        }
+
+        private static bool IsPrefixOf(string word, string full)
+        {
+            return word.Length <= full.Length && full.StartsWith(word, StringComparison.Ordinal);
+        }
+
         /// <summary>Every command this session sent through Invoke, in order (for an audit log).</summary>
         public string[] SentCommands { get { lock (_sent) { return _sent.ToArray(); } } }
 
@@ -490,7 +523,7 @@ namespace PSTerm.Automation
         {
             if (command == null) command = "";
 
-            if (_readOnly && (!_readOnlyAllow.IsMatch(command) || _readOnlyDeny.IsMatch(command)))
+            if (_readOnly && !CommandIsReadOnly(command))
             {
                 CommandResult refused = new CommandResult();
                 refused.Command = command;

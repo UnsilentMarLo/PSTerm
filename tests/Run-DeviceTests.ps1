@@ -411,6 +411,19 @@ try {
         Assert-True $raw 'SendRaw worked'
         $t.Session.Dispose()
     }
+    Test-Case 'read-only is decided by what is allowed, so abbreviations and control characters do not get through' {
+        $t = New-Device -Open
+        $s = $t.Session
+        foreach ($bad in 'show version | redi flash:x', 'show version | red flash:x', 'show version | t flash:x', 'show version | a flash:x',
+                         'show run | include x | redirect flash:y', 'show run |redirect flash:y', "show version$([char]8)$([char]8)reload",
+                         "show version$([char]127)x", "show$([char]9)version", "show version$([char]0x0430)", 'show version |', 'show run | format flash:x') {
+            Assert-True (-not $s.CommandIsReadOnly($bad)) "'$bad' counted as read-only"
+        }
+        foreach ($good in 'show version', 'sh run | i hostname', 'show run | section interface', 'show run | exclude !', 'show run | begin line', 'show run | count', 'show run | inc a | exc b', 'ping 10.1.1.1', 'traceroute 10.1.1.1', 'terminal length 0', 'dir flash:') {
+            Assert-True ($s.CommandIsReadOnly($good)) "'$good' was not accepted"
+        }
+        $s.Dispose()
+    }
     Test-Case 'a session that is not read-only still sends everything' {
         $t = New-Device -Open
         Assert-True (-not $t.Session.ReadOnly) 'it was read-only'

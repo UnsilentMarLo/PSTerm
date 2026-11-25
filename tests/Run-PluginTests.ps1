@@ -209,6 +209,40 @@ try {
         Assert-True (-not (Test-PSTermPluginApproved -Plugin $changed -Root $sandbox)) 'a changed plugin stayed approved'
     }
 
+    Test-Case 'a driver name that is not a plain name is refused' {
+        Assert-True ((New-UserPlugin 'bad-driver' 'param($Session) 1' @{ driver = '..\..\evil' }).Problem -match 'letters, digits') 'a path was accepted as a driver name'
+        Assert-True ((New-UserPlugin 'good-driver' 'param($Session) 1' @{ driver = 'cisco-ios' }).Problem -eq '') 'a normal driver name was refused'
+    }
+    Test-Case 'a plugin that changed on disk after it was approved does not run' {
+        $p = New-UserPlugin 'swap' 'param($Session) [pscustomobject]@{ Version = 1 }'
+        Approve-PSTermPlugin -Plugin $p -Root $sandbox
+        [System.IO.File]::WriteAllText((Join-Path $p.Folder 'main.ps1'), 'param($Session) [pscustomobject]@{ Version = 2 }')
+        $why = ''
+        try { [void](Start-PSTermPluginRun -Plugin $p -Target (New-Targets 'x') -Store $store -Root $sandbox -SessionFactory (New-FactoryText)) } catch { $why = $_.Exception.Message }
+        Assert-True ($why -match 'changed') "it ran, or failed for another reason: '$why'"
+    }
+    Test-Case 'a plugin runs without the secret store, the settings code or the login' {
+        $p = New-UserPlugin 'looks-around' @'
+param($Session)
+[pscustomobject]@{
+    Secrets  = [bool](Get-Command Get-PSTermSecret -ErrorAction SilentlyContinue)
+    Stores   = [bool](Get-Command Save-PSTermProfiles -ErrorAction SilentlyContinue)
+    Login    = [bool](Get-Command Resolve-PSTermDeviceLogin -ErrorAction SilentlyContinue)
+    Parsers  = [bool](Get-Command ConvertFrom-PSTermIosVersion -ErrorAction SilentlyContinue)
+    CtxLogin = ($null -ne $Ctx -and $null -ne $Ctx.Login)
+}
+'@
+        Approve-PSTermPlugin -Plugin $p -Root $sandbox
+        $r = Invoke-PSTermPlugin -Plugin $p -Target (New-Targets 'x') -Store $store -Root $sandbox -SessionFactory (New-FactoryText)
+        Assert-Equal 1 @($r.Rows).Count "run: $($r.Hosts | Out-String)"
+        $row = $r.Rows[0]
+        Assert-True (-not $row.Secrets) 'Get-PSTermSecret is reachable'
+        Assert-True (-not $row.Stores) 'Save-PSTermProfiles is reachable'
+        Assert-True (-not $row.Login) 'Resolve-PSTermDeviceLogin is reachable'
+        Assert-True (-not $row.CtxLogin) 'the login is still on the context'
+        Assert-True $row.Parsers 'the parsers a plugin needs are missing'
+    }
+
     Write-Host "`nRunning the built-in plugins on simulated switches" -ForegroundColor Yellow
 
     $both = New-Targets 'lab-core', 'lab-edge'

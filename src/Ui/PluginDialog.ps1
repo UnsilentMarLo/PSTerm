@@ -234,7 +234,7 @@ function New-PSTermPluginDialog {
     $connectionHeader.Height += $gap
     $credGrid = New-PSTermFieldGrid
     $credGrid.Padding = New-Object System.Windows.Forms.Padding(0, [int](4 * $scale), 0, 0)
-    $loginBox = Add-PSTermField $credGrid 'Log in with' (New-PSTermComboField -Items @('(each connection''s own login)')) $theme -Tip 'A quick credential for the user name and password. PSTerm logs in; the plugin never sees the password.' -Tips $tips
+    $loginBox = Add-PSTermField $credGrid 'Log in with' (New-PSTermComboField -Items @('(each connection''s own login)')) $theme -Tip 'A quick credential for the user name and password. PSTerm logs in, and the plugin is not handed the password.' -Tips $tips
     $enableBox = Add-PSTermField $credGrid 'Enable with' (New-PSTermComboField -Items @('(none)')) $theme -Tip 'A quick credential holding the enable password, for devices that need it.' -Tips $tips
     $atOnce = Add-PSTermField $credGrid 'Devices at once' (New-PSTermTextField '10') $theme -Tip 'How many devices are asked at the same time.' -Tips $tips
 
@@ -586,8 +586,9 @@ function New-PSTermPluginDialog {
         if (-not (Test-PSTermPluginApproved -Plugin $p -Root $State.Root)) {
             $answer = Show-PSTermMessage -Theme $theme -Owner $form -Title 'Approve this plugin?' -Buttons YesNo -Level Warning -Message (
                 "'$($p.Title)' is not part of PSTerm. It is PowerShell code from:`r`n`r`n$($p.Folder)`r`n`r`n" +
-                "It will run on this computer, but its sessions can only look at devices (show, ping, ...); PSTerm refuses anything else.`r`n`r`n" +
-                "Run it only if you trust where it came from. Changing the plugin asks again.`r`n`r`nApprove and run it?")
+                "Its device sessions can only look (show, ping, ...); PSTerm refuses anything else on a device. " +
+                "But the script itself runs on this computer with your Windows rights: it could read your files or use the network, and PSTerm cannot stop that.`r`n`r`n" +
+                "Approve it only if you have read it or trust where it came from. Changing the plugin asks again.`r`n`r`nApprove and run it?")
             if ($answer -ne 'Yes') { return $false }
             Approve-PSTermPlugin -Plugin $p -Root $State.Root
         }

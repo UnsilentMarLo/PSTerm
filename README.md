@@ -129,7 +129,7 @@ arrives at full speed.
 
 *Plugins...* in the menu opens a window that runs a small script against many devices at
 once and shows what comes back as a table you can sort and save as CSV. Pick a plugin, fill in
-its form, pick devices (or a whole folder with the filter), and Run. Five ship with PSTerm,
+its form, pick devices (or a whole folder with the filter), and Run. Nine ship with PSTerm,
 all read-only:
 
 | Plugin | What it gives you |
@@ -139,6 +139,10 @@ all read-only:
 | Transceiver levels | light levels, temperature and voltage of optical modules, with alarm marks and a low-light check |
 | Inventory | model, serial number, software version (or one row per part) |
 | Neighbours and topology | CDP and LLDP neighbours; with several devices selected, a diagram of the links, saved as SVG or PNG |
+| Run commands | any look-only commands (`show ...`, `ping ...`) on every device; every output line is a row you can filter, sort and save |
+| Config backup | the running configuration of each device as a dated file, with what changed since the last copy; secrets can be masked |
+| Find an endpoint | where a MAC address, an IP address or a port description is, from the MAC and ARP tables, with uplinks told apart |
+| Compliance check | the running configuration against a list of rules (HTTP server off, no default SNMP communities, ...) that you can extend |
 
 The window is opened by the **Plugins** button on the toolbar (or the menu). Its device list holds
 your saved connections and the serial ports PSTerm has detected; a port that a tab already has
@@ -148,8 +152,10 @@ Up to ten devices are asked at once (a field in the window); a device that fails
 its time limit is reported and the others carry on. A plugin is read-only because the session
 it gets refuses anything that is not a look-only command (`show`, `ping`, ...) - that check is
 in the engine, not in the plugin, so a plugin cannot reconfigure a device whatever it contains.
-It never sees a password: PSTerm logs in with the quick credential you choose and hands the
-plugin an open session. Every run leaves a log of what was sent to which device
+A plugin is not handed a password: PSTerm logs in with the quick credential you choose and hands
+the plugin an open session. That is care, not a sandbox - a plugin is PowerShell and runs with
+your Windows rights, so run only plugins you trust (one that is not shipped with PSTerm asks for
+approval of its exact files first). Every run leaves a log of what was sent to which device
 (`Logs\plugins`). Write your own: [docs/PLUGINS.md](docs/PLUGINS.md).
 
 **Logging**
