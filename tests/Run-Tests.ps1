@@ -704,6 +704,16 @@ Test-Case 'the text size is kept between 6 and 40 points' {
     Assert-Equal 12.5 ([PSTerm.Render.TerminalControl]::ClampFontSize(12.5))
 }
 
+Test-Case 'a log file name built from a device name cannot climb out of its folder' {
+    $tokens = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+    $tokens['name'] = '..'; $tokens['host'] = '...'; $tokens['user'] = 'ops. '
+    $path = [PSTerm.Io.SessionLogger]::ExpandTemplate('Logs\{host}\{name}-{user}.log', $tokens)
+    Assert-True ($path -notmatch '(^|[\/])\.\.([\/]|$)') "path: $path"
+    Assert-Equal 'Logs\_\_-ops.log' $path
+    $tokens['name'] = 'core-1'; $tokens['host'] = '10.0.0.1'; $tokens['user'] = ''
+    Assert-Equal 'Logs\10.0.0.1\core-1-unknown.log' ([PSTerm.Io.SessionLogger]::ExpandTemplate('Logs\{host}\{name}-{user}.log', $tokens))
+}
+
 Write-Host "`nLine assembler limits" -ForegroundColor Yellow
 
 Test-Case 'a stream of cursor-forward sequences cannot grow a line without limit' {

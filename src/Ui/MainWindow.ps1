@@ -548,6 +548,24 @@ function New-PSTermMainWindow {
 # Theming
 # =============================================================================
 
+function Get-PSTermFingerprintOnScreen {
+    <#
+    .SYNOPSIS
+        The key fingerprint (SHA256:... or MD5:...) in the last lines of a terminal, or an empty string.
+    #>
+    param([Parameter(Mandatory)]$Control)
+    try {
+        $t = $Control.Terminal; $s = $t.Screen
+        $last = [int]$s.HistoryCount + [int]$t.CursorY
+        for ($i = $last; $i -ge [Math]::Max(0, $last - 12); $i--) {
+            $m = [regex]::Match([string]$s.GetLineText($i), '(SHA256:[A-Za-z0-9+/=]+|MD5:[0-9a-fA-F:]+)')
+            if ($m.Success) { return $m.Value }
+        }
+    }
+    catch { }
+    ''
+}
+
 function Set-PSTermTerminalHighlights {
     <#
     .SYNOPSIS
@@ -1729,8 +1747,11 @@ function Complete-PSTermConnection {
             if ($e.Message -ne 'hostkey-prompt' -or $Tab.Closed) { return }
             # Only reached when the pre-flight check could not read the key (a jump host,
             # an algorithm the scanner does not offer): ssh itself is asking.
-            $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Unknown host key' -Buttons YesNo `
-                -Message "The server's host key is not known yet. Trust it and continue connecting?"
+            # The fingerprint ssh printed just above its question, so the decision is about a key that can be seen.
+            $fingerprint = Get-PSTermFingerprintOnScreen -Control $Tab.Control
+            $shown = $(if ($fingerprint) { "`r`n`r`nFingerprint: $fingerprint`r`n`r`nCompare it with the one from the device (show ssh / crypto key) if you can." } else { "`r`n`r`nssh did not show a fingerprint. Only trust it if you are sure this is the device." })
+            $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Unknown host key' -Buttons YesNo -Level Warning `
+                -Message "The server's host key is not known yet.$shown`r`n`r`nTrust it and continue connecting?"
             $Tab.Session.Send($(if ($answer -eq 'Yes') { "yes`r" } else { "no`r" }))
         }.GetNewClosure())
 
@@ -1810,7 +1831,8 @@ function Add-PSTermAutomation {
     # ssh asking about a key it does not know. The pre-flight check normally settles
     # this first; this is the safety net.
     if ($profile.type -eq 'SSH' -and -not $profile.ssh.autoAcceptHostKey) {
-        $Session.AddRule('hostkey-prompt', '\(yes/no(/\[fingerprint\])?\)\?', $null, 0, $true, $true, 0, $null, $true)
+        # Only at the start of the session: a host that asks the same question twenty minutes in is not ssh.
+        $Session.AddRule('hostkey-prompt', '\(yes/no(/\[fingerprint\])?\)\?', $null, 0, $true, $true, 60000, $null, $true)
     }
 
     # Entering privileged mode: when the user prompt (ending in >) appears, send the

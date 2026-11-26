@@ -183,7 +183,10 @@ namespace PSTerm.Io
             StringBuilder sb = new StringBuilder(value.Length);
             foreach (char c in value)
                 sb.Append(Array.IndexOf(invalid, c) >= 0 ? '_' : c);
-            return sb.ToString();
+            // A name that is only dots (or ends in dots or spaces, which Windows drops) is not a file name:
+            // ".." would walk up out of the folder the log is meant to stay in.
+            string clean = sb.ToString().TrimEnd('.', ' ');
+            return clean.Length == 0 ? "_" : clean;
         }
 
         private void OpenFile()

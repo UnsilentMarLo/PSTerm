@@ -667,6 +667,16 @@ try {
         Assert-Equal 0 $sessions['b'].Log.Count 'an unticked tab got the line'
         Assert-True (-not $sessions.ContainsKey('d')) 'the closed tab should have no session'
     }
+    Test-Case 'the key fingerprint ssh printed is found on the screen, and nothing is made up when there is none' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        try {
+            $term.Feed("The authenticity of host 'sw1 (10.0.0.1)' can't be established.`r`nED25519 key fingerprint is SHA256:abcDEF123+/xyz=.`r`nAre you sure you want to continue connecting (yes/no/[fingerprint])? ")
+            Assert-Equal 'SHA256:abcDEF123+/xyz=' (Get-PSTermFingerprintOnScreen -Control $term)
+            $none = New-Object PSTerm.Render.TerminalControl
+            try { $none.Feed("nothing to see here"); Assert-Equal '' (Get-PSTermFingerprintOnScreen -Control $none) } finally { $none.Dispose() }
+        }
+        finally { $term.Dispose() }
+    }
     Test-Case 'closing a tab to the left of the selected one keeps the same tab selected' {
         $strip = New-Object PSTerm.Render.TabStrip
         $a = $strip.Add('a', $null); $b = $strip.Add('b', $null); $c = $strip.Add('c', $null)
