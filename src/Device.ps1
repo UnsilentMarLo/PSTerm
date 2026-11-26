@@ -147,6 +147,9 @@ function Open-PSTermDeviceSession {
     try {
         $session = New-Object PSTerm.Automation.DeviceSession($backend, $Driver, $encoding)
         if ($ReadOnly) { $session.MakeReadOnly() }
+        # Only a serial console is woken after a fraction of a second of silence. A network device that is
+        # slow to show its login prompt would take that Enter for an empty user name.
+        if ($Profile.type -ne 'Serial') { $session.WakeAfterMs = 4000; $session.WakeEveryMs = 4000 }
         if ($Publish) { $Publish['Session'] = $session }
 
         $session.Connect()

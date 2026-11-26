@@ -546,6 +546,10 @@ function Invoke-PSTermEditProfile {
         else { $name = 'New connection' }
     }
     elseif ($name -ne $originalName) { $Profile.autoName = $false }
+    # Names identify a connection in plugin results and backups, so one name belongs to one connection.
+    $unique = Get-PSTermUniqueProfileName -Store $State.Store -Name $name -ExceptId ([string]$Profile.id)
+    $renamedNote = ''
+    if ($unique -ne $name) { $renamedNote = " (the name '$name' is already used)"; $name = $unique }
     $Profile.name = $name
 
     $tips.Dispose()
@@ -554,7 +558,7 @@ function Invoke-PSTermEditProfile {
     [void](Set-PSTermProfile -Store $State.Store -Profile $Profile)
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
     Update-PSTermTree -State $State
-    Set-PSTermStatusMessage -State $State -Message "Saved '$name'."
+    Set-PSTermStatusMessage -State $State -Message "Saved '$name'$renamedNote." -Level $(if ($renamedNote) { 'Warning' } else { 'Info' })
     if ($Profile.autoName) { Register-PSTermAutoName -State $State -Profile $Profile }
     $Profile
 }

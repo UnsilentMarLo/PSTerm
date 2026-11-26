@@ -658,6 +658,8 @@ function Merge-PSTermImportedSessions {
         $duplicate = @($Store.profiles) | Where-Object { $_.name -eq $profile.name -and $_.folder -eq $profile.folder }
         if ($duplicate) { continue }
         if ($profile.folder) { [void](Add-PSTermFolder -Store $Store -Path ([string]$profile.folder)) }
+        # The same name in another folder is a different connection; it gets a number so names stay unique.
+        $profile.name = Get-PSTermUniqueProfileName -Store $Store -Name ([string]$profile.name)
         [void](Set-PSTermProfile -Store $Store -Profile $profile)
         $added++
     }

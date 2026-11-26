@@ -62,16 +62,50 @@ PowerShell 5.1 and PowerShell 7 (`tests\Run-AllTests.ps1 -BothEditions`).
   reported as stopped, commands sent are recorded for devices that timed out, timing no longer
   wraps, `false` typed into a check box is false.
 
+## Fixed in the second pass
+
+- **Results table.** The table behind a plugin's results is built in one walk over the rows (about
+  twice as fast: 100,000 rows of six columns took 24 s on Windows PowerShell 5.1, now about 11 s) and
+  only the first 20,000 rows go into the grid. The status line says so, and the CSV export and the
+  log keep every row.
+- **Logger masking.** Input typed after a pass code, token, PIN, verification code or one-time code
+  prompt is masked, as it already was after password prompts; so is a prompt such as
+  `Password (user@host):`. The match is the same shape as the one the automatic login answers.
+- **ssh_config import.** `Key=value`, `Key = value`, several aliases on one `Host` line, quoted
+  values and quoted aliases are understood. The first value for a keyword wins, as in ssh. A
+  `Match` block is not applied (it depends on conditions only ssh can evaluate), a `HostName` with a
+  `%` token is not used, and a port outside 1 to 65535 is ignored.
+- **Duplicate names.** A name is used by one connection only (compared without regard to case, as
+  file names are). The editor, "Duplicate" and the importers add a number: `Core (2)`. Existing
+  duplicates in a file are not renamed behind your back.
+- **Hand-edited profile files.** A connection file with a missing section, a number or a string
+  where a list belongs, or entries of the wrong kind loads what is usable instead of throwing, and a
+  file that is not a connection list at all is set aside like any unreadable one.
+- **Screen lock.** Measured instead of guessed: repainting a full 171 x 50 screen takes about 1 ms
+  and a typed character about 0.02 ms, which is how long the lock is held. A serial line would wait
+  that long at most. No change was made; copying the screen out of the lock would add code to the
+  paint path for no gain you could see.
+
+## Found by the network lab
+
+A container on the Proxmox cluster (see `tests\Lab\README.md`) that acts as a switch over real SSH and
+Telnet found a fault the simulators could not show:
+
+- **A slow login was reported as a wrong password.** After 400 ms of silence the login code sent a bare
+  Enter to wake a serial console. A Telnet device that needs a second to show its login prompt took that
+  Enter for an empty user name; PSTerm then typed the password at the wrong prompt and reported "The
+  password was refused". A password check that takes seconds (RADIUS, TACACS+) was reported the same
+  way, because the old prompt was still on the line while the server thought. Now: SSH and Telnet wait
+  4 s before waking a silent device (a serial console still 0.4 s), no Enter is sent while a password is
+  being checked, and a password prompt that is still on screen is only "asked again" after new output.
+  This also hit plugin runs, which use the same login code.
+
 ## Not done
 
 - A plugin is not sandboxed. That is a design limit of running PowerShell in-process; the answer is
   the approval by hash and reading the plugin.
-- The user interface still builds all results of a plugin run on the window thread; a run of 500
-  devices times 500 lines is slow.
-- The logger masks fewer prompts than the code answers automatically (affects logs with
-  `includeInput`).
-- `ssh_config` import does not understand `Key=value`, several host aliases on one line or `Match`.
-- Duplicate connection names are allowed; plugin results and backups are keyed by name.
-- `Import-PSTermProfiles` still assumes the `profiles` property exists in a hand-edited file.
-- Rendering holds the screen lock for the whole frame (a fast serial line could wait a few
-  milliseconds per frame).
+- Putting the results of a big plugin run together (joining the rows of all devices, writing the log)
+  still happens on the window thread. The grid is capped, but 100,000 rows still hold the window for
+  a few seconds at the end of a run.
+- `Include` files in `ssh_config` are not followed.
+- Duplicate names that already exist in a connection file are kept as they are.

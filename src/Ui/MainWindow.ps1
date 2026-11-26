@@ -1183,7 +1183,7 @@ function Invoke-PSTermDuplicateProfile {
     if (-not $profile) { return }
     $copy = Copy-PSTermObject -Value $profile
     $copy.id = [guid]::NewGuid().ToString('N')
-    $copy.name = "$($profile.name) (copy)"
+    $copy.name = Get-PSTermUniqueProfileName -Store $State.Store -Name "$($profile.name) (copy)"
     $copy.autoName = $false
     # The copy has no password of its own: a secret key is tied to one connection.
     $copy.credentialKey = ''

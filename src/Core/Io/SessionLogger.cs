@@ -16,6 +16,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace PSTerm.Io
@@ -102,6 +103,13 @@ namespace PSTerm.Io
             "tacacs password", "old password", "new password",
             "current password", "secret:"
         };
+
+        /// <summary>The same kind of prompt the automatic login and enable answers react to (a word that
+        /// names a secret, then a colon at the end of the line), plus the other things a device asks for
+        /// and nobody should read back out of a log: pass codes, PINs, tokens, one-time codes.</summary>
+        private static readonly Regex SecretPrompt = new Regex(
+            @"(pass(word|phrase|code)|secret|\bpin\b|token|verification code|one-time|\botp\b)[^:\r\n]*:\s*$",
+            RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
         public string Path { get { return _path; } }
         public bool IsOpen { get { return _stream != null; } }
@@ -549,6 +557,11 @@ namespace PSTerm.Io
             foreach (string candidate in PasswordPrompts)
             {
                 if (line.Contains(candidate)) { prompt = true; break; }
+            }
+            if (!prompt)
+            {
+                try { prompt = SecretPrompt.IsMatch(line); }
+                catch (RegexMatchTimeoutException) { prompt = true; }   // unsure: mask
             }
 
             if (prompt) _expectingPassword = true;

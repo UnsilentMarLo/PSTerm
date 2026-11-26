@@ -131,6 +131,16 @@ namespace PSTerm.Automation
 
         public event EventHandler Closed;
 
+        /// <summary>
+        /// How long a connection may say nothing before a bare Enter is sent to wake it, and how long
+        /// between two of them. A serial console that shows nothing is waiting for a key, so the default
+        /// is short. A network device that is slow to show its login prompt is not: an Enter sent at
+        /// that moment becomes an empty user name, and the real password then goes to the wrong prompt.
+        /// The caller sets longer times for SSH and Telnet.
+        /// </summary>
+        public int WakeAfterMs = 400;
+        public int WakeEveryMs = 1500;
+
         public DeviceSession(ITerminalBackend backend, DeviceDriver driver, TerminalEncoding encoding)
         {
             if (backend == null) throw new ArgumentNullException("backend");
@@ -431,6 +441,8 @@ namespace PSTerm.Automation
         {
             int start = Environment.TickCount;
             bool sentUser = false, sentPassword = false, sentEnable = false, enableAsked = false, answeredLeftover = false;
+            int secretSeq = -1;                 // what had arrived when a password was last sent
+            int secretTick = unchecked(start - 60000);
             int lastWake = unchecked(start - 10000);
 
             while (unchecked(Environment.TickCount - start) < timeoutMs)
@@ -458,15 +470,20 @@ namespace PSTerm.Automation
 
                 if (Hit(_passwordPrompt, pending))
                 {
+                    // A password the device has not answered yet is not a refusal. Checking it against a
+                    // RADIUS or TACACS+ server can take seconds, and the old prompt stays on the line
+                    // meanwhile. Only a prompt that came back after new output counts as "asked again".
+                    if ((sentPassword || sentEnable) && Seq == secretSeq) { WaitForChange(200); continue; }
+
                     if (!sentPassword && !enableAsked)
                     {
                         if (string.IsNullOrEmpty(password)) return "The device asks for a password and none is saved.";
-                        sentPassword = true; Write(password + "\r"); WaitForChange(300); continue;
+                        sentPassword = true; secretSeq = Seq; secretTick = Environment.TickCount; Write(password + "\r"); WaitForChange(300); continue;
                     }
                     if (enableAsked && !sentEnable)
                     {
                         if (string.IsNullOrEmpty(enablePassword)) return "The device asks for an enable password and none is saved.";
-                        sentEnable = true; Write(enablePassword + "\r"); WaitForChange(300); continue;
+                        sentEnable = true; secretSeq = Seq; secretTick = Environment.TickCount; Write(enablePassword + "\r"); WaitForChange(300); continue;
                     }
                     // Asked again after an answer: it was refused, and is not tried twice.
                     return enableAsked ? "The enable password was refused." : "The password was refused.";
@@ -489,7 +506,9 @@ namespace PSTerm.Automation
                     break;
                 }
 
-                if (pending.Length == 0 && QuietMs >= 400 && unchecked(Environment.TickCount - lastWake) >= 1500)
+                // Never while a password is being checked: that Enter would be taken as an answer to whatever comes next.
+                if (pending.Length == 0 && QuietMs >= WakeAfterMs && unchecked(Environment.TickCount - lastWake) >= WakeEveryMs &&
+                    unchecked(Environment.TickCount - secretTick) >= 10000)
                 {
                     // A serial console showing nothing is usually waiting for a key. Asked again
                     // every so often: the first key can arrive before the console is listening

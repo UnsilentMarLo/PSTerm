@@ -370,6 +370,36 @@ Test-Case 'typed passwords are masked after a password prompt' {
     Assert-True ($content -match '\*{7}') "expected masking asterisks. Got: '$content'"
 }
 
+Test-Case 'pass codes, tokens and one-time codes are masked like passwords' {
+    foreach ($prompt in @('Passcode: ', 'Enter your token: ', 'Verification code: ', 'PIN: ', 'Password (user at host): ', 'One-time code: ')) {
+        $path = Join-Path $logDir ('code-' + [guid]::NewGuid().ToString('N') + '.log')
+        $opts = New-Object PSTerm.Io.SessionLoggerOptions
+        $opts.PathTemplate = $path; $opts.IncludeInput = $true; $opts.MaskPasswords = $true
+        $logger = New-Object PSTerm.Io.SessionLogger($opts, (New-Tokens @{}))
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($prompt)
+        $logger.WriteFromHost($bytes, 0, $bytes.Length)
+        Start-Sleep -Milliseconds 200
+        $secret = [System.Text.Encoding]::UTF8.GetBytes("482913`r")
+        $logger.WriteFromUser($secret, 0, $secret.Length)
+        $logger.Close()
+        $content = Get-Content -Raw -LiteralPath $path
+        Assert-True ($content -notmatch '482913') "the code typed after '$prompt' was written to the log: '$content'"
+    }
+}
+
+Test-Case 'an ordinary prompt that ends in a colon does not hide what is typed' {
+    $path = Join-Path $logDir ('plain-' + [guid]::NewGuid().ToString('N') + '.log')
+    $opts = New-Object PSTerm.Io.SessionLoggerOptions
+    $opts.PathTemplate = $path; $opts.IncludeInput = $true; $opts.MaskPasswords = $true
+    $logger = New-Object PSTerm.Io.SessionLogger($opts, (New-Tokens @{}))
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes("Last login: Tue Nov 25`r`nsw1# ")
+    $logger.WriteFromHost($bytes, 0, $bytes.Length)
+    Start-Sleep -Milliseconds 200
+    $typed = [System.Text.Encoding]::UTF8.GetBytes("show version`r")
+    $logger.WriteFromUser($typed, 0, $typed.Length)
+    $logger.Close()
+    Assert-True ((Get-Content -Raw -LiteralPath $path) -match 'show version') 'normal commands must stay readable'
+}
 Test-Case 'backspace is applied so logs show the final command' {
     $path = Join-Path $logDir 'backspace.log'
     $opts = New-Object PSTerm.Io.SessionLoggerOptions

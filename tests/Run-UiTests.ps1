@@ -800,7 +800,18 @@ try {
         Assert-Equal 'False' ([string]$table.Rows[0]['Up']) 'false became blank'
         Assert-True ($table.Rows[0]['Note'] -is [System.DBNull]) 'an empty string should still be blank'
     }
-    Test-Case 'the toolbar has a Plugins button that opens the plugin window' {
+    Test-Case 'a very large result is cut at the row limit for the grid, says so, and a column of only empty values still exists' {
+        $rows = @(1..250 | ForEach-Object { [pscustomobject]@{ N = $_; Name = "sw$_"; Empty = ''; Mixed = $(if ($_ % 2) { 1 } else { 'x' }); Ratio = 0.5 } })
+        $table = ConvertTo-PSTermDataTable -Row $rows -MaxRows 100
+        Assert-Equal 100 $table.Rows.Count
+        Assert-Equal 250 ([int]$table.ExtendedProperties['TotalRows'])
+        Assert-Equal 'N,Name,Empty,Mixed,Ratio' (($table.Columns | ForEach-Object { $_.ColumnName }) -join ',')
+        Assert-Equal 'System.Int64' $table.Columns['N'].DataType.FullName
+        Assert-Equal 'System.Double' $table.Columns['Ratio'].DataType.FullName
+        Assert-Equal 'System.String' $table.Columns['Mixed'].DataType.FullName 'numbers and text in one column are text'
+        Assert-Equal '1' ([string]$table.Rows[0]['Mixed'])
+        Assert-Equal 0 (ConvertTo-PSTermDataTable -Row @()).Rows.Count
+    }    Test-Case 'the toolbar has a Plugins button that opens the plugin window' {
         $item = $state.Ribbon.Find('plugins')
         Assert-True ($null -ne $item) 'there is no Plugins button'
         Assert-True ($item.Group -eq 'Automation') "it is in the group '$($item.Group)'"

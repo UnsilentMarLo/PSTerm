@@ -40,9 +40,10 @@ function Assert-True { param($Condition, [string]$Because = '') if (-not $Condit
 function Assert-Equal { param($Expected, $Actual, [string]$Because = '') if ($Expected -ne $Actual) { throw "expected '$Expected' but got '$Actual' $Because" } }
 
 function New-Device {
-    param([switch]$Login, [switch]$Open)
+    param([switch]$Login, [switch]$Open, [int]$StartDelayMs = 0)
     $device = New-Object FakeIosDevice
     if ($Login) { $device.RequireLoginPassword = $true }
+    $device.StartDelayMs = $StartDelayMs      # must be known before Connect: that is when the device starts talking
     $driver = Get-PSTermDriver -Name 'cisco-ios'
     $session = New-Object PSTerm.Automation.DeviceSession($device, $driver, [PSTerm.Vt.TerminalEncoding]::Utf8)
     $session.Connect()
@@ -88,6 +89,34 @@ Test-Case 'a refused password is reported and is not tried again' {
     $problem = $t.Session.Open($null, 'wrong', 'enablepw', $true, 8000)
     Assert-True ($problem -match 'refused') "problem: '$problem'"
     Assert-Equal 1 @($t.Device.Sent).Count 'the password was sent more than once'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a device that takes seconds to check a password is waited for, not reported as refusing it' {
+    # A RADIUS or TACACS+ server in the way: the password prompt stays on the screen until the answer comes.
+    $t = New-Device -Login
+    $t.Device.AuthDelayMs = 1800
+    $problem = $t.Session.Open($null, 'loginpw', 'enablepw', $true, 15000)
+    Assert-Equal '' $problem 'a slow login was reported as a failure'
+    Assert-Equal 'Privileged' $t.Session.Mode
+    Assert-Equal 'loginpw|enable|enablepw' ($t.Device.Sent -join '|') 'a password was sent more than once'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a network device that is slow to show its first prompt is not woken with an Enter that would become an empty user name' {
+    $t = New-Device -Login -StartDelayMs 1500
+    $t.Session.WakeAfterMs = 4000; $t.Session.WakeEveryMs = 4000     # what the connection code sets for SSH and Telnet
+    $problem = $t.Session.Open($null, 'loginpw', 'enablepw', $true, 15000)
+    Assert-Equal '' $problem
+    Assert-Equal 'loginpw|enable|enablepw' ($t.Device.Sent -join '|') 'an Enter was sent before the device had said anything'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a silent serial console is still woken with an Enter after a short silence' {
+    $t = New-Device -StartDelayMs 2500                               # says nothing for a while, as a console does
+    $problem = $t.Session.Open($null, $null, $null, $false, 15000)
+    Assert-Equal '' $problem
+    Assert-True (@($t.Device.Sent) -contains '') 'the console was never woken'
     $t.Session.Dispose()
 }
 

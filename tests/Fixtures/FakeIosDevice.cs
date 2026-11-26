@@ -26,6 +26,8 @@ public class FakeIosDevice : ITerminalBackend
     /// <summary>Output for exact commands ("show version"), as the lines a real device would print.</summary>
     public readonly Dictionary<string, string> Canned = new Dictionary<string, string>();
     public int CannedDelayMs = 0;
+    public int StartDelayMs = 0;         // how long a slow device takes before it shows its first prompt
+    public int AuthDelayMs = 0;         // how long checking a password takes (a TACACS+ or RADIUS server can need seconds)
     /// <summary>What the "msg" command makes the device print on its own.</summary>
     /// <summary>A command the device refuses with "Invalid input", whatever mode it is in (for testing how a caller copes).</summary>
     public string Refuse = "";
@@ -60,8 +62,10 @@ public class FakeIosDevice : ITerminalBackend
     {
         _up = true;
         if (Status != null) Status(this, new BackendStatusEventArgs("up", true));
-        if (RequireLoginPassword) { _stage = "login"; Emit("\r\nPassword: "); }
-        else Emit("\r\n" + Prompt);
+        string first = RequireLoginPassword ? "\r\nPassword: " : "\r\n" + Prompt;
+        if (RequireLoginPassword) _stage = "login";
+        if (StartDelayMs > 0) { int wait = StartDelayMs; ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(wait); Emit(first); }); }
+        else Emit(first);
     }
 
     public void Emit(string s)
@@ -121,11 +125,21 @@ public class FakeIosDevice : ITerminalBackend
         switch (_stage)
         {
             case "login":
-                if (text == LoginPassword) { _stage = ""; o.Append(Prompt); }
+                if (text == LoginPassword)
+                {
+                    _stage = "";
+                    if (AuthDelayMs > 0) { int wait = AuthDelayMs; ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(wait); Emit(Prompt); }); }
+                    else o.Append(Prompt);
+                }
                 else o.Append("Password: ");
                 return;
             case "enable-pw":
-                if (text == EnableSecret) { _stage = ""; _mode = "priv"; o.Append(Prompt); }
+                if (text == EnableSecret)
+                {
+                    _stage = ""; _mode = "priv";
+                    if (AuthDelayMs > 0) { int wait = AuthDelayMs; ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(wait); Emit(Prompt); }); }
+                    else o.Append(Prompt);
+                }
                 else { _stage = ""; o.Append("% Access denied\r\n" + Prompt); }
                 return;
             case "reload-save":

@@ -186,6 +186,47 @@ Test-Case 'folders are listed for the session tree' {
     Assert-Equal 1 (@($folders | Where-Object { $_ -eq 'Site A' }).Count) 'folders should be distinct'
 }
 
+Test-Case 'connection names stay unique when a name is used again, ignoring case' {
+    $store = [pscustomobject]@{ profiles = @(); folders = @() }
+    $a = New-PSTermProfile -Name 'Core'; $a.folder = 'A'
+    $b = New-PSTermProfile -Name 'core (2)'
+    foreach ($p in @($a, $b)) { [void](Set-PSTermProfile -Store $store -Profile $p) }
+    Assert-Equal 'Edge' (Get-PSTermUniqueProfileName -Store $store -Name 'Edge')
+    Assert-Equal 'CORE (3)' (Get-PSTermUniqueProfileName -Store $store -Name 'CORE') 'core and core (2) exist'
+    Assert-Equal 'Core' (Get-PSTermUniqueProfileName -Store $store -Name 'Core' -ExceptId $a.id) 'a connection does not clash with itself'
+    Assert-Equal 'Core (copy)' (Get-PSTermUniqueProfileName -Store $store -Name 'Core (copy)')
+    # An import into another folder with a name that is taken gets a number instead of two of one name.
+    $incoming = New-PSTermProfile -Name 'Core'; $incoming.folder = 'B'
+    $added = Merge-PSTermImportedSessions -Store $store -Profiles @($incoming)
+    Assert-Equal 1 $added
+    Assert-Equal 'Core (3)' $incoming.name
+    $again = New-PSTermProfile -Name 'Core'; $again.folder = 'B'
+    Assert-Equal 1 (Merge-PSTermImportedSessions -Store $store -Profiles @($again)) 'another folder is another connection'
+    Assert-Equal 4 (@($store.profiles | Select-Object -ExpandProperty name -Unique)).Count 'all names differ'
+}
+
+Test-Case 'a hand-edited profile file with missing or odd parts loads instead of failing' {
+    $bodies = @(
+        '{ "version": 2 }',
+        '{ "version": 2, "profiles": [ 5, "x", { "name": "kept", "type": "SSH" } ], "folders": [ 7, { "nopath": 1 }, "Site" ] }',
+        '42', '"just text"', '[ 1, 2 ]')
+    foreach ($body in $bodies) {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) ("psterm-odd-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $dir 'Profiles') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'Profiles\profiles.json') -Value $body
+        try {
+            $store = Import-PSTermProfiles -Root $dir -WarningAction SilentlyContinue
+            Assert-True ($null -ne $store -and $null -ne $store.profiles) "no store came back for: $body"
+            if ($body -like '*kept*') {
+                Assert-Equal 'kept' (@($store.profiles)[0].name)
+                Assert-Equal 1 (@($store.profiles).Count) 'only the real connection is kept'
+                Assert-Equal 'Site' (@($store.folders)[0].path)
+                Assert-Equal 1 (@($store.folders).Count) 'only the real folder is kept'
+            }
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
 Test-Case 'a corrupt store is set aside, not destroyed, and does not stop startup' {
     $bad = Join-Path ([System.IO.Path]::GetTempPath()) ("psterm-bad-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path (Join-Path $bad 'Profiles') -Force | Out-Null
@@ -390,6 +431,33 @@ Host inner
     Assert-True ([bool]$inner.ssh.compression) 'Compression yes should carry over'
 }
 
+Test-Case 'ssh_config: Key=value, several aliases on a line, quotes, first value wins, Match ignored' {
+    $lines = @(
+        'Host web1 web2 !skip db-* "quoted alias"',
+        '    HostName=10.9.0.5',
+        '    User = ops',
+        '    Port=2222',
+        '    Port 3333',
+        '    IdentityFile "C:\Users\me\.ssh\my key"',
+        'Match host web1',
+        '    User matched-user',
+        'Host lone',
+        '    Port 70000',
+        '    HostName ro%h')
+    $hosts = @(ConvertFrom-PSTermSshConfig -Lines $lines)
+    Assert-Equal 'web1,web2,quoted alias,lone' (($hosts | ForEach-Object { $_.name }) -join ',') 'patterns and negations are not hosts'
+    foreach ($n in 'web1', 'web2', 'quoted alias') {
+        $h = $hosts | Where-Object { $_.name -eq $n }
+        Assert-Equal '10.9.0.5' $h.ssh.host "$n host"
+        Assert-Equal 'ops' $h.ssh.user "$n user (the Match block must not change it)"
+        Assert-Equal 2222 $h.ssh.port "$n port (the first value wins)"
+        Assert-Equal 'C:\Users\me\.ssh\my key' $h.ssh.identityFile "$n key (quotes removed)"
+    }
+    $lone = $hosts | Where-Object { $_.name -eq 'lone' }
+    Assert-Equal 22 $lone.ssh.port 'a port out of range is ignored'
+    Assert-Equal 'lone' $lone.ssh.host 'a HostName with a token is not used'
+    Assert-Equal 0 (@(ConvertFrom-PSTermSshConfig -Lines @()).Count)
+}
 Test-Case 'a missing ssh_config is not an error' {
     Assert-Equal 0 (@(Import-SshConfigHosts -Path (Join-Path $sandbox 'no-such-config')).Count)
 }

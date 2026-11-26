@@ -56,37 +56,77 @@ function ConvertTo-PSTermDataTable {
     .SYNOPSIS
         Rows (objects with the same kind of properties) -> a DataTable, so the grid can sort
         by any column. A column whose values are all numbers is a number column.
+    .DESCRIPTION
+        Reads every row once. A table with hundreds of thousands of rows would freeze the window
+        while it is built and while the grid paints it, so only the first $MaxRows rows go into the
+        table; the full count is kept in ExtendedProperties['TotalRows'] and the CSV export has all of them.
     #>
-    param([AllowEmptyCollection()][object[]]$Row = @())
+    param([AllowEmptyCollection()][object[]]$Row = @(), [int]$MaxRows = 20000)
+
+    $total = @($Row).Count
+    $take = [Math]::Min($total, [Math]::Max(0, $MaxRows))
+
+    # Pass 1: which columns there are, and which hold only numbers.
+    $index = New-Object 'System.Collections.Generic.Dictionary[string,int]'
+    $names = New-Object System.Collections.Generic.List[string]
+    $numeric = New-Object System.Collections.Generic.List[bool]
+    $integral = New-Object System.Collections.Generic.List[bool]
+    $seen = New-Object System.Collections.Generic.List[bool]
+    $whole = @{ ([int]) = $true; ([long]) = $true; ([int16]) = $true; ([byte]) = $true }
+    $fraction = @{ ([double]) = $true; ([single]) = $true; ([decimal]) = $true }
+
+    for ($r = 0; $r -lt $take; $r++) {
+        foreach ($p in $Row[$r].PSObject.Properties) {
+            # A property that holds nothing still makes a column.
+            $i = 0
+            if (-not $index.TryGetValue($p.Name, [ref]$i)) {
+                $i = $names.Count; $index[$p.Name] = $i; $names.Add($p.Name)
+                $numeric.Add($true); $integral.Add($true); $seen.Add($false)
+            }
+            if (-not $numeric[$i] -and $seen[$i]) { continue }
+            $v = $p.Value
+            if ($null -eq $v -or ($v -is [string] -and $v.Length -eq 0)) { continue }
+            $seen[$i] = $true
+            $type = $v.GetType()
+            if ($whole.ContainsKey($type)) { }
+            elseif ($fraction.ContainsKey($type)) { $integral[$i] = $false }
+            else { $numeric[$i] = $false }
+        }
+    }
 
     $table = New-Object System.Data.DataTable
-    $names = New-Object System.Collections.Generic.List[string]
-    foreach ($r in $Row) { foreach ($p in $r.PSObject.Properties) { if (-not $names.Contains($p.Name)) { $names.Add($p.Name) } } }
+    $width = $names.Count
+    # 0 = text, 1 = whole numbers, 2 = fractions. A value is cast to its column's type: Rows.Add does not
+    # unwrap the PowerShell wrapper that a value taken from a piped object may still carry.
+    $kind = New-Object 'int[]' $width
+    for ($c = 0; $c -lt $width; $c++) {
+        $type = [string]
+        if ($numeric[$c] -and $seen[$c]) { $type = $(if ($integral[$c]) { [long] } else { [double] }) }
+        $kind[$c] = $(if ($type -eq [long]) { 1 } elseif ($type -eq [double]) { 2 } else { 0 })
+        [void]$table.Columns.Add($names[$c], $type)
+    }
 
-    foreach ($n in $names) {
-        $numeric = $true; $integral = $true; $seen = $false
-        foreach ($r in $Row) {
-            $prop = $r.PSObject.Properties[$n]
-            if (-not $prop -or $null -eq $prop.Value -or ($prop.Value -is [string] -and $prop.Value.Length -eq 0)) { continue }
-            $seen = $true
-            $v = $prop.Value
-            if ($v -is [int] -or $v -is [long] -or $v -is [int16] -or $v -is [byte]) { continue }
-            if ($v -is [double] -or $v -is [single] -or $v -is [decimal]) { $integral = $false; continue }
-            $numeric = $false; break
+    # Pass 2: whole rows at once, with the table's bookkeeping switched off while it fills.
+    # One array is reused: Rows.Add copies its values.
+    $blank = New-Object 'object[]' $width
+    for ($c = 0; $c -lt $width; $c++) { $blank[$c] = [System.DBNull]::Value }
+    $values = New-Object 'object[]' $width
+    $table.BeginLoadData()
+    try {
+        for ($r = 0; $r -lt $take; $r++) {
+            [System.Array]::Copy($blank, $values, $width)
+            foreach ($p in $Row[$r].PSObject.Properties) {
+                $v = $p.Value
+                if ($null -eq $v -or ($v -is [string] -and $v.Length -eq 0)) { continue }
+                $c = $index[$p.Name]
+                $k = $kind[$c]
+                if ($k -eq 0) { $values[$c] = [string]$v } elseif ($k -eq 1) { $values[$c] = [long]$v } else { $values[$c] = [double]$v }
+            }
+            [void]$table.Rows.Add($values)
         }
-        $type = $(if ($numeric -and $seen) { $(if ($integral) { [long] } else { [double] }) } else { [string] })
-        [void]$table.Columns.Add($n, $type)
     }
-    foreach ($r in $Row) {
-        $dr = $table.NewRow()
-        foreach ($n in $names) {
-            $prop = $r.PSObject.Properties[$n]
-            if (-not $prop -or $null -eq $prop.Value -or ($prop.Value -is [string] -and $prop.Value.Length -eq 0)) { $dr[$n] = [System.DBNull]::Value; continue }
-            $col = $table.Columns[$n]
-            $dr[$n] = $(if ($col.DataType -eq [string]) { [string]$prop.Value } else { $prop.Value })
-        }
-        $table.Rows.Add($dr)
-    }
+    finally { $table.EndLoadData() }
+    $table.ExtendedProperties['TotalRows'] = $total
     , $table
 }
 
@@ -555,6 +595,8 @@ function New-PSTermPluginDialog {
         if ($timed) { $text += ", $timed timed out" }
         if ($stopped) { $text += ", $stopped stopped" }
         $text += " - $($st.Rows.Count) rows in $secs s"
+        $shown = $(if ($st.Table -and $st.Table.ExtendedProperties.ContainsKey('TotalRows')) { [int]$st.Table.Rows.Count } else { $st.Rows.Count })
+        if ($shown -lt $st.Rows.Count) { $text += " (the table shows the first $shown; the CSV and the log have all of them)" }
         if ($prepared) { $text += ". The results could not be shown as a table: $prepared"; $failed = [Math]::Max(1, $failed) }
         if ($run.PSObject.Properties['LogError'] -and $run.LogError) { $text += ". The log could not be written: $($run.LogError)" }
         & $setStatus $text $(if ($failed -or $timed) { 'Warning' } else { 'Info' })
