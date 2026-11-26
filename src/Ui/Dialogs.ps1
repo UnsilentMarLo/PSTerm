@@ -221,6 +221,8 @@ function Invoke-PSTermEditProfile {
     $sshCompress = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Enable compression' ([bool]$Profile.ssh.compression)) $theme -Tip 'Compress the connection. Helps on slow links, costs CPU on fast ones.'
     $sshLegacy   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Allow legacy ciphers and key exchange (older equipment)' ([bool]$Profile.ssh.allowLegacyAlgorithms)) $theme -Tip 'Older switches only offer algorithms that current OpenSSH disables. Turn this on for such a device.'
 
+    $sshReconnect = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, up to five times. It does not try again after a refused login or after you log out.'
+
     $telnetGrid = New-PSTermFieldGrid
     $telnetHost = Add-PSTermField $telnetGrid 'Host' (New-PSTermTextField $Profile.telnet.host) $theme -Tip 'The device''s IP address or host name.'
     $telnetPort = Add-PSTermField $telnetGrid 'Port' (New-PSTermTextField $Profile.telnet.port) $theme -Tip 'The Telnet port, normally 23.'
@@ -230,6 +232,8 @@ function Invoke-PSTermEditProfile {
     $telnetNeg  = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Negotiate options actively (recommended)' ([bool]$Profile.telnet.activeNegotiation)) $theme -Tip 'Offer the standard Telnet options up front. Devices that skip this tend to echo wrongly or ignore the window size.'
     $telnetBin  = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Request 8-bit binary mode (needed for UTF-8)' ([bool]$Profile.telnet.binary)) $theme -Tip 'Ask for 8-bit clean transmission, needed for anything outside plain ASCII.'
     $telnetKeep = Add-PSTermField $telnetGrid 'Keep-alive (s)' (New-PSTermTextField $Profile.telnet.keepAliveSeconds) $theme -Tip 'Send a no-op this often to hold idle sessions open. 0 turns it off.'
+
+    $telnetReconnect = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, up to five times. It does not try again after a refused login or after you log out.'
 
     $serialGrid = New-PSTermFieldGrid
     $serialPorts = @([PSTerm.Backends.SerialBackend]::GetPortNames())
@@ -443,6 +447,7 @@ function Invoke-PSTermEditProfile {
 
     # ---- read back -------------------------------------------------------
     $Profile.type = [string]$typeBox.SelectedItem
+    $Profile.autoReconnect = $(if ($Profile.type -eq 'SSH') { [bool]$sshReconnect.Checked } elseif ($Profile.type -eq 'Telnet') { [bool]$telnetReconnect.Checked } else { $false })
 
     $Profile.ssh.host = $sshHost.Text.Trim()
     $Profile.ssh.user = $sshUser.Text.Trim()

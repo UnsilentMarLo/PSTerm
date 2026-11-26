@@ -36,6 +36,8 @@ namespace PSTerm.Render
         public TabState State = TabState.Connecting;
         /// <summary>A colour the operator gave the tab to flag its importance, or Empty.</summary>
         public Color Mark = Color.Empty;
+        /// <summary>Output has arrived in this tab since it was last in front.</summary>
+        public bool Activity;
         /// <summary>Anything the host wants to associate with this tab.</summary>
         public object Tag;
 
@@ -391,7 +393,7 @@ namespace PSTerm.Render
                     format.Trimming = StringTrimming.EllipsisCharacter;
                     format.FormatFlags = StringFormatFlags.NoWrap;
 
-                    Color textColor = selected ? TextColor : MutedTextColor;
+                    Color textColor = selected ? TextColor : (item.Activity ? AccentColor : MutedTextColor);
                     using (SolidBrush brush = new SolidBrush(textColor))
                     {
                         RectangleF rect = new RectangleF(textLeft, 0, textRight - textLeft, Height);

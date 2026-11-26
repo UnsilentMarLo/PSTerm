@@ -361,7 +361,7 @@ namespace PSTerm.Backends
             // A destination that starts with '-' would be read by ssh as an option -
             // "-oProxyCommand=..." runs a program - and profiles are plain files that
             // get shared, imported and edited by hand.
-            if (options.Host.StartsWith("-") || (options.User != null && options.User.StartsWith("-")))
+            if (options.Host.StartsWith("-", StringComparison.Ordinal) || (options.User != null && options.User.StartsWith("-", StringComparison.Ordinal)))
                 throw new ArgumentException("The SSH host and user name cannot start with '-'.");
 
             string ssh = FindSsh();

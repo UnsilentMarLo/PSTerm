@@ -698,6 +698,12 @@ Test-Case 'two hundred rows against ten rules take a small fraction of a second'
     Assert-True ($sw.Elapsed.TotalMilliseconds -lt 500) "took $($sw.Elapsed.TotalMilliseconds) ms"
 }
 
+Test-Case 'the text size is kept between 6 and 40 points' {
+    Assert-Equal 6 ([PSTerm.Render.TerminalControl]::ClampFontSize(2))
+    Assert-Equal 40 ([PSTerm.Render.TerminalControl]::ClampFontSize(400))
+    Assert-Equal 12.5 ([PSTerm.Render.TerminalControl]::ClampFontSize(12.5))
+}
+
 Write-Host "`nLine assembler limits" -ForegroundColor Yellow
 
 Test-Case 'a stream of cursor-forward sequences cannot grow a line without limit' {

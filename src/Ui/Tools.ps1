@@ -453,6 +453,396 @@ function Send-PSTermCredential {
 }
 
 # =============================================================================
+# Snippets
+# =============================================================================
+
+function Show-PSTermSnippetMenu {
+    <#
+    .SYNOPSIS
+        The toolbar's snippets drop-down: send a saved block of commands to the active tab.
+    #>
+    param([Parameter(Mandatory)]$State, [System.Drawing.Point]$Location)
+
+    $menu = New-PSTermMenu -Theme $State.Theme
+    $tab = Get-PSTermActiveTab -State $State
+    $live = $tab -and $tab.Session -and -not $tab.Closed
+
+    $snippets = @(Import-PSTermSnippets -Root $State.Root -WarningAction SilentlyContinue)
+    if ($snippets.Count -eq 0) {
+        $empty = $menu.Items.Add('No snippets saved yet')
+        $empty.Enabled = $false
+    }
+    foreach ($s in $snippets) {
+        $snippet = $s
+        $first = @(ConvertTo-PSTermSnippetLines -Text $snippet.text | Select-Object -First 1)
+        $item = $menu.Items.Add([string]$snippet.name)
+        $item.Enabled = [bool]$live
+        $item.ToolTipText = $(if ($first.Count) { "Starts with: $($first[0])" } else { 'An empty snippet.' })
+        $item.Add_Click({ Invoke-PSTermSnippet -State $State -Snippet $snippet }.GetNewClosure())
+    }
+
+    [void]$menu.Items.Add('-')
+    $manage = $menu.Items.Add('Manage snippets...')
+    $manage.Add_Click({ Show-PSTermSnippetManager -State $State }.GetNewClosure())
+
+    $menu.Show($Location)
+}
+
+function Get-PSTermSnippetBuiltins {
+    <#
+    .SYNOPSIS
+        The variables a tab's own connection answers: {{name}} and {{host}}.
+    #>
+    param([Parameter(Mandatory)]$Profile)
+    $address = switch ([string]$Profile.type) { 'SSH' { [string]$Profile.ssh.host } 'Telnet' { [string]$Profile.telnet.host } 'Serial' { [string]$Profile.serial.portName } default { '' } }
+    $known = @{ name = [string]$Profile.name }
+    if ($address) { $known['host'] = $address }
+    $known
+}
+
+function Show-PSTermSnippetValues {
+    <#
+    .SYNOPSIS
+        Ask for the values of a snippet's variables. Returns a hashtable, or $null when cancelled.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Title, [Parameter(Mandatory)][string[]]$Name)
+
+    $shell = New-PSTermDialogShell -State $State -Title $Title -Width 520 -Height ([Math]::Min(560, 190 + 46 * $Name.Count)) -OkText 'Continue'
+    $grid = New-PSTermFieldGrid
+    $grid.Dock = 'Top'
+    $boxes = [ordered]@{}
+    foreach ($n in $Name) {
+        $boxes[$n] = Add-PSTermField $grid $n (New-PSTermTextField '') $State.Theme -Tips $shell.Tips -Tip "The value that replaces {{$n}} in the snippet. One line."
+    }
+    $shell.Body.Controls.Add($grid)
+    if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+    $values = @{}
+    foreach ($n in $Name) { $values[$n] = $boxes[$n].Text.Trim() }
+    $values
+}
+
+function Invoke-PSTermSnippet {
+    <#
+    .SYNOPSIS
+        Fill in a snippet's variables, show exactly what will be sent, and send it to the active tab.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Snippet)
+
+    $tab = Get-PSTermActiveTab -State $State
+    if (-not $tab -or -not $tab.Session -or $tab.Closed) {
+        Set-PSTermStatusMessage -State $State -Message 'There is no open connection to send the snippet to.' -Level Warning
+        return
+    }
+
+    $values = Get-PSTermSnippetBuiltins -Profile $tab.Profile
+    $ask = @(Get-PSTermSnippetVariables -Text ([string]$Snippet.text) | Where-Object { -not $values.ContainsKey($_.ToLowerInvariant()) })
+    if ($ask.Count -gt 0) {
+        $given = Show-PSTermSnippetValues -State $State -Title ([string]$Snippet.name) -Name $ask
+        if ($null -eq $given) { return }
+        foreach ($key in $given.Keys) { $values[$key] = $given[$key] }
+    }
+
+    try { $expanded = Expand-PSTermSnippet -Text ([string]$Snippet.text) -Value $values }
+    catch {
+        [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Snippet' -Level Warning -Message $_.Exception.Message)
+        return
+    }
+    $lines = @(ConvertTo-PSTermSnippetLines -Text $expanded)
+    if ($lines.Count -eq 0) {
+        Set-PSTermStatusMessage -State $State -Message 'The snippet has nothing to send.' -Level Warning
+        return
+    }
+
+    # Exactly what will be typed, and a word about anything that can interrupt service.
+    $shown = @($lines | Select-Object -First 14)
+    $preview = ($shown -join "`r`n") + $(if ($lines.Count -gt $shown.Count) { "`r`n... and $($lines.Count - $shown.Count) more lines" } else { '' })
+    $warning = Get-PSTermPasteWarning -Text ($lines -join "`n")
+    $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title ([string]$Snippet.name) -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
+        -Message ("Send $($lines.Count) line$(if ($lines.Count -ne 1) { 's' }) to '$($tab.Profile.name)'? Each one is typed and run, as if you had entered it.`r`n`r`n$preview" + $(if ($warning) { "`r`n`r`n$warning" } else { '' }))
+    if ($answer -ne 'Yes') { return }
+
+    $text = ($lines -join "`r") + "`r"
+    if ($lines.Count -gt 1 -and (Test-PSTermPacePaste -State $State -Tab $tab -Text $text)) {
+        $block = [Math]::Max(1, [int](Import-PSTermSettings -Root $State.Root).pacePasteLines)
+        $tab.Session.SendPaced($text, $block)
+    }
+    else { $tab.Session.Send($text) }
+    $tab.Control.Focus() | Out-Null
+    Set-PSTermStatusMessage -State $State -Message "Sent '$($Snippet.name)' ($($lines.Count) line$(if ($lines.Count -ne 1) { 's' }))."
+}
+
+function Show-PSTermSnippetManager {
+    <#
+    .SYNOPSIS
+        Add, change and delete snippets.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $shell = New-PSTermDialogShell -State $State -Title 'Snippets' -Width 760 -Height 480 -OkText 'Close' -NoCancel
+    $scale = $shell.Scale
+    $theme = $State.Theme
+
+    $list = New-Object System.Windows.Forms.ListBox
+    $list.Dock = 'Left'
+    $list.Width = [int](210 * $scale)
+    $list.BorderStyle = 'None'
+    $list.IntegralHeight = $false
+    $shell.Tips.SetTip($list, 'Saved snippets. Pick one to change it.')
+
+    $right = New-PSTermFieldGrid
+    $right.Dock = 'Top'
+    $nameBox = Add-PSTermField $right 'Name' (New-PSTermTextField '') $theme -Tip 'What the snippet is for. It is the name shown in the Snippets menu.' -Tips $shell.Tips
+    $textBox = New-Object System.Windows.Forms.TextBox
+    $textBox.Multiline = $true
+    $textBox.ScrollBars = 'Vertical'
+    $textBox.AcceptsReturn = $true
+    $textBox.WordWrap = $false
+    $textBox.Height = [int](190 * $scale)
+    [void](Add-PSTermField $right 'Commands' $textBox $theme -Tip 'One command per line. A line starting with ! is a comment and is not sent. {{name}} marks a value that is asked for when the snippet is used; {{name}} and {{host}} are filled in from the connection.' -Tips $shell.Tips)
+
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Text = "{{variable}} is asked for when the snippet is used ({{name}} and {{host}} come from the connection). A line starting with ! is not sent."
+    $hint.ForeColor = $theme.TextMuted
+    $hint.Tag = 'muted'
+    $hint.Dock = 'Top'
+    $hint.Height = [int]((New-PSTermFont).Height * 3.2)
+    $hint.Padding = New-Object System.Windows.Forms.Padding(8, 4, 0, 0)
+
+    $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
+    $buttons.Dock = 'Top'
+    $buttons.Height = $shell.RowHeight + [int](12 * $scale)
+    $buttons.Padding = New-Object System.Windows.Forms.Padding(6, 6, 0, 0)
+    $new = New-Object System.Windows.Forms.Button; $new.Text = 'New'
+    $save = New-Object System.Windows.Forms.Button; $save.Text = 'Save'
+    $delete = New-Object System.Windows.Forms.Button; $delete.Text = 'Delete'
+    foreach ($b in @($new, $save, $delete)) { $b.Width = [int](88 * $scale); $b.Height = $shell.RowHeight }
+    $buttons.Controls.AddRange(@($new, $save, $delete))
+    $shell.Tips.SetTip($new, 'Clear the fields to enter a new snippet.')
+    $shell.Tips.SetTip($save, 'Save this snippet (add it, or update the selected one).')
+    $shell.Tips.SetTip($delete, 'Delete the selected snippet.')
+
+    $shell.Body.Controls.Add($buttons)
+    $shell.Body.Controls.Add($hint)
+    $shell.Body.Controls.Add($right)
+    $shell.Body.Controls.Add($list)
+
+    # One object the handlers share: a closure copies variables, not what they point at.
+    $model = @{ Id = ''; Items = @(Import-PSTermSnippets -Root $State.Root -WarningAction SilentlyContinue) }
+    $refresh = {
+        $list.Items.Clear()
+        foreach ($s in @($model.Items)) { [void]$list.Items.Add([string]$s.name) }
+    }.GetNewClosure()
+    & $refresh
+
+    $list.Add_SelectedIndexChanged({
+        $index = $list.SelectedIndex
+        $items = @($model.Items)
+        if ($index -lt 0 -or $index -ge $items.Count) { return }
+        $model.Id = [string]$items[$index].id
+        $nameBox.Text = [string]$items[$index].name
+        $textBox.Text = ([string]$items[$index].text) -replace "`r?`n", "`r`n"
+    }.GetNewClosure())
+
+    $new.Add_Click({
+        $list.ClearSelected()
+        $model.Id = ''
+        $nameBox.Text = ''; $textBox.Text = ''
+        $nameBox.Focus() | Out-Null
+    }.GetNewClosure())
+
+    $save.Add_Click({
+        $name = $nameBox.Text.Trim()
+        if (-not $name) {
+            [void](Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Snippets' -Message 'Give the snippet a name.' -Level Warning)
+            return
+        }
+        $items = @($model.Items)
+        $id = $model.Id
+        if (-not $id) { $id = [guid]::NewGuid().ToString('N') }
+        $entry = [pscustomobject]@{ id = $id; name = $name; text = ($textBox.Text -replace "`r`n", "`n") }
+        $found = $false
+        for ($i = 0; $i -lt $items.Count; $i++) { if ([string]$items[$i].id -eq $id) { $items[$i] = $entry; $found = $true } }
+        if (-not $found) { $items += $entry }
+        try { Save-PSTermSnippets -Root $State.Root -Snippet $items }
+        catch {
+            [void](Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Snippets' -Level Danger -Message "The snippets could not be saved.`r`n`r`n$($_.Exception.Message)")
+            return
+        }
+        $model.Items = $items
+        $model.Id = $id
+        & $refresh
+        for ($i = 0; $i -lt $items.Count; $i++) { if ([string]$items[$i].id -eq $id) { $list.SelectedIndex = $i } }
+        Set-PSTermStatusMessage -State $State -Message "Saved snippet '$name'."
+    }.GetNewClosure())
+
+    $delete.Add_Click({
+        if (-not $model.Id) { return }
+        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete snippet' -Buttons YesNo -Level Warning -Message "Delete '$($nameBox.Text)'?"
+        if ($answer -ne 'Yes') { return }
+        $items = @(@($model.Items) | Where-Object { [string]$_.id -ne $model.Id })
+        try { Save-PSTermSnippets -Root $State.Root -Snippet $items }
+        catch {
+            [void](Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Snippets' -Level Danger -Message "The snippets could not be saved.`r`n`r`n$($_.Exception.Message)")
+            return
+        }
+        $model.Items = $items
+        $model.Id = ''
+        $nameBox.Text = ''; $textBox.Text = ''
+        & $refresh
+    }.GetNewClosure())
+
+    [void](Show-PSTermDialogShell -Shell $shell -State $State)
+}
+
+# =============================================================================
+# Broadcast
+# =============================================================================
+
+function Get-PSTermCursorLine {
+    <#
+    .SYNOPSIS
+        The text of the line the cursor is on, for deciding whether a tab is at a prompt.
+    #>
+    param([Parameter(Mandatory)]$Control)
+    try {
+        $t = $Control.Terminal
+        $s = $t.Screen
+        $s.GetLineText([int]$s.HistoryCount + [int]$t.CursorY)
+    }
+    catch { '' }
+}
+
+function Show-PSTermBroadcastDialog {
+    <#
+    .SYNOPSIS
+        Send one typed line to the tabs that are ticked. Stays open so several lines can follow.
+    .PARAMETER SkipConfirm
+        For the tests: does not ask the first-send question (a modal box would stop the script).
+    #>
+    param([Parameter(Mandatory)]$State, [switch]$SkipConfirm)
+
+    $shell = New-PSTermDialogShell -State $State -Title 'Send to several tabs' -Width 640 -Height 500 -OkText 'Close' -NoCancel
+    $scale = $shell.Scale
+    $theme = $State.Theme
+    $form = $shell.Form
+
+    $entries = @()
+    $i = 0
+    foreach ($tab in @($State.Tabs)) { $entries += [pscustomobject]@{ Id = [string]$i; Tab = $tab }; $i++ }
+
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Text = "Tick the tabs that should receive the line. It is typed into each of them and run, exactly as written. A tab that is not connected, or is waiting for a password, is skipped."
+    $hint.Dock = 'Top'; $hint.Height = [int]((New-PSTermFont).Height * 3.4)
+    $hint.ForeColor = $theme.TextMuted; $hint.Tag = 'muted'
+
+    $listPanel = New-Object System.Windows.Forms.Panel
+    $listPanel.Dock = 'Top'; $listPanel.Height = [int](200 * $scale); $listPanel.AutoScroll = $true
+
+    $checks = @()
+    foreach ($e in ($entries | Sort-Object { [int]$_.Id } -Descending)) {
+        $live = [bool]($e.Tab.Session -and -not $e.Tab.Closed)
+        $box = New-PSTermCheckField ([string]$e.Tab.Item.Title + $(if ($live) { '' } else { '   (not connected)' })) $false
+        $box.Dock = 'Top'
+        $box.Enabled = $live
+        $box.Tag = $e.Id
+        $listPanel.Controls.Add($box)
+        $checks += $box
+    }
+    if ($entries.Count -eq 0) {
+        $none = New-Object System.Windows.Forms.Label
+        $none.Text = 'There are no open tabs.'; $none.Dock = 'Top'; $none.ForeColor = $theme.TextMuted; $none.Tag = 'muted'
+        $listPanel.Controls.Add($none)
+    }
+
+    $pick = New-Object System.Windows.Forms.FlowLayoutPanel
+    $pick.Dock = 'Top'; $pick.Height = $shell.RowHeight + [int](8 * $scale)
+    $pick.Padding = New-Object System.Windows.Forms.Padding(0, [int](4 * $scale), 0, 0)
+    $all = New-Object System.Windows.Forms.Button; $all.Text = 'Tick all connected'; $all.Width = [int](150 * $scale); $all.Height = $shell.RowHeight
+    $clear = New-Object System.Windows.Forms.Button; $clear.Text = 'Tick none'; $clear.Width = [int](110 * $scale); $clear.Height = $shell.RowHeight
+    $pick.Controls.AddRange(@($all, $clear))
+    $shell.Tips.SetTip($all, 'Tick every tab that is connected.')
+    $shell.Tips.SetTip($clear, 'Untick every tab.')
+
+    $inputRow = New-Object System.Windows.Forms.TableLayoutPanel
+    $inputRow.Dock = 'Top'; $inputRow.ColumnCount = 2; $inputRow.RowCount = 1
+    $inputRow.Height = $shell.RowHeight + [int](14 * $scale)
+    $inputRow.Padding = New-Object System.Windows.Forms.Padding(0, [int](8 * $scale), 0, 0)
+    [void]$inputRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
+    [void]$inputRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', [int](110 * $scale))))
+    $history = @($State.BroadcastHistory | Where-Object { $_ }) | Select-Object -First 20
+    $lineBox = New-PSTermComboField -Items @($history) -Value '' -Editable
+    $lineBox.Dock = 'Fill'
+    $send = New-Object System.Windows.Forms.Button; $send.Text = 'Send'; $send.Dock = 'Fill'
+    $inputRow.Controls.Add($lineBox, 0, 0); $inputRow.Controls.Add($send, 1, 0)
+    $shell.Tips.SetTip($lineBox, 'One line, typed into every ticked tab followed by Enter. Earlier lines are in the list.')
+    $shell.Tips.SetTip($send, 'Send the line to the ticked tabs (Enter).')
+
+    $result = New-Object System.Windows.Forms.Label
+    $result.Dock = 'Top'; $result.Height = [int]((New-PSTermFont).Height * 3.2)
+    $result.Padding = New-Object System.Windows.Forms.Padding(0, [int](6 * $scale), 0, 0)
+    $result.ForeColor = $theme.TextMuted; $result.Tag = 'muted'; $result.Text = ''
+
+    $shell.Body.Controls.Add($result)
+    $shell.Body.Controls.Add($inputRow)
+    $shell.Body.Controls.Add($pick)
+    $shell.Body.Controls.Add($listPanel)
+    $shell.Body.Controls.Add($hint)
+    $form.AcceptButton = $send
+
+    # The handlers share one object: a closure copies variables, not what they point at.
+    $ui = @{ Confirmed = '' }
+
+    $all.Add_Click({ foreach ($c in $checks) { if ($c.Enabled) { $c.Checked = $true } } }.GetNewClosure())
+    $clear.Add_Click({ foreach ($c in $checks) { $c.Checked = $false } }.GetNewClosure())
+
+    $send.Add_Click({
+        $line = $lineBox.Text.Trim()
+        $problem = Test-PSTermBroadcastLine -Line $line
+        if ($problem) { $result.ForeColor = $theme.Warning; $result.Tag = ''; $result.Text = $problem; return }
+
+        $selected = @($checks | Where-Object { $_.Checked } | ForEach-Object { [string]$_.Tag })
+        if ($selected.Count -eq 0) { $result.ForeColor = $theme.Warning; $result.Tag = ''; $result.Text = 'Tick at least one tab first.'; return }
+
+        $info = @($entries | ForEach-Object {
+            [pscustomobject]@{
+                Id = $_.Id; Name = [string]$_.Tab.Item.Title
+                Live = [bool]($_.Tab.Session -and -not $_.Tab.Closed)
+                LastLine = $(if ($_.Tab.Control) { Get-PSTermCursorLine -Control $_.Tab.Control } else { '' })
+            }
+        })
+        $plan = Get-PSTermBroadcastPlan -Tab $info -Selected $selected
+        if (@($plan.Send).Count -eq 0) { $result.ForeColor = $theme.Warning; $result.Tag = ''; $result.Text = Format-PSTermBroadcastResult -Plan $plan; return }
+
+        # Asked when the set of tabs changes, and always for a line that can interrupt service.
+        $key = ($selected | Sort-Object) -join ','
+        $warning = Get-PSTermPasteWarning -Text $line
+        if (-not $SkipConfirm -and ($warning -or $ui.Confirmed -ne $key)) {
+            $names = (@($plan.Send | ForEach-Object { $_.Name }) -join ', ')
+            $answer = Show-PSTermMessage -Theme $theme -Owner $form -Title 'Send to several tabs' -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
+                -Message ("Type this into $(@($plan.Send).Count) tab$(if (@($plan.Send).Count -ne 1) { 's' }) and run it?`r`n`r`n  $line`r`n`r`n$names" + $(if ($warning) { "`r`n`r`n$warning" } else { '' }))
+            if ($answer -ne 'Yes') { return }
+            $ui.Confirmed = $key
+        }
+
+        $failed = @()
+        foreach ($t in @($plan.Send)) {
+            $entry = $entries | Where-Object { $_.Id -eq $t.Id } | Select-Object -First 1
+            try { $entry.Tab.Session.Send($line + "`r") } catch { $failed += $t.Name }
+        }
+        $State.BroadcastHistory = @(@($line) + @($State.BroadcastHistory | Where-Object { $_ -ne $line }) | Select-Object -First 20)
+        $lineBox.Items.Clear(); foreach ($h in $State.BroadcastHistory) { [void]$lineBox.Items.Add($h) }
+        $text = Format-PSTermBroadcastResult -Plan $plan
+        if ($failed.Count) { $text += " The line could not be sent to: $($failed -join ', ')." }
+        $result.ForeColor = $theme.TextMuted; $result.Tag = 'muted'; $result.Text = $text
+        $lineBox.Text = ''
+        $lineBox.Focus() | Out-Null
+    }.GetNewClosure())
+
+    $form.Add_Shown({ $lineBox.Focus() | Out-Null }.GetNewClosure())
+    [void](Show-PSTermDialogShell -Shell $shell -State $State)
+}
+
+# =============================================================================
 # Import and export
 # =============================================================================
 

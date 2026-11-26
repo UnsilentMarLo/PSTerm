@@ -51,6 +51,15 @@ put on a share or a USB stick.
 - One key map with the switches equipment actually disagrees about exposed as
   settings — including **Backspace sends BS or DEL**, the fix for the classic
   "my backspace prints `^H` on this box".
+- **Ctrl + mouse wheel** changes the text size of the tab (6 to 40 points), `Ctrl+0`
+  returns to the size it was opened with. Nothing is saved.
+- **Keyword highlighting** (Settings): `down`, `err-disabled`, `% Invalid input`,
+  syslog warnings and errors, non-zero error counters and half duplex are painted in
+  colour as they are drawn. The text is not changed, so copying, searching and logs are
+  the same. Your own rules go in `Profiles\highlights.json`:
+  `[ { "pattern": "core-\\d+", "fore": "#6bc7ff" }, { "pattern": "MAINTENANCE", "fore": "#000000", "back": "#ffd54a", "ignoreCase": false } ]`
+- A tab in the background whose title turns blue has printed something since you last
+  looked at it (a copy that finished, a switch that came back from a reload).
 
 **Interface**
 
@@ -96,6 +105,18 @@ put on a share or a USB stick.
   *changes* is still refused.
 - **Quick credentials** (toolbar): named secrets, with an optional user name, that
   you can send into the terminal with one click - an enable password, say.
+- **Reconnect automatically** (SSH and Telnet, per connection): when the connection
+  drops - a reload, a flapping link - it is opened again in the same tab after 10 s,
+  up to five times, with the scrollback kept. It never tries again after the device
+  refused the login (that is how an account gets locked), after you typed `exit` or
+  `logout`, after a normal end, or when the very first connection failed.
+- **Snippets** (toolbar): named blocks of commands with `{{variables}}` that you are
+  asked for - the host name and address of a switch fresh out of its box, say. You see
+  exactly what will be typed before it is sent; a value that holds a line break is
+  refused, so a value cannot add commands. `{{name}}` and `{{host}}` come from the tab.
+- **Broadcast** (toolbar): type one line and send it to the tabs you tick - for a stack
+  or a rack of consoles. Only whole lines, only ticked and connected tabs, a tab at a
+  password prompt is skipped, and you are asked first.
 - **Auto-enable**: when the device shows its `>` prompt, send `enable` (or any
   command) after a delay and answer the password prompt - and the user name prompt,
   if the device asks for one - from a quick credential.
@@ -205,6 +226,7 @@ the above are present.
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+Shift+1`…`9` | Go to tab |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy and paste |
+| `Ctrl` + mouse wheel / `Ctrl+0` | Text size of the tab / back to the opening size |
 | `Shift+PgUp` / `Shift+PgDn` | Scroll back |
 | `Ctrl+B` | Show or hide the session list (outside a terminal) |
 | Right-click in a terminal | Copy the selection, or paste when nothing is selected |
@@ -217,7 +239,9 @@ Pasting several lines into a terminal that has not asked for bracketed paste ask
 for confirmation first, because each line break runs a command. Turn that off with
 `"confirmMultilinePaste": false` in `Profiles\settings.json`. Control characters,
 including the escape sequence that ends a bracketed paste, are stripped from pasted
-text.
+text. A paste that contains a command that can take the device out of service
+(`reload`, `write erase`, `delete`, `no vlan`, a `shutdown` on a management interface,
+...) asks, and says which lines, even with that setting off.
 
 ---
 

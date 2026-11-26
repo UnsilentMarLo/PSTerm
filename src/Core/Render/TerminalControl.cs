@@ -421,8 +421,14 @@ namespace PSTerm.Render
         public bool HasSelection { get { return _hasSelection; } }
 
         /// <summary>Feed decoded characters from the transport. Safe to call from any thread.</summary>
+        private long _bytesFed;
+
+        /// <summary>How much text has been fed in so far. A tab in the background is "active" when this has moved.</summary>
+        public long BytesFed { get { return System.Threading.Interlocked.Read(ref _bytesFed); } }
+
         public void Feed(char[] buffer, int offset, int count)
         {
+            System.Threading.Interlocked.Add(ref _bytesFed, count);
             lock (_sync)
             {
                 long before = _term.Primary.ScrolledLines;
@@ -434,6 +440,7 @@ namespace PSTerm.Render
 
         public void Feed(string text)
         {
+            System.Threading.Interlocked.Add(ref _bytesFed, text.Length);
             lock (_sync)
             {
                 long before = _term.Primary.ScrolledLines;
@@ -471,6 +478,7 @@ namespace PSTerm.Render
         {
             if (font == null) return;
 
+            if (!_zooming) _baseSize = font.Size;
             DisposeFonts();
             _font = font;
             _metricsValid = false;
@@ -481,6 +489,68 @@ namespace PSTerm.Render
             MeasureCell();
             RecalculateGrid();
             InvalidateAll();
+        }
+
+        // ---- zoom (Ctrl + mouse wheel, Ctrl+0) ---------------------------------------------------------
+        // Per tab and not saved: the connection's own size comes back with Ctrl+0. Making a new font and
+        // measuring the grid is not cheap on a high-DPI display, so a burst of wheel clicks is one change.
+
+        public const float MinFontSize = 6f;
+        public const float MaxFontSize = 40f;
+
+        public static float ClampFontSize(float size)
+        {
+            if (size < MinFontSize) return MinFontSize;
+            if (size > MaxFontSize) return MaxFontSize;
+            return size;
+        }
+
+        private float _baseSize;          // the size SetFont was last given from outside: what Ctrl+0 returns to
+        private float _wantedSize;        // the size waiting for the timer
+        private bool _zooming;
+        private System.Windows.Forms.Timer _zoomTimer;
+
+        public float FontSize { get { return _font == null ? 0f : _font.Size; } }
+
+        /// <summary>Make the text larger or smaller by points (applied a moment later, once per burst).</summary>
+        public void ZoomFont(float points)
+        {
+            if (_font == null) return;
+            if (_wantedSize <= 0f) _wantedSize = _font.Size;
+            _wantedSize = ClampFontSize(_wantedSize + points);
+            StartZoomTimer();
+        }
+
+        /// <summary>Back to the size the connection was opened with.</summary>
+        public void ResetZoom()
+        {
+            if (_font == null || _baseSize <= 0f) return;
+            _wantedSize = _baseSize;
+            StartZoomTimer();
+        }
+
+        private void StartZoomTimer()
+        {
+            if (_zoomTimer == null)
+            {
+                _zoomTimer = new System.Windows.Forms.Timer();
+                _zoomTimer.Interval = 120;
+                _zoomTimer.Tick += delegate { _zoomTimer.Stop(); ApplyZoom(); };
+            }
+            _zoomTimer.Stop();
+            _zoomTimer.Start();
+        }
+
+        /// <summary>Apply a pending zoom now (the timer does this; tests call it instead of waiting).</summary>
+        public void ApplyZoom()
+        {
+            float size = _wantedSize;
+            _wantedSize = 0f;
+            if (_font == null || size <= 0f || Math.Abs(size - _font.Size) < 0.01f) return;
+            Font bigger = new Font(_font.FontFamily, size, _font.Style, _font.Unit);
+            _zooming = true;
+            try { SetFont(bigger); }
+            finally { _zooming = false; }
         }
 
         public Font TerminalFont { get { return _font; } }
@@ -790,6 +860,13 @@ namespace PSTerm.Render
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
+
+            // Ctrl + wheel changes the text size, whatever the program in the terminal has asked for.
+            if ((Control.ModifierKeys & System.Windows.Forms.Keys.Control) != 0 && e.Delta != 0)
+            {
+                ZoomFont(e.Delta > 0 ? 1f : -1f);
+                return;
+            }
 
             bool mouseReported;
             lock (_sync) { mouseReported = _term.Mouse != MouseMode.Off; }
@@ -1348,6 +1425,12 @@ namespace PSTerm.Render
             base.OnKeyDown(e);
 
             TermModifiers mods = CurrentModifiers();
+
+            // Ctrl+0: the text size the connection was opened with (nothing useful would reach the device).
+            if (mods == TermModifiers.Control && (e.KeyCode == System.Windows.Forms.Keys.D0 || e.KeyCode == System.Windows.Forms.Keys.NumPad0))
+            {
+                ResetZoom(); e.Handled = true; e.SuppressKeyPress = true; return;
+            }
 
             // Local editing shortcuts, claimed before the device sees them.
             if ((mods & TermModifiers.Control) != 0 && (mods & TermModifiers.Shift) != 0)
@@ -2012,6 +2095,7 @@ namespace PSTerm.Render
             {
                 if (_renderTimer != null) { _renderTimer.Stop(); _renderTimer.Dispose(); }
                 if (_blinkTimer != null) { _blinkTimer.Stop(); _blinkTimer.Dispose(); }
+                if (_zoomTimer != null) { _zoomTimer.Stop(); _zoomTimer.Dispose(); }
                 DisposeBackBuffer();
                 DisposeFonts();
                 DisposeCaches();

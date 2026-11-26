@@ -211,7 +211,8 @@ namespace PSTerm
             if (blockLines < 1) blockLines = 1;
 
             List<string> lines = new List<string>(text.Replace("\r\n", "\r").Replace("\n", "\r").Split(new char[] { (char)13 }));
-            bool endsWithBreak = text.EndsWith("\r") || text.EndsWith("\n");
+            // Ordinal: a culture-sensitive EndsWith("\n") is false for text that ends in "\r\n" under ICU (PowerShell 7).
+            bool endsWithBreak = text.EndsWith("\r", StringComparison.Ordinal) || text.EndsWith("\n", StringComparison.Ordinal);
             if (endsWithBreak && lines.Count > 0) lines.RemoveAt(lines.Count - 1);
 
             if (lines.Count <= 1)
@@ -351,7 +352,7 @@ namespace PSTerm
                     string line = screen.GetLineText(row).TrimEnd();
                     if (line.Length == 0) continue;
                     string t = line.TrimStart();
-                    if (NoiseHit(t) || t.StartsWith("%") || t.StartsWith("*")) continue;
+                    if (NoiseHit(t) || t.StartsWith("%", StringComparison.Ordinal) || t.StartsWith("*", StringComparison.Ordinal)) continue;
                     return EndsLikePrompt(line);
                 }
                 return false;

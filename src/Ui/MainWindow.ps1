@@ -64,6 +64,8 @@ function New-PSTermMainWindow {
         # Connections waiting for a reverse-DNS answer.
         Lookups     = (New-Object System.Collections.Generic.List[psobject])
         MainTimer   = $null
+        # Lines sent with the broadcast window, newest first.
+        BroadcastHistory = @()
         Ports       = $null
         PortsVersion = -1
         KnownPorts  = @{}
@@ -196,6 +198,9 @@ function New-PSTermMainWindow {
     [void]$ribbon.Add('Terminal',   'break',     'Break',     ([string][char]0xE7BA), 'B', 'Send a serial break (serial connections only). Used to interrupt a boot or reach a ROM monitor.')
     $credItem = $ribbon.Add('Automation', 'creds', 'Credentials', ([string][char]0xE192), 'K', 'Quick credentials: send a saved user name or password to the terminal, for example an enable password.')
     $credItem.DropDown = $true
+    [void]$ribbon.Add('Automation', 'broadcast', 'Broadcast', ([string][char]0xE724), 'M', 'Send one line to several tabs at once - for a stack or a rack of consoles. You tick the tabs; nothing is sent to the others.')
+    $snippetItem = $ribbon.Add('Automation', 'snippets', 'Snippets', ([string][char]0xE943), 'N', 'Snippets: send a saved block of commands, with {{variables}} you are asked for, to the current connection.')
+    $snippetItem.DropDown = $true
     # The puzzle piece exists only in the Fluent icon font (Windows 11); Windows 10's font has the pulse.
     $pluginGlyph = if ([PSTerm.Render.IconFont]::Family -match 'Fluent') { [string][char]0xEA86 } else { [string][char]0xE9D9 }
     [void]$ribbon.Add('Automation', 'plugins', 'Plugins', $pluginGlyph, 'P', 'Plugins: read-only checks of many devices at once - health, interfaces, optics, inventory, topology.')
@@ -656,6 +661,8 @@ function Invoke-PSTermRibbonAction {
         'reset'     { if ($terminal) { $terminal.ResetTerminal(); $terminal.Focus() | Out-Null } }
         'break'     { Invoke-PSTermSendBreak -State $State }
         'creds'     { Show-PSTermCredentialMenu -State $State -Location $Location }
+        'snippets'  { Show-PSTermSnippetMenu -State $State -Location $Location }
+        'broadcast' { Show-PSTermBroadcastDialog -State $State }
         'plugins'   { Show-PSTermPluginDialog -State $State }
         'import'    { Show-PSTermImportMenu -State $State -Location $Location }
         'export'    { Show-PSTermExportMenu -State $State -Location $Location }
@@ -1210,9 +1217,36 @@ function Start-PSTermBackgroundWork {
     $timer.Add_Tick({
         Update-PSTermDetectedPorts -State $State
         Update-PSTermLookups -State $State
+        Update-PSTermTabActivity -State $State
     }.GetNewClosure())
     $timer.Start()
     $State.MainTimer = $timer
+}
+
+function Update-PSTermTabActivity {
+    <#
+    .SYNOPSIS
+        Colour the title of a background tab that has printed something since it was last in front
+        (a long copy finishing, a reload coming back, a log message), and clear it when it is looked at.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $selected = $State.TabStrip.SelectedItem
+    $changed = $false
+    foreach ($tab in @($State.Tabs)) {
+        # A timer tick must never throw: skip anything that is not a complete tab.
+        if (-not $tab -or -not $tab.PSObject.Properties['Control'] -or -not $tab.Control -or -not $tab.PSObject.Properties['Item'] -or -not $tab.PSObject.Properties['SeenBytes']) { continue }
+        $bytes = [long]$tab.Control.BytesFed
+        if ($tab.Item -eq $selected) {
+            $tab.SeenBytes = $bytes
+            if ($tab.Item.Activity) { $tab.Item.Activity = $false; $changed = $true }
+        }
+        elseif ($bytes -ne $tab.SeenBytes) {
+            $tab.SeenBytes = $bytes
+            if (-not $tab.Item.Activity) { $tab.Item.Activity = $true; $changed = $true }
+        }
+    }
+    if ($changed) { $State.TabStrip.Invalidate() }
 }
 
 function Update-PSTermDetectedPorts {
@@ -1456,6 +1490,15 @@ function New-PSTermSessionTab {
         RemoteTitle = ''
         AutoInputStarted = $false
         CustomTitle = $false
+        # Automatic reconnection: when the session came up, whether the device refused the login, what was
+        # last typed, how many attempts in a row, and the timer that waits between them.
+        ConnectedAt = $null
+        AuthFailed  = $false
+        LastCommand = ''
+        Typed       = @{ Buffer = '' }
+        ReconnectAttempt = 0
+        ReconnectTimer = $null
+        SeenBytes   = 0
         User        = ''
         Password    = $null
         Probe       = $null
@@ -1481,6 +1524,10 @@ function New-PSTermSessionTab {
         elseif (-not $e.IsReply -and $session.IsPacing) {
             # Typing while a paste is being fed in means the operator wants it stopped.
             $session.CancelPaced()
+        }
+        if (-not $e.IsPaste -and -not $e.IsReply) {
+            $typed = ConvertTo-PSTermTypedLine -State $tab.Typed -Text $e.Text
+            if ($null -ne $typed -and $typed.Trim()) { $tab.LastCommand = $typed.Trim() }
         }
         $session.Send($e.Text)
     }.GetNewClosure())
@@ -1531,7 +1578,7 @@ function Test-PSTermPacePaste {
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [string]$Text = '')
 
     # A device that asked for bracketed paste takes the whole block as one unit.
-    if ($Text.StartsWith([string][char]27 + '[200~')) { return $false }
+    if ($Text.StartsWith([string][char]27 + '[200~', [System.StringComparison]::Ordinal)) { return $false }
 
     switch ([string](Import-PSTermSettings -Root $State.Root).pacePaste) {
         'All'   { return $true }
@@ -1678,6 +1725,7 @@ function Complete-PSTermConnection {
 
         $session.Add_RuleMatched({
             param($sender, $e)
+            if ($e.Message -eq 'auth-failed') { $Tab.AuthFailed = $true; return }
             if ($e.Message -ne 'hostkey-prompt' -or $Tab.Closed) { return }
             # Only reached when the pre-flight check could not read the key (a jump host,
             # an algorithm the scanner does not offer): ssh itself is asking.
@@ -1701,6 +1749,7 @@ function Complete-PSTermConnection {
         $session.Add_Connected({
             param($sender, $e)
             if ($Tab.Closed) { return }
+            $Tab.ConnectedAt = [DateTime]::UtcNow
             $Tab.Item.State = [PSTerm.Render.TabState]::Connected
             $State.TabStrip.Invalidate()
             Update-PSTermStatus -State $State
@@ -1746,6 +1795,12 @@ function Add-PSTermAutomation {
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)]$Session)
 
     $profile = $Tab.Profile
+
+    # What a device says when it refuses a login. Seen once, it ends automatic reconnection for good:
+    # a password that was refused is not typed again and again.
+    if ($profile.type -in @('SSH', 'Telnet') -and $profile.autoReconnect) {
+        $Session.AddRule('auth-failed', '(permission denied|authentication failed|access denied|login invalid|login incorrect|bad passwords|too many authentication failures|no more authentication methods)', $null, 0, $false, $true, 0, $null, $true)
+    }
 
     # The login password, once, at the first password prompt.
     if ($Tab.Password -and $profile.type -in @('SSH', 'Telnet')) {
@@ -1842,12 +1897,60 @@ function Complete-PSTermTab {
             elseif ($null -ne $ExitCode -and $ExitCode -ne 0) { "Session ended (exit code $ExitCode)" }
             else { 'Session ended.' }
 
-    try { $Tab.Control.Feed("`r`n`r`n  --- $note Press Ctrl+Shift+R to reconnect, Ctrl+Shift+W to close. ---`r`n") } catch { }
+    $uptime = $(if ($Tab.ConnectedAt) { ([DateTime]::UtcNow - $Tab.ConnectedAt).TotalSeconds } else { 0 })
+    $decision = Get-PSTermReconnectDecision -Profile $Tab.Profile -Attempt $Tab.ReconnectAttempt -UptimeSeconds $uptime -NeverConnected $neverConnected `
+        -ExitCode $ExitCode -AuthFailed $Tab.AuthFailed -LastCommand $Tab.LastCommand
+    $Tab.ConnectedAt = $null
+
+    if ($decision.Reconnect) {
+        try { $Tab.Control.Feed("`r`n`r`n  --- $note Reconnecting in $($decision.DelaySeconds) s (attempt $($decision.Attempt) of 5). Close the tab (Ctrl+Shift+W) to give up. ---`r`n") } catch { }
+    }
+    else {
+        $why = $(if ($Tab.Profile.autoReconnect -and $decision.Why) { " $($decision.Why)" } else { '' })
+        try { $Tab.Control.Feed("`r`n`r`n  --- $note$why Press Ctrl+Shift+R to reconnect, Ctrl+Shift+W to close. ---`r`n") } catch { }
+    }
 
     $State.TabStrip.Invalidate()
     Update-PSTermStatus -State $State
     Set-PSTermStatusMessage -State $State -Message $note
     Update-PSTermTree -State $State
+
+    if ($decision.Reconnect) { Start-PSTermAutoReconnect -State $State -Tab $Tab -Attempt $decision.Attempt -DelaySeconds $decision.DelaySeconds }
+}
+
+function Start-PSTermAutoReconnect {
+    <#
+    .SYNOPSIS
+        Wait, then open the same tab's connection again in place (the scrollback stays).
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [int]$Attempt, [int]$DelaySeconds)
+
+    $Tab.ReconnectAttempt = $Attempt
+    if ($Tab.ReconnectTimer) { try { $Tab.ReconnectTimer.Stop(); $Tab.ReconnectTimer.Dispose() } catch { } }
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = [Math]::Max(1, $DelaySeconds) * 1000
+    $timer.Add_Tick({
+        $timer.Stop()
+        $timer.Dispose()
+        $Tab.ReconnectTimer = $null
+        # The tab may have been closed, or reconnected by hand, while waiting.
+        if (-not $State.Tabs.Contains($Tab) -or -not $Tab.Closed) { return }
+
+        $Tab.Closed = $false
+        $Tab.AuthFailed = $false
+        $Tab.AutoInputStarted = $false
+        $Tab.Item.State = [PSTerm.Render.TabState]::Connecting
+        $State.TabStrip.Invalidate()
+        if ($Tab.Session) { try { $Tab.Session.Dispose() } catch { } }
+        if ($Tab.Logger) { try { $Tab.Logger.Close() } catch { } }
+        $Tab.Session = $null; $Tab.Logger = $null
+        try { $Tab.Control.Feed("`r`n  --- Reconnecting (attempt $Attempt of 5)... ---`r`n") } catch { }
+        Update-PSTermStatus -State $State
+        Start-PSTermConnection -State $State -Tab $Tab
+    }.GetNewClosure())
+    $Tab.ReconnectTimer = $timer
+    $timer.Start()
 }
 
 function Restart-PSTermTab {
@@ -1899,6 +2002,9 @@ function Show-PSTermTabContent {
     if ($active) {
         $active.Control.BringToFront()
         $active.Control.Focus() | Out-Null
+        $active.SeenBytes = [long]$active.Control.BytesFed
+        $active.Item.Activity = $false
+        $State.TabStrip.Invalidate()
     }
     Update-PSTermStatus -State $State
 }
@@ -1925,6 +2031,7 @@ function Close-PSTermTab {
 
     if ($tab) {
         $tab.Closed = $true
+        if ($tab.ReconnectTimer) { try { $tab.ReconnectTimer.Stop(); $tab.ReconnectTimer.Dispose() } catch { }; $tab.ReconnectTimer = $null }
         if ($tab.Session) { try { $tab.Session.Dispose() } catch { } }
         if ($tab.Logger) { try { $tab.Logger.Close() } catch { } }
         $State.TabHost.Controls.Remove($tab.Control)
@@ -2088,6 +2195,8 @@ function Update-PSTermStatus {
         # Always on: the menu is also where the credentials are managed, and that does not need a
         # connection. Only the "send" entries inside it depend on a live session.
         $ribbon.SetEnabled('creds', $true)
+        $ribbon.SetEnabled('snippets', $true)
+        $ribbon.SetEnabled('broadcast', $true)
     }
 
     if (-not $tab) {

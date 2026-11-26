@@ -52,6 +52,10 @@ function New-PSTermProfile {
         # Tab marking: '' or one of Red, Orange, Yellow, Green, Blue, Purple, Grey.
         mark = ''
 
+        # SSH and Telnet: open the connection again by itself when it drops (a reload, a flapping link).
+        # Never after a refused login or a logout; see Reconnect.ps1.
+        autoReconnect = $false
+
         ssh = [pscustomobject]@{
             host                  = ''
             user                  = ''

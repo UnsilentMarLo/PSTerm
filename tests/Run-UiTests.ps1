@@ -13,7 +13,7 @@
     powershell -NoProfile -STA -File tests\Run-UiTests.ps1
 #>
 [CmdletBinding()]
-param([switch]$FailFast, [switch]$SkipNetwork)
+param([switch]$FailFast, [switch]$SkipNetwork, [string]$Only = '')
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -28,7 +28,7 @@ Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'Reconnect', 'Broadcast', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
 foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
@@ -45,6 +45,7 @@ $script:Failures = New-Object System.Collections.Generic.List[string]
 
 function Test-Case {
     param([string]$Name, [scriptblock]$Body, [switch]$Network)
+    if ($Only -and $Name -notlike "*$Only*") { return }   # (while working on one test: -Only broadcast)
     if ($Network -and $SkipNetwork) { $script:Skipped++; Write-Host "  SKIP  $Name" -ForegroundColor DarkGray; return }
     try { & $Body; $script:Passed++; Write-Host "  PASS  $Name" -ForegroundColor DarkGreen }
     catch {
@@ -554,6 +555,118 @@ try {
         }
         finally { $frm.Close(); $frm.Dispose() }
     }
+    Test-Case 'zooming changes the text size and the grid, stays within limits, and Ctrl+0 returns to the opening size' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        $term.SetFont((New-Object System.Drawing.Font('Consolas', 10)))
+        $frm = New-Object System.Windows.Forms.Form; $frm.ClientSize = New-Object System.Drawing.Size(700, 300); $frm.Controls.Add($term); $term.Dock = 'Fill'
+        $frm.Show(); Pump 300
+        try {
+            $w0 = $term.CellWidth; $cols0 = $term.Terminal.Cols
+            $term.ZoomFont(2); $term.ZoomFont(2); $term.ApplyZoom(); Pump 100
+            Assert-Equal 14 $term.FontSize 'two clicks of +2 should be one change to 14'
+            Assert-True ($term.CellWidth -gt $w0) 'the cells did not grow'
+            Assert-True ($term.Terminal.Cols -lt $cols0) 'the grid did not shrink with larger text'
+            for ($i = 0; $i -lt 40; $i++) { $term.ZoomFont(5) }
+            $term.ApplyZoom(); Pump 100
+            Assert-Equal 40 $term.FontSize 'the upper limit'
+            for ($i = 0; $i -lt 40; $i++) { $term.ZoomFont(-5) }
+            $term.ApplyZoom(); Pump 100
+            Assert-Equal 6 $term.FontSize 'the lower limit'
+            $term.ResetZoom(); $term.ApplyZoom(); Pump 100
+            Assert-Equal 10 $term.FontSize 'Ctrl+0 did not return to the opening size'
+            Assert-Equal $w0 $term.CellWidth
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+    Test-Case 'a background tab that printed something is marked until it is looked at' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $a = New-Object PSTerm.Render.TerminalControl; $b = New-Object PSTerm.Render.TerminalControl
+        try {
+            $tabs = New-Object System.Collections.ArrayList
+            foreach ($pair in @(@('a', $a), @('b', $b))) {
+                $item = $strip.Add($pair[0], $null)
+                [void]$tabs.Add([pscustomobject]@{ Item = $item; Control = $pair[1]; SeenBytes = [long]0 })
+            }
+            $fake = @{ TabStrip = $strip; Tabs = $tabs }
+            $strip.SelectedIndex = 0
+            Update-PSTermTabActivity -State $fake
+            Assert-True (-not $tabs[0].Item.Activity -and -not $tabs[1].Item.Activity) 'marked with nothing printed'
+            $b.Feed("link flapped`r`n")
+            Update-PSTermTabActivity -State $fake
+            Assert-True $tabs[1].Item.Activity 'the background tab was not marked'
+            Assert-True (-not $tabs[0].Item.Activity) 'the front tab was marked'
+            Update-PSTermTabActivity -State $fake
+            Assert-True $tabs[1].Item.Activity 'the mark was dropped without anyone looking'
+            $strip.SelectedIndex = 1
+            Update-PSTermTabActivity -State $fake
+            Assert-True (-not $tabs[1].Item.Activity) 'the mark stayed after the tab came to the front'
+            $a.Feed("done`r`n")
+            Update-PSTermTabActivity -State $fake
+            Assert-True $tabs[0].Item.Activity 'the tab that went to the back was not marked when it printed'
+        }
+        finally { $a.Dispose(); $b.Dispose(); $strip.Dispose() }
+    }
+    Test-Case 'the broadcast window sends a line only to the ticked, connected tabs, and says who was skipped' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $sessions = @{}
+        $makeTab = {
+            param($name, $live)
+            $item = $strip.Add($name, $null)
+            $session = $null
+            if ($live) {
+                $session = [pscustomobject]@{ Name = $name; Log = (New-Object System.Collections.ArrayList) }
+                $session | Add-Member -MemberType ScriptMethod -Name Send -Value { param($text) [void]$this.Log.Add($text) }
+                $sessions[$name] = $session
+            }
+            [pscustomobject]@{ Item = $item; Session = $session; Closed = (-not $live); Control = $null }
+        }
+        $tabs = New-Object System.Collections.ArrayList
+        foreach ($spec in @(@('a', $true), @('b', $true), @('c', $true), @('d', $false))) { [void]$tabs.Add((& $makeTab $spec[0] $spec[1])) }
+        $savedTabs = $state.Tabs; $state.Tabs = $tabs
+        $seen = @{ Ticks = 0; Found = $false; Error = ''; Result = '' }
+        $t = New-Object System.Windows.Forms.Timer; $t.Interval = 250
+        $t.Add_Tick({
+            $seen.Ticks++
+            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Send to several tabs' } | Select-Object -First 1
+            try {
+                if ($f) {
+                    $seen.Found = $true
+                    $checks = @{}; $buttons = @{}; $combo = $null; $labels = New-Object System.Collections.ArrayList
+                    $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                    while ($stack.Count) {
+                        $c = $stack.Pop()
+                        if ($c -is [PSTerm.Render.ThemedCheckBox]) { $checks[$c.Text.Trim()] = $c }
+                        if ($c -is [System.Windows.Forms.Button]) { $buttons[$c.Text] = $c }
+                        if ($c -is [PSTerm.Render.ThemedComboBox]) { $combo = $c }
+                        if ($c -is [System.Windows.Forms.Label]) { [void]$labels.Add($c) }
+                        foreach ($k in $c.Controls) { $stack.Push($k) }
+                    }
+                    $checks['a'].Checked = $true; $checks['c'].Checked = $true
+                    $combo.Text = 'show clock'
+                    $buttons['Send'].PerformClick()
+                    $seen.Result = (@($labels | ForEach-Object { $_.Text }) -join ' | ')
+                }
+            }
+            catch { $seen.Error = "$_" }
+            finally {
+                if ($f -or $seen.Ticks -gt 40) {
+                    $t.Stop()
+                    foreach ($other in @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form })) { try { $other.Close() } catch { } }
+                }
+            }
+        }.GetNewClosure())
+        try {
+            $t.Start(); Show-PSTermBroadcastDialog -State $state -SkipConfirm; $t.Dispose()
+        }
+        finally { $state.Tabs = $savedTabs; $strip.Dispose() }
+        Assert-True $seen.Found 'the broadcast window did not open'
+        Assert-True ($seen.Error -eq '') "the dialog code failed: $($seen.Error)"
+        Assert-True ($seen.Result -match 'Sent to 2 tabs') "result: $($seen.Result)"
+        Assert-Equal "show clock`r" ($sessions['a'].Log -join '') "a ticked tab did not get the line (result: $($seen.Result))"
+        Assert-Equal "show clock`r" ($sessions['c'].Log -join '') 'a ticked tab did not get the line'
+        Assert-Equal 0 $sessions['b'].Log.Count 'an unticked tab got the line'
+        Assert-True (-not $sessions.ContainsKey('d')) 'the closed tab should have no session'
+    }
     Test-Case 'closing a tab to the left of the selected one keeps the same tab selected' {
         $strip = New-Object PSTerm.Render.TabStrip
         $a = $strip.Add('a', $null); $b = $strip.Add('b', $null); $c = $strip.Add('c', $null)
@@ -765,6 +878,51 @@ try {
         $creds = @($state.Store.credentials)
         Assert-Equal 1 $creds.Count "there are $($creds.Count) credentials"
         Assert-Equal 'two' ([string]$creds[0].name) 'the second save did not update the first'
+    }
+    Test-Case 'the toolbar has a Snippets button, and the snippet manager saves, updates and deletes' {
+        Assert-True ($null -ne $state.Ribbon.Find('snippets')) 'there is no Snippets button'
+        $file = Get-PSTermSnippetPath -Root $sandbox
+        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+        $seen = @{ Ticks = 0; Found = $false; Error = '' }
+        $t = New-Object System.Windows.Forms.Timer; $t.Interval = 250
+        $t.Add_Tick({
+            $seen.Ticks++
+            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Snippets' } | Select-Object -First 1
+            try {
+                if ($f) {
+                    $seen.Found = $true
+                    $boxes = New-Object System.Collections.ArrayList; $buttons = @{}
+                    $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                    while ($stack.Count) {
+                        $c = $stack.Pop()
+                        if ($c -is [System.Windows.Forms.TextBox]) { [void]$boxes.Add($c) }
+                        if ($c -is [System.Windows.Forms.Button]) { $buttons[$c.Text] = $c }
+                        foreach ($k in $c.Controls) { $stack.Push($k) }
+                    }
+                    $ordered = @($boxes | Sort-Object { $_.PointToScreen([System.Drawing.Point]::Empty).Y })
+                    $buttons['New'].PerformClick()
+                    $ordered[0].Text = 'my block'; $ordered[1].Text = "hostname {{h}}`r`ninterface Vlan1"
+                    $buttons['Save'].PerformClick()
+                    $ordered[0].Text = 'my block v2'
+                    $buttons['Save'].PerformClick()
+                }
+            }
+            catch { $seen.Error = "$_" }
+            finally {
+                if ($f -or $seen.Ticks -gt 40) {
+                    $t.Stop()
+                    foreach ($other in @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form })) { try { $other.Close() } catch { } }
+                }
+            }
+        }.GetNewClosure())
+        $t.Start(); Show-PSTermSnippetManager -State $state; $t.Dispose()
+        Assert-True $seen.Found 'the snippet manager did not open'
+        Assert-True ($seen.Error -eq '') "the dialog code failed: $($seen.Error)"
+        $saved = @(Import-PSTermSnippets -Root $sandbox)
+        Assert-Equal 1 @($saved | Where-Object { $_.name -like 'my block*' }).Count 'saving twice made a copy'
+        $mine = $saved | Where-Object { $_.name -like 'my block*' } | Select-Object -First 1
+        Assert-Equal 'my block v2' $mine.name 'the second save did not update the first'
+        Assert-Equal "hostname {{h}}`ninterface Vlan1" $mine.text
     }
     Test-Case 'hovering a menu item with a tooltip raises no error' {
         $m = New-PSTermMenu -Theme $state.Theme

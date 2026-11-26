@@ -26,6 +26,9 @@ Initialize-PSTermCore -Root $root
 . (Join-Path $root 'src\Connect.ps1')
 . (Join-Path $root 'src\Highlights.ps1')
 . (Join-Path $root 'src\PasteGuard.ps1')
+. (Join-Path $root 'src\Snippets.ps1')
+. (Join-Path $root 'src\Reconnect.ps1')
+. (Join-Path $root 'src\Broadcast.ps1')
 Add-Type -AssemblyName System.Drawing
 
 $script:Passed = 0
@@ -748,6 +751,119 @@ Test-Case 'a paste with a reload, an erase or a shutdown of a management interfa
     Assert-Equal '' (Get-PSTermPasteWarning -Text $calm)
     Assert-True ((Get-PSTermPasteWarning -Text $risky) -match 'line 5: reload') 'the warning does not name the line'
     Assert-Equal 0 @(Find-PSTermRiskyLine -Text '').Count
+}
+
+Test-Case 'snippet variables are found once, in order, and replaced as plain text' {
+    $text = "hostname {{hostname}}`ninterface Vlan1`n ip address {{ address }} {{mask}}`n description {{hostname}} uplink"
+    Assert-Equal 'hostname|address|mask' ((Get-PSTermSnippetVariables -Text $text) -join '|')
+    $out = Expand-PSTermSnippet -Text $text -Value @{ hostname = 'sw-lab-1'; Address = '10.0.0.5'; MASK = '255.255.255.0' }
+    Assert-True ($out -match 'hostname sw-lab-1') 'hostname'
+    Assert-True ($out -match 'ip address 10.0.0.5 255.255.255.0') 'address and mask, in any letter case'
+    Assert-True ($out -match 'description sw-lab-1 uplink') 'a variable used twice'
+    Assert-Equal 0 @(Get-PSTermSnippetVariables -Text 'no variables here').Count
+}
+
+Test-Case 'a snippet value can never add commands, run code or carry a variable of its own' {
+    $text = 'hostname {{h}}'
+    foreach ($bad in "x`nreload", "x`rreload", "x$([char]27)[2J", "x$([char]0)y") {
+        $threw = ''
+        try { [void](Expand-PSTermSnippet -Text $text -Value @{ h = $bad }) } catch { $threw = $_.Exception.Message }
+        Assert-True ($threw -match 'control character') "accepted a value with a control character: '$threw'"
+    }
+    $threw = ''
+    try { [void](Expand-PSTermSnippet -Text $text -Value @{}) } catch { $threw = $_.Exception.Message }
+    Assert-True ($threw -match 'no value') 'a missing value was accepted'
+    $threw = ''
+    try { [void](Expand-PSTermSnippet -Text $text -Value @{ h = '' }) } catch { $threw = $_.Exception.Message }
+    Assert-True ($threw -match 'no value') 'an empty value was accepted'
+    Assert-Equal 'hostname $(calc)' (Expand-PSTermSnippet -Text $text -Value @{ h = '$(calc)' }) 'a value was evaluated'
+    Assert-Equal 'hostname {{h}}' (Expand-PSTermSnippet -Text $text -Value @{ h = '{{h}}' }) 'a value was searched again for variables'
+}
+
+Test-Case 'the lines to send leave out comments, blanks and trailing spaces' {
+    $lines = @(ConvertTo-PSTermSnippetLines -Text "! a comment`r`nhostname x   `r`n`r`n  ! indented comment`r`ninterface Gi0/1`r`n description a")
+    Assert-Equal 'hostname x|interface Gi0/1| description a' ($lines -join '|')
+}
+
+Test-Case 'snippets are saved and read back, the examples appear the first time, and a broken file is kept aside' {
+    $r = Join-Path $sandbox 'snip'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $first = @(Import-PSTermSnippets -Root $r)
+    Assert-True ($first.Count -ge 2) 'no examples the first time'
+    Save-PSTermSnippets -Root $r -Snippet @([pscustomobject]@{ id = 'a1'; name = 'One'; text = "line 1`nline 2" })
+    $back = @(Import-PSTermSnippets -Root $r)
+    Assert-Equal 1 $back.Count; Assert-Equal 'One' $back[0].name; Assert-Equal "line 1`nline 2" $back[0].text
+    [IO.File]::WriteAllText((Get-PSTermSnippetPath -Root $r), '{ broken')
+    $recovered = @(Import-PSTermSnippets -Root $r -WarningAction SilentlyContinue)
+    Assert-True ($recovered.Count -ge 2) 'the examples were not used'
+    Assert-True (@(Get-ChildItem (Join-Path $r 'Profiles') -Filter 'snippets*.corrupt-*').Count -ge 1) 'the broken file was not kept'
+    Save-PSTermSnippets -Root $r -Snippet @()
+    Assert-Equal 0 @(Import-PSTermSnippets -Root $r).Count 'an empty list came back as examples'
+}
+
+Test-Case 'automatic reconnection: off by default, and never after a refused login, a logout, a normal end or a failed first connection' {
+    $p = New-PSTermProfile -Type SSH
+    Assert-True (-not $p.autoReconnect) 'on by default'
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 600).Reconnect) 'reconnected with the option off'
+    $p.autoReconnect = $true
+    $d = Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 600 -ExitCode 255
+    Assert-True $d.Reconnect 'a dropped session was not reconnected'
+    Assert-Equal 1 $d.Attempt; Assert-Equal 10 $d.DelaySeconds
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 600 -ExitCode 255 -AuthFailed $true).Reconnect) 'reconnected after a refused login'
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 600 -ExitCode 255 -LastCommand 'logout').Reconnect) 'reconnected after a logout'
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 600 -ExitCode 0).Reconnect) 'reconnected after a normal ssh exit'
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 1 -NeverConnected $true).Reconnect) 'looped on a first connection that failed'
+    $serial = New-PSTermProfile -Type Serial; $serial.autoReconnect = $true
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $serial -UptimeSeconds 600).Reconnect) 'a serial connection was handled here (it reconnects by itself)'
+}
+
+Test-Case 'automatic reconnection gives up after five tries, waits longer, and starts again after a session that lasted' {
+    $p = New-PSTermProfile -Type Telnet; $p.autoReconnect = $true
+    $delays = @(); $attempt = 0
+    for ($i = 0; $i -lt 5; $i++) {
+        $d = Get-PSTermReconnectDecision -Profile $p -Attempt $attempt -UptimeSeconds 2 -NeverConnected $true -ExitCode $null
+        if ($i -eq 0) { Assert-True (-not $d.Reconnect) 'the first failure of a first connection should stop' ; $attempt = 1; continue }
+        Assert-True $d.Reconnect "attempt $($i + 1) was refused: $($d.Why)"
+        $delays += $d.DelaySeconds; $attempt = $d.Attempt
+    }
+    Assert-True ($delays[-1] -gt $delays[0]) "the delay did not grow: $($delays -join ',')"
+    $stop = Get-PSTermReconnectDecision -Profile $p -Attempt 5 -UptimeSeconds 2 -NeverConnected $true
+    Assert-True (-not $stop.Reconnect) 'went on past five attempts'
+    Assert-True ($stop.Why -match '5 attempts') $stop.Why
+    $again = Get-PSTermReconnectDecision -Profile $p -Attempt 5 -UptimeSeconds 300 -NeverConnected $false
+    Assert-True ($again.Reconnect -and $again.Attempt -eq 1) 'a session that lasted a while did not reset the count'
+}
+
+Test-Case 'the line being typed is followed through backspace and cancel, and arrow keys are ignored' {
+    $s = @{ Buffer = '' }
+    Assert-True ($null -eq (ConvertTo-PSTermTypedLine -State $s -Text 'exi'))
+    Assert-True ($null -eq (ConvertTo-PSTermTypedLine -State $s -Text ([string][char]27 + '[A')))
+    Assert-Equal 'exit' (ConvertTo-PSTermTypedLine -State $s -Text ('t' + "`r"))
+    Assert-True ($null -eq (ConvertTo-PSTermTypedLine -State $s -Text 'exitx'))
+    Assert-Equal 'exit' (ConvertTo-PSTermTypedLine -State $s -Text ([string][char]127 + "`r"))
+    ConvertTo-PSTermTypedLine -State $s -Text 'logou' | Out-Null
+    ConvertTo-PSTermTypedLine -State $s -Text ([string][char]3) | Out-Null
+    Assert-Equal '' (ConvertTo-PSTermTypedLine -State $s -Text "`r") 'Ctrl+C did not clear the line'
+}
+
+Test-Case 'broadcast: only ticked, connected tabs that are not at a password prompt get the line' {
+    $tabs = @(
+        [pscustomobject]@{ Id = '0'; Name = 'core-1'; Live = $true; LastLine = 'core-1#' },
+        [pscustomobject]@{ Id = '1'; Name = 'core-2'; Live = $true; LastLine = 'Password: ' },
+        [pscustomobject]@{ Id = '2'; Name = 'edge-1'; Live = $false; LastLine = '' },
+        [pscustomobject]@{ Id = '3'; Name = 'edge-2'; Live = $true; LastLine = 'edge-2>' },
+        [pscustomobject]@{ Id = '4'; Name = 'unticked'; Live = $true; LastLine = 'x#' })
+    $plan = Get-PSTermBroadcastPlan -Tab $tabs -Selected @('0', '1', '2', '3')
+    Assert-Equal 'core-1|edge-2' ((@($plan.Send | ForEach-Object { $_.Name })) -join '|')
+    Assert-Equal 'core-2|edge-1' ((@($plan.Skipped | ForEach-Object { $_.Name })) -join '|')
+    Assert-True ((Format-PSTermBroadcastResult -Plan $plan) -match 'Sent to 2 tabs. core-2 is waiting for a password - skipped. edge-1 is not connected - skipped.') (Format-PSTermBroadcastResult -Plan $plan)
+    Assert-Equal 0 @((Get-PSTermBroadcastPlan -Tab $tabs -Selected @()).Send).Count 'nothing ticked should send nothing'
+    foreach ($p in 'Password:', 'Enter passphrase for key: ', 'Verify password: ', 'Enable Password:') { Assert-True (Test-PSTermPasswordPromptText -Text $p) "not a prompt: $p" }
+    foreach ($p in 'core-1#', 'password-policy# ', 'show password-encryption', '') { Assert-True (-not (Test-PSTermPasswordPromptText -Text $p)) "taken for a prompt: '$p'" }
+}
+
+Test-Case 'broadcast: a line must be one ordinary line' {
+    Assert-Equal '' (Test-PSTermBroadcastLine -Line 'show clock')
+    foreach ($bad in '', '   ', "show clock`rreload", "a`nb", "x$([char]27)[A", "x$([char]3)") { Assert-True ((Test-PSTermBroadcastLine -Line $bad) -ne '') "accepted: '$bad'" }
 }
 
 Test-Case 'a file that is not a session file is refused' {

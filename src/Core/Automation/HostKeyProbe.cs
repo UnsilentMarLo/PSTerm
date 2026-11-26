@@ -158,7 +158,7 @@ namespace PSTerm.Automation
                 foreach (string raw in lines)
                 {
                     string line = raw.Trim();
-                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal)) continue;
                     HostKeyInfo info = Describe(keygen, line);
                     if (info != null) lock (_keys) { _keys.Add(info); }
                 }
@@ -189,7 +189,7 @@ namespace PSTerm.Automation
 
         private static void SplitCommandLine(string commandLine, out string exe, out string args)
         {
-            if (commandLine.StartsWith("\""))
+            if (commandLine.StartsWith("\"", StringComparison.Ordinal))
             {
                 int end = commandLine.IndexOf('"', 1);
                 exe = commandLine.Substring(1, end - 1);
@@ -257,7 +257,7 @@ namespace PSTerm.Automation
             if (File.Exists(KnownHostsPath))
             {
                 string existing = File.ReadAllText(KnownHostsPath);
-                needsBreak = existing.Length > 0 && !existing.EndsWith("\n");
+                needsBreak = existing.Length > 0 && !existing.EndsWith("\n", StringComparison.Ordinal);   // (culture-sensitive, "\r\n" does not end with "\n" under ICU)
             }
             if (needsBreak) sb.Append('\n');
             foreach (HostKeyInfo key in probe.Keys) sb.Append(key.KnownHostsLine).Append('\n');

@@ -67,6 +67,15 @@ diagram (SVG and PNG), run commands, config backup, find an endpoint, and a comp
 user's rights, so the read-only session protects the *device*, and approval by hash plus reading
 the plugin is what protects the computer. How to write one: [PLUGINS.md](PLUGINS.md).
 
+**Terminal and window additions** - keyword highlighting as a paint-time overlay
+(`src\Core\Render\Highlighter.cs`, `src\Highlights.ps1`; the matcher is a pure function with match
+timeouts and a rule cap), Ctrl+wheel zoom (debounced, per tab), a mark on background tabs that
+printed something, and a warning for risky lines in a paste (`src\PasteGuard.ps1`). Automatic
+reconnection for SSH and Telnet (`src\Reconnect.ps1`: a pure decision - never after a refused login, a
+logout, a normal end or a failed first connection - and a timer in the window), snippets with
+`{{variables}}` (`src\Snippets.ps1`) and a broadcast window (`src\Broadcast.ps1`) that sends one
+line to ticked tabs.
+
 **More parsers** (`src\DeviceParsersNet.ps1`) - the MAC address table, ARP table and interface descriptions,
 and a MAC-address normaliser. **Compliance** (`src\Compliance.ps1`) - indentation blocks, rules (must have,
 must not have, in a block, ...), and secret masking.
