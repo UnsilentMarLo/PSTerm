@@ -68,6 +68,20 @@ Test-Case 'the Cisco driver loads and carries its patterns' {
     Assert-Equal 'terminal length 0' $d.DisablePagerCommand
 }
 
+Test-Case 'IOS lines that start with a percent sign are errors, except the plain information IOS prints that way' {
+    $d = Get-PSTermDriver -Name 'cisco-ios'
+    foreach ($err in "% Invalid input detected at '^' marker.", '% Incomplete command.', '% Ambiguous command:  "sh"', '% Access denied', '% Bad IP address', "% Please answer 'yes' or 'no'.") {
+        Assert-True ($err -match $d.ErrorPattern) "not seen as an error: $err"
+    }
+    # Real IOS XE output while generating a key, and the hints that follow a weak password.
+    foreach ($info in '% The key modulus size is 2048 bits', '% Generating 2048 bit RSA keys, keys will be non-exportable...', '% Warning: Password is same as username or username reversed', "% Use 'show aaa common-criteria policy name aaa_default_policy' to view the default policy criteria", '% Key pair was generated at: 15:10:11 UTC Nov 26 2026') {
+        Assert-True ($info -notmatch $d.ErrorPattern) "seen as an error: $info"
+    }
+    # The built-in default of the core says the same, for drivers that do not name a pattern.
+    $default = (New-Object PSTerm.Automation.DeviceDriver).ErrorPattern
+    Assert-True ('% The key modulus size is 2048 bits' -notmatch $default -and '% Invalid input' -match $default) 'the default pattern differs from the driver'
+}
+
 Test-Case 'an unknown driver is refused by name' {
     $failed = $false
     try { [void](Get-PSTermDriver -Name 'no-such-vendor') } catch { $failed = $_.Exception.Message -match 'no-such-vendor' }

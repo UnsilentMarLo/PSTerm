@@ -78,6 +78,37 @@ they cannot download anything themselves; the VM image was downloaded here and c
 Other nodes can be added through the API (`POST /v3/projects/{id}/nodes`) or the GNS3 web UI at
 `http://<vm>:3080`.
 
+## The CML part (real IOS XE)
+
+A VM on `mk001` runs Cisco Modeling Labs 2.11 (the free edition, installed from the CML ISO and the
+reference platform ISO you download from Cisco). The lab `psterm-lab` has two IOL L2 switches (`sw1`,
+`sw2`: real IOS XE 26.02), one IOL router (`r1`) and an external connector, so `sw1` and `sw2` take an
+address from the LAN's DHCP server on `Vlan1` and answer on Telnet and SSH. This is the only part of
+the lab where the device is real Cisco software.
+
+| | |
+|---|---|
+| VM | UEFI, 4 cores, 5 GB, 40 GB, DHCP address; CML refuses to start with fewer than 4 cores |
+| Web UI and API | `https://<vm>/`, user `admin`, password set during the setup wizard (lab password, in the notes) |
+| Cockpit and shell | port 9090 and SSH port 1122, user `sysadmin` |
+| Switches | user `lab` / `lab` (privilege 15), enable `lab`, Telnet and SSH on; RSA key generated once with `crypto key generate rsa modulus 2048` |
+
+`Run-NetLabTests.ps1 -IosAddress <sw1> -IosPeer <sw2>` runs against them: login over Telnet and SSH,
+`enable`, IOS's own error words, the pager, every `| i`, `| inc`, `| include`, `| begin`, `| exclude`,
+`| section` and `| count` form through a read-only session, applying and removing configuration, a
+refused line in the middle of a run, a ping that only Ctrl+Shift+6 stops, a paced paste while the
+switch prints link messages, and a connection closed by the device.
+
+Things to know about the lab switches:
+
+- IOL accepts `switchport mode trunk` only after `switchport trunk encapsulation dot1q`, and has no
+  `line vty 5 15` before `0 4` is configured; a startup config that breaks on one line loses the rest.
+- IOL has no EEM, so periodic log messages come from flapping an interface that has a cable (a cabled
+  interface in the lab, `Ethernet0/2`, not `Ethernet0/3`).
+- IOS XE delivers log messages at the next prompt, and about a second after the event.
+- A privilege-15 user lands in `#` straight after login.
+- CML lab changes need `stop`, `wipe`, edit, `start`; the API is under `/api/v0`.
+
 ## What it found
 
 The first run found a real fault, not a lab quirk. After 400 ms of silence `DeviceSession.Open`
@@ -85,3 +116,20 @@ sent a bare Enter to wake a serial console. A Telnet device that needs a second 
 prompt took that Enter for an empty user name, and PSTerm then typed the password at the wrong
 prompt, so the login was reported as "The password was refused". A password check that takes a
 while (RADIUS, TACACS+) was reported the same way. Both are fixed and covered by `Run-DeviceTests.ps1`.
+
+The real IOS XE switches found two more:
+
+- **Lines of a refused command were overwritten over SSH.** The Windows pseudo-console does not send a
+  line break before the next line. It sends an absolute cursor position (`ESC[10;1H`), which the line
+  assembler read as "column 1 of this line", so the prompt was written over the error:
+  `sw1#valid input detected at '^' marker.` A command refused by the device then looked like a
+  timeout, and the same assembler writes the session logs, so logs of SSH sessions had the same
+  damage. The assembler now follows the cursor's row when it knows the screen height (the pseudo-console
+  is created 60 rows high; the logger is told the terminal's rows).
+- **Information was counted as an error.** `% The key modulus size is 2048 bits`, `% Generating ...`
+  and `% Warning: ...` start with `%` like real errors, so `Send-PSTermConfig` reported
+  `crypto key generate rsa` as failed. The error pattern now exempts the known informational lines.
+
+Confirmed on real IOS XE: Ctrl+C alone does not stop a ping and Ctrl+C with Ctrl+Shift+6 does; every
+read-only filter form (`| i`, `| inc`, `| include`, `| begin`, `| exclude`, `| section`, `| count`) is
+accepted; a paced paste survives a flapping interface printing log messages.

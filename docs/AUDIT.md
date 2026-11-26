@@ -100,6 +100,30 @@ Telnet found a fault the simulators could not show:
   being checked, and a password prompt that is still on screen is only "asked again" after new output.
   This also hit plugin runs, which use the same login code.
 
+## Found by real IOS XE
+
+Cisco Modeling Labs, running real IOS XE 26.02 switches, was the first test against actual Cisco
+software and found two more faults:
+
+- **A refused command over SSH looked like a timeout, and SSH logs were damaged.** The pseudo-console
+  starts the next line with an absolute cursor move, not a line break; the line assembler took it for a
+  carriage return and wrote the prompt over the error line. The assembler now follows the row when it
+  knows the screen height, which the device layer (60 rows) and the logger (the terminal's rows, for a
+  pseudo-console only) pass in.
+- **`Send-PSTermConfig` reported key generation as failed.** IOS prints information with a leading `%`
+  (`% The key modulus size is 2048 bits`). The Cisco driver's error pattern exempts the known
+  informational lines.
+
+- **The logger could lose the last line of a log.** `Close()` could set the stop flag between the writer
+  thread's final flush and its exit check, with the queue empty, so the thread left without writing the
+  line still being drawn (usually the prompt). About one close in forty. The writer now writes the rest
+  after its loop ends. This was behind a test that failed now and then and had been put down to timing.
+
+It also confirmed, on real IOS: Ctrl+C alone does not stop a ping while Ctrl+C with Ctrl+Shift+6 does;
+every look-only filter form the read-only session allows (`| i`, `| inc`, `| include`, `| begin`,
+`| exclude`, `| section`, `| count`) runs; a paced paste is not lost while the device prints link
+messages. `tests\Run-NetLabTests.ps1` repeats these checks.
+
 ## Not done
 
 - A plugin is not sandboxed. That is a design limit of running PowerShell in-process; the answer is

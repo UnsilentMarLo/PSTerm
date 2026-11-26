@@ -11,9 +11,13 @@
 // movements and erasures that affect it, and only hands a line over when it is
 // finished. What comes out is what was on the screen.
 //
-// Only the line being written is modelled. Cursor movement between lines
-// (CSI A/B, absolute row addressing) is ignored: a log is a transcript, not a
-// screen.
+// Only the line being written is modelled. Cursor movement between lines is
+// ignored: a log is a transcript, not a screen. The one exception is moving
+// DOWN. The Windows pseudo-console does not send a line break to start the
+// next line; it sends an absolute cursor position (ESC [ 10 ; 1 H). Read as
+// "column 1 of this line" the prompt is written over the line before it. When
+// the caller says how tall the screen is (ScreenRows), the row is followed and
+// a move to a lower row ends the line, as the screen shows it.
 //
 // C# 5 only - see Cell.cs for why.
 
@@ -37,6 +41,13 @@ namespace PSTerm.Io
 
         private int _state;                      // 0 ground, 1 ESC, 2 CSI, 3 string, 4 one more byte, 5 ESC in string
         private readonly StringBuilder _csi = new StringBuilder();
+
+        /// <summary>
+        /// The height of the screen the output was drawn on, or 0 when it is not known (then cursor
+        /// movement between rows is ignored, as before). Set it for a pseudo-console.
+        /// </summary>
+        public int ScreenRows;
+        private int _row = 1;                    // the cursor's row, 1 at the top; only followed when ScreenRows is set
 
         private DateTime _lineStart = DateTime.MinValue;
 
@@ -124,7 +135,7 @@ namespace PSTerm.Io
                     return;
 
                 case 2: // CSI
-                    if (c >= 0x40 && c <= 0x7E) { Csi(c); _state = 0; }
+                    if (c >= 0x40 && c <= 0x7E) { Csi(c, lines); _state = 0; }
                     else if (_csi.Length < 32) _csi.Append(c);
                     return;
 
@@ -150,6 +161,7 @@ namespace PSTerm.Io
                 case '\x1b': _state = 1; return;
                 case '\n':
                     EndLine(lines);
+                    if (ScreenRows > 0) _row = Math.Min(_row + 1, ScreenRows);
                     return;
                 case '\r':
                     _col = _committed;
@@ -190,7 +202,7 @@ namespace PSTerm.Io
             _lineStart = DateTime.MinValue;
         }
 
-        private void Csi(char final)
+        private void Csi(char final, List<string> lines)
         {
             string body = _csi.ToString();
             if (body.Length > 0 && (body[0] == '?' || body[0] == '>' || body[0] == '=' || body[0] == '<')) return;
@@ -212,9 +224,21 @@ namespace PSTerm.Io
                 case '`':
                     _col = Math.Max(_committed, Math.Max(1, p[0]) - 1);
                     break;
-                case 'H': // cursor position: only the column matters to a transcript
+                case 'H': // cursor position: the column, and a move down to a lower row ends the line
                 case 'f':
+                    MoveToRow(Math.Max(1, p[0]), lines);
                     _col = Math.Max(_committed, Math.Max(1, p[1]) - 1);
+                    break;
+                case 'B': // cursor down: the lines in between are ended, the column stays
+                case 'E': // next line: the same, from column 1
+                    if (ScreenRows > 0)
+                    {
+                        int keep = (final == 'E') ? 0 : _col;
+                        int down = Math.Min(Math.Max(1, p[0]), ScreenRows - _row);
+                        for (int k = 0; k < down; k++) EndLine(lines);
+                        _row += Math.Max(0, down);
+                        _col = Math.Max(_committed, keep);
+                    }
                     break;
                 case 'K': // erase in line
                     if (p[0] <= 0) { Truncate(_col); }
@@ -245,6 +269,19 @@ namespace PSTerm.Io
                         break;
                     }
             }
+        }
+
+        private void MoveToRow(int row, List<string> lines)
+        {
+            if (ScreenRows <= 0) return;
+            if (row > ScreenRows) row = ScreenRows;
+            // Down: the rows passed are lines of the transcript. Up, or the same row: only the column moves.
+            if (row > _row)
+            {
+                int down = row - _row;
+                for (int k = 0; k < down; k++) EndLine(lines);
+            }
+            _row = row;
         }
 
         private void Pad()

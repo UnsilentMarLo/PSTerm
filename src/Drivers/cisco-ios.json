@@ -8,7 +8,7 @@
   "pagerPattern": "--More--\\s*$",
   "pagerKey": " ",
   "disablePagerCommand": "terminal length 0",
-  "errorPattern": "^%\\s",
+  "errorPattern": "^%\\s(?!(Generating\\s|The key modulus size|Warning:|Use '|Key pair was generated|Applying\\s))",
   "confirmPattern": "\\[confirm\\]\\s*$",
   "yesNoPattern": "\\[yes/no\\]:?\\s*$",
   "passwordPromptPattern": "(password|passphrase|passcode)[^:\\r\\n]*:\\s*$",

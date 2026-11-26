@@ -150,7 +150,16 @@ namespace PSTerm
 
         public void Connect()
         {
+            TellLoggerTheScreenHeight(_term.Rows);
             _backend.Connect();
+        }
+
+        // A pseudo-console moves to the next line with an absolute cursor position, not a line break; the
+        // logger needs the screen height to read that as the line break it is (see LineAssembler).
+        private void TellLoggerTheScreenHeight(int rows)
+        {
+            SessionLogger logger = _logger;
+            if (logger != null && _backend is PSTerm.Backends.ConPtyBackend) logger.ScreenRows = rows;
         }
 
         // =====================================================================
@@ -457,6 +466,7 @@ namespace PSTerm
 
         public void Resize(int cols, int rows)
         {
+            TellLoggerTheScreenHeight(rows);
             _backend.Resize(cols, rows);
         }
 

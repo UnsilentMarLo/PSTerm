@@ -357,6 +357,18 @@ namespace PSTerm.Io
                 }
             }
 
+            // Whatever was still being written when the stop came is written now. The flush inside the loop
+            // may have run just before Close() set the flag, with the queue empty, and then the loop ended:
+            // without this the last partial line (usually the prompt) was lost.
+            if (_stream != null)
+            {
+                try { FlushRemainder(); _stream.Flush(); }
+                catch (IOException) { }
+                catch (ObjectDisposedException) { }
+                catch (NullReferenceException) { }
+                catch (Exception ex) { _stream = null; RaiseFault("The log stopped: " + ex.Message); }
+            }
+
             // Close() leaves the stream to a writer it could not wait for; the last one out closes it.
             StreamWriter last = _stream;
             if (_stopping && last != null)
@@ -450,6 +462,9 @@ namespace PSTerm.Io
         // erasing its own text (the "--More--" pager prompt, a corrected command line)
         // leaves the final text in the log rather than the debris.
         private readonly LineAssembler _assembler = new LineAssembler();
+
+        /// <summary>The screen height of the pseudo-console that draws the output (see LineAssembler). 0 when it is not one.</summary>
+        public int ScreenRows { get { return _assembler.ScreenRows; } set { _assembler.ScreenRows = value; } }
         private readonly List<string> _lineBuffer = new List<string>();
         private int _lastHostTick = Environment.TickCount;
         private bool _lineOpen;            // part of the current line is already in the file

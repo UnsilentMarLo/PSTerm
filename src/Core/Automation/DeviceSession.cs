@@ -45,7 +45,8 @@ namespace PSTerm.Automation
         public string DisablePagerCommand = "";
 
         /// <summary>A line of output that means the device refused the command.</summary>
-        public string ErrorPattern = @"^%\s";
+        // "%" starts IOS errors, but also plain information: key generation, warnings, hints. Those are not errors.
+        public string ErrorPattern = @"^%\s(?!(Generating\s|The key modulus size|Warning:|Use '|Key pair was generated|Applying\s))";
 
         /// <summary>Questions a command can end in: answered when asked to.</summary>
         /// <summary>"[confirm]": answered with Enter when the caller allows it.</summary>
@@ -138,6 +139,10 @@ namespace PSTerm.Automation
         /// that moment becomes an empty user name, and the real password then goes to the wrong prompt.
         /// The caller sets longer times for SSH and Telnet.
         /// </summary>
+        /// <summary>The height of the screen a pseudo-console draws on, so that its cursor moves between rows
+        /// are read as line breaks. 0 (the default) for transports that send real line breaks.</summary>
+        public int ScreenRows { get { return _assembler.ScreenRows; } set { _assembler.ScreenRows = value; } }
+
         public int WakeAfterMs = 400;
         public int WakeEveryMs = 1500;
 

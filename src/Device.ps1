@@ -150,6 +150,9 @@ function Open-PSTermDeviceSession {
         # Only a serial console is woken after a fraction of a second of silence. A network device that is
         # slow to show its login prompt would take that Enter for an empty user name.
         if ($Profile.type -ne 'Serial') { $session.WakeAfterMs = 4000; $session.WakeEveryMs = 4000 }
+        # ssh runs in a pseudo-console, which starts a new line with an absolute cursor move, not a line break.
+        # It was created 60 rows high just above.
+        if ($Profile.type -eq 'SSH') { $session.ScreenRows = 60 }
         if ($Publish) { $Publish['Session'] = $session }
 
         $session.Connect()
