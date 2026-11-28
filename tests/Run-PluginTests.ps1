@@ -110,6 +110,14 @@ try {
         $ports = @(ConvertFrom-PSTermIosInterfaceStatus (Lines 'lab-core-show-interfaces-status.txt'))
         Assert-Equal 12 $ports.Count; Assert-Equal 'connected' $ports[0].Status; Assert-Equal 'a-full' $ports[0].Duplex; Assert-Equal 'Gi0/10' $ports[9].Port
     }
+    Test-Case 'the same Ethernet port written Ethernet0/0, Eth0/0 or Et0/0 (CDP, a Nexus, the MAC table of IOS XE) compares equal; other ports are not mixed up' {
+        foreach ($n in 'Ethernet0/0', 'Eth0/0', 'Et0/0') { Assert-Equal 'Et0/0' (Get-PSTermPortKey $n) $n }
+        Assert-Equal 'Et1/1' (Get-PSTermPortKey 'Ethernet1/1')
+        Assert-Equal 'Gi1/0/1' (Get-PSTermPortKey 'GigabitEthernet1/0/1'); Assert-Equal 'Gi1/0/1' (Get-PSTermPortKey 'Gi1/0/1')
+        Assert-Equal 'Po3' (Get-PSTermPortKey 'Port-channel3'); Assert-Equal 'Te1/1/1' (Get-PSTermPortKey 'TenGigabitEthernet1/1/1')
+        Assert-True ((Get-PSTermPortKey 'Et0/0') -ne (Get-PSTermPortKey 'Gi0/0')) 'Ethernet and Gigabit were mixed up'
+        Assert-Equal '' (Get-PSTermPortKey '')
+    }
     Test-Case 'port and device names are made comparable' {
         Assert-Equal 'Gi0/10' (Get-PSTermShortPort 'GigabitEthernet0/10'); Assert-Equal 'Te1/1/1' (Get-PSTermShortPort 'TenGigabitEthernet1/1/1')
         Assert-Equal 'Po3' (Get-PSTermShortPort 'Port-channel3'); Assert-Equal 'lab-core' (Get-PSTermShortName 'lab-core.lab.local'); Assert-Equal '10.0.0.1' (Get-PSTermShortName '10.0.0.1')

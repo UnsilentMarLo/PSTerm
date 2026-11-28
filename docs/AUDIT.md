@@ -124,6 +124,19 @@ every look-only filter form the read-only session allows (`| i`, `| inc`, `| inc
 `| exclude`, `| section`, `| count`) runs; a paced paste is not lost while the device prints link
 messages. `tests\Run-NetLabTests.ps1` repeats these checks.
 
+The plugins were run against the two real switches as well (`cdp-topology`, `config-backup`,
+`compliance-check`, `run-commands`, `interface-health`, `device-health`, `inventory`, `find-endpoint`):
+
+- **`find-endpoint` could not name an uplink on IOS XE.** The MAC table calls the port `Et0/1` while
+  `show interfaces description` calls it `Ethernet0/1`; the code shortened the latter to `Eth0/1`, so
+  the two never matched. One function (`Get-PSTermPortKey`) now makes both forms the same key.
+
+A tab with automatic reconnection was also tried against a real reload: the switch was reloaded from
+an SSH tab, the tab announced "Reconnecting in N s (attempt 1 of 5)", logged in again once the switch
+was back (about a minute) and answered a command. Two notes from setting that up: IOL refuses `reload`
+over SSH until `config-register 0x2102` is set, and a test that closes a window holding a live tab has
+to close the tab first, or PSTerm's exit question waits for an answer for ever.
+
 ## Not done
 
 - A plugin is not sandboxed. That is a design limit of running PowerShell in-process; the answer is

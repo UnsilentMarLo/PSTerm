@@ -30,6 +30,20 @@ function Get-PSTermShortPort {
     $n
 }
 
+function Get-PSTermPortKey {
+    <#
+    .SYNOPSIS
+        A name for comparing ports across commands that write them differently: Ethernet0/0, Eth0/0 and
+        Et0/0 (CDP, a Nexus, the MAC table of IOS XE) are the same port. Not for display.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Name)
+
+    $short = Get-PSTermShortPort $Name
+    if ($short -match '^Eth?(?=\d)') { return 'Et' + $short.Substring($Matches[0].Length) }
+    $short
+}
+
 function Get-PSTermShortName {
     <#
     .SYNOPSIS

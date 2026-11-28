@@ -345,6 +345,53 @@ try {
         }
 
         Write-Host "`nReal IOS XE: the terminal" -ForegroundColor Yellow
+        Write-Host "`nReal IOS XE: plugins" -ForegroundColor Yellow
+        # Loaded here, at script level: window event handlers run outside a test case's scope and would not see functions defined inside it.
+        foreach ($f in 'DeviceParsersNet', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'Reconnect', 'Broadcast', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
+        foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
+        # An unhandled exception in a window would otherwise open a modal dialog and stop the run for good.
+        try { [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::ThrowException) } catch { }
+        function Invoke-LabPlugin([string]$Id, [hashtable]$Values = @{}, [string[]]$Addresses = @($IosAddress, $IosPeer)) {
+            $pl = Get-PSTermPlugin -Root $sandbox -Id $Id | Select-Object -First 1
+            if ($pl.Problem) { throw "plugin $Id cannot run: $($pl.Problem)" }
+            $targets = @(); $i = 0
+            foreach ($a in $Addresses) { if (-not $a) { continue }; $i++; $t = New-PSTermProfile -Name "lab$i" -Type 'Telnet'; $t.telnet.host = $a; $targets += $t }
+            $run = Start-PSTermPluginRun -Plugin $pl -Target $targets -Store $store -Root $sandbox -Parameter $Values -Credential 'ios login' -EnableCredential 'ios enable'
+            $end = [DateTime]::UtcNow.AddSeconds(180)
+            while (-not $run.Done -and [DateTime]::UtcNow -lt $end) { [void](Update-PSTermPluginRun -Run $run); Start-Sleep -Milliseconds 300 }
+            Assert-True $run.Done "plugin $Id did not finish"
+            $bad = @($run.Hosts | Where-Object { $_.Status -ne 'OK' })
+            Assert-True ($bad.Count -eq 0) "plugin $Id failed on $(($bad | ForEach-Object { "$($_.Target): $($_.Error)" }) -join '; ')"
+            $run
+        }
+        Test-Case 'cdp-topology sees both neighbours of the switch, with the names and ports IOS shows' {
+            $run = Invoke-LabPlugin 'cdp-topology' @{} @($IosAddress)
+            $rows = @($run.Rows)
+            Assert-True ($rows.Count -ge 2) "rows: $($rows.Count)"
+            Assert-True (@($rows | Where-Object { $_.RemoteDevice -like 'sw2*' -and $_.RemotePort -match 'Ethernet0/0' -and $_.LocalPort -match 'Ethernet0/1' }).Count -eq 1) 'the link to sw2 is missing or wrong'
+        }
+        Test-Case 'config-backup saves the running configuration of every switch' {
+            $dir = Join-Path $sandbox 'backups'
+            $run = Invoke-LabPlugin 'config-backup' @{ Folder = $dir }
+            foreach ($r in @($run.Rows)) { Assert-True (Test-Path -LiteralPath $r.File) "no file: $($r.File)"; Assert-True ([int]$r.Lines -gt 30) "only $($r.Lines) lines" }
+            Assert-True ((Get-Content -Raw -LiteralPath @($run.Rows)[0].File) -match '(?m)^end\s*$') 'the saved configuration does not end with end'
+            $again = Invoke-LabPlugin 'config-backup' @{ Folder = $dir }
+            Assert-True (@($again.Rows | Where-Object { $_.Status -eq 'unchanged' }).Count -eq @($again.Rows).Count) 'a second backup of an unchanged switch was not "unchanged"'
+        }
+        Test-Case 'compliance-check, run-commands, interface-health, device-health and inventory all run and return rows' {
+            Assert-True (@((Invoke-LabPlugin 'compliance-check').Rows | Where-Object { $_.Result -eq 'Fail' -and $_.Rule -eq 'password-encryption' }).Count -ge 1) 'the missing service password-encryption was not found'
+            $rc = Invoke-LabPlugin 'run-commands' @{ Commands = "show clock`nshow version | include uptime" }
+            Assert-True (@($rc.Rows | Where-Object { $_.Line -match 'uptime is' }).Count -eq 2) 'run-commands did not return the uptime of both switches'
+            Assert-True (@((Invoke-LabPlugin 'interface-health').Rows).Count -ge 8) 'interface-health'
+            Assert-True (@((Invoke-LabPlugin 'device-health').Rows).Count -eq 2) 'device-health'
+            Assert-True (@((Invoke-LabPlugin 'inventory').Rows | Where-Object { $_.Version -eq '26.02.1' }).Count -eq 2) 'inventory'
+        }
+        Test-Case 'find-endpoint follows an IP address through ARP to its port and names an uplink as one' {
+            $run = Invoke-LabPlugin 'find-endpoint' @{ Search = $IosPeer } @($IosAddress)
+            $row = @($run.Rows | Select-Object -First 1)[0]
+            Assert-True ($null -ne $row) "$IosPeer was not found on $IosAddress"
+            Assert-True ($row.Kind -match '^uplink to sw2') "the port toward sw2 was called '$($row.Kind)'"
+        }
         Test-Case 'a ping runs until Ctrl+Shift+6: Ctrl+C alone does not stop it, the pair does' {
             $c = Open-IosTerminal
             try {
@@ -399,6 +446,58 @@ try {
                     $c.Session.Send((((1..80 | ForEach-Object { "no ip route 10.50.$_.0 255.255.255.0 Null0" }) -join "`r") + "`rend`r")); Pump 6000
                 } catch { }
                 Close-Terminal $c
+            }
+        }
+        Test-Case 'a tab with automatic reconnection opens the SSH session again by itself after the switch reloads' {
+            # Keys and configuration have to survive the reload.
+            $s = Open-IosDevice 'Telnet' -Enter
+            try {
+                # IOL starts with the boot bits at zero, and then refuses "reload" from anything but the console.
+                $r = Send-PSTermConfig -Session $s -Line @('config-register 0x2102')
+                Assert-True ($r.Applied -eq 1) "config-register was refused: $($r.Failed)"
+                [void](Invoke-PSTermCommand $s 'write memory' -TimeoutSec 60)
+            }
+            finally { Disconnect-PSTermDevice $s }
+
+            $wroot = Join-Path $sandbox 'window'; New-Item -ItemType Directory -Path (Join-Path $wroot 'Profiles') -Force | Out-Null
+            $form = New-PSTermMainWindow -Root $wroot
+            try {
+                $form.Show(); Pump 800
+                $state = $form.Tag
+                $p = New-PSTermProfile -Name 'reload-me' -Type 'SSH'
+                $p.ssh.host = $IosAddress; $p.ssh.user = 'lab'; $p.ssh.autoAcceptHostKey = $true; $p.autoReconnect = $true
+                $p.ssh.extraOptions = @("UserKnownHostsFile=$(Join-Path $sandbox 'known_hosts_window')", 'HostKeyAlgorithms=+ssh-rsa', 'KexAlgorithms=+diffie-hellman-group14-sha1')
+                [void](Set-PSTermSecret -Root $wroot -Key "profile:$($p.id)" -Value 'lab'); $p.credentialKey = "profile:$($p.id)"
+                [void](Set-PSTermProfile -Store $state.Store -Profile $p)
+                $tab = New-PSTermSessionTab -State $state -Profile $p
+                $screen = { Get-ScreenText $tab.Control }
+                $deadline = [DateTime]::UtcNow.AddSeconds(40)
+                while ([DateTime]::UtcNow -lt $deadline -and (& $screen) -notmatch "$IosHostname[>#]\s*$") { Pump 200 }
+                Assert-True ((& $screen) -match "$IosHostname[>#]\s*$") "the tab never reached the switch: $((& $screen) -replace '\s+', ' ')"
+
+                $tab.Session.Send("reload`r")
+                Assert-True (Wait-ForText $tab.Control 'confirm|Save\?' 15000) "no reload question: $((& $screen) -replace '\s+', ' ')"
+                $tab.Session.Send("`r")
+                Assert-True (Wait-ForText $tab.Control 'Reconnecting in \d+ s \(attempt 1 of 5\)' 30000) "the tab did not announce a reconnection: $((& $screen) -replace '\s+', ' ')"
+
+                # The switch takes about a minute to start again; the tab tries up to five times.
+                $deadline = [DateTime]::UtcNow.AddSeconds(240)
+                $back = $false
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    Pump 500
+                    $text = & $screen
+                    $afterDrop = $text.Substring([Math]::Max(0, $text.LastIndexOf('Reconnecting in')))
+                    if ($afterDrop -match "$IosHostname[>#]\s*$" -and $tab.Item.State -eq [PSTerm.Render.TabState]::Connected) { $back = $true; break }
+                    if ($text -match 'did not come back after') { break }
+                }
+                Assert-True $back "the tab did not come back: $((& $screen) -replace '\s+', ' ')"
+                $tab.Session.Send("show clock`r")
+                Assert-True (Wait-ForText $tab.Control 'UTC' 10000) 'the reconnected session does not answer'
+            }
+            finally {
+                # Close the tabs first: closing the window with a live tab asks a question, and nobody is there to answer it.
+                try { while ($state.TabStrip.Count -gt 0) { Close-PSTermTab -State $state -Index 0 -Force } } catch { }
+                try { $form.Close(); $form.Dispose() } catch { }
             }
         }
         Test-Case 'the session notices when the device closes the connection (exit)' {
