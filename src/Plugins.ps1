@@ -274,7 +274,10 @@ try {
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($o in @(& $script @splat)) {
         if ($null -eq $o) { continue }
-        $flat = [ordered]@{}
+        # The device's name goes in front of every row here, on the worker's own thread, so that the
+        # window's thread only has to join the lists when the run ends. A row that has a Target
+        # column of its own replaces this one, as it always did.
+        $flat = [ordered]@{ Target = [string]$Ctx.TargetInfo.Name }
         if ($o -is [string] -or $o -is [ValueType]) { $flat['Value'] = $o }
         else {
             foreach ($prop in $o.PSObject.Properties) {
@@ -496,15 +499,9 @@ function Update-PSTermPluginRun {
 
     if (@($Run.Jobs | Where-Object { -not $_.Done }).Count -gt 0) { return $Run }
 
-    # Everything is finished: put the rows together and write the log.
+    # Everything is finished: join the lists (the rows were finished by the workers) and write the log.
     $rows = New-Object System.Collections.Generic.List[object]
-    foreach ($job in $Run.Jobs) {
-        foreach ($row in $job.Rows) {
-            $flat = [ordered]@{ Target = $job.Target }
-            foreach ($prop in $row.PSObject.Properties) { $flat[$prop.Name] = $prop.Value }
-            $rows.Add([pscustomobject]$flat)
-        }
-    }
+    foreach ($job in $Run.Jobs) { if (@($job.Rows).Count -gt 0) { $rows.AddRange([object[]]@($job.Rows)) } }
     $Run.Rows = $rows.ToArray()
     $Run.Hosts = @($Run.Jobs | ForEach-Object {
         [pscustomobject][ordered]@{ Target = $_.Target; Status = $_.Status; Rows = @($_.Rows).Count; Seconds = $_.Seconds; Error = $_.Error }

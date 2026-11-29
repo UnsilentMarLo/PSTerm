@@ -141,8 +141,18 @@ to close the tab first, or PSTerm's exit question waits for an answer for ever.
 
 - A plugin is not sandboxed. That is a design limit of running PowerShell in-process; the answer is
   the approval by hash and reading the plugin.
-- Putting the results of a big plugin run together (joining the rows of all devices, writing the log)
-  still happens on the window thread. The grid is capped, but 100,000 rows still hold the window for
-  a few seconds at the end of a run.
-- `Include` files in `ssh_config` are not followed.
-- Duplicate names that already exist in a connection file are kept as they are.
+- The window still builds its table, and the topology of a topology plugin, from the finished rows on
+  its own thread. The table is capped at 20,000 rows; the topology is not.
+
+## Open items closed afterwards
+
+- **Joining the rows of a big plugin run.** Each row used to be rebuilt on the window's thread at the
+  end of a run only to put the device name in front. The workers now do that as they produce the rows,
+  and the window's thread only joins the lists (100,000 rows in a fraction of a second; the test has a
+  limit of 1.5 s).
+- **`Include` in `ssh_config`.** Files named by an Include line are read where the line stands:
+  relative to the config file, `~`, wildcards (alphabetical order), nested files up to 16 levels deep,
+  a loop skipped, a missing file ignored, and an Include inside a Host block continues that block.
+- **Duplicate names already in a connection file.** When the file is loaded, the second and later
+  connections with a name that is already used (case ignored) become "name (2)", "name (3)" and so on;
+  the first keeps its name, a warning lists what changed, and the file is saved so it happens once.

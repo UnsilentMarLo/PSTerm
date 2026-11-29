@@ -458,6 +458,41 @@ Test-Case 'ssh_config: Key=value, several aliases on a line, quotes, first value
     Assert-Equal 'lone' $lone.ssh.host 'a HostName with a token is not used'
     Assert-Equal 0 (@(ConvertFrom-PSTermSshConfig -Lines @()).Count)
 }
+Test-Case 'ssh_config: Include files are followed (relative, wildcard, nested, in a Host block), loops and missing files are harmless' {
+    $dir = Join-Path $sandbox 'incl'; $sub = Join-Path $dir 'conf.d'
+    New-Item -ItemType Directory -Path $sub -Force | Out-Null
+    $main = Join-Path $dir 'config'
+    Set-Content -LiteralPath $main -Value @(
+        'Include conf.d/*.conf "does-not-exist/*" %d/nothing',
+        'Host direct', '    HostName 10.0.0.1',
+        'Host open', '    Include open-extra',
+        'Host after', '    HostName 10.0.0.9') -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $sub 'b.conf') -Value @('Host from-b', '    HostName 10.0.2.2', '    Include nested.inc') -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $sub 'a.conf') -Value @('Host from-a', '    HostName 10.0.1.1') -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $sub 'ignored.txt') -Value @('Host not-me') -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $dir 'nested.inc') -Value @('Host from-nested', '    HostName 10.0.3.3', "    Include $main") -Encoding ASCII    # a loop back to the main file
+    Set-Content -LiteralPath (Join-Path $dir 'open-extra') -Value @('    User opsuser') -Encoding ASCII
+    $hosts = @(Import-SshConfigHosts -Path $main)
+    Assert-Equal 'from-a,from-b,from-nested,direct,open,after' (($hosts | ForEach-Object { $_.name }) -join ',') 'hosts and their order (the files of one pattern in alphabetical order)'
+    Assert-Equal '10.0.1.1' (($hosts | Where-Object { $_.name -eq 'from-a' }).ssh.host)
+    Assert-Equal '10.0.3.3' (($hosts | Where-Object { $_.name -eq 'from-nested' }).ssh.host) 'a file included by an included file'
+    Assert-Equal 'opsuser' (($hosts | Where-Object { $_.name -eq 'open' }).ssh.user) 'an Include inside a Host block belongs to that block'
+    Assert-Equal '10.0.0.9' (($hosts | Where-Object { $_.name -eq 'after' }).ssh.host) 'the lines after the Include still read'
+    Assert-Equal '10.0.0.1' (($hosts | Where-Object { $_.name -eq 'direct' }).ssh.host)
+}
+Test-Case 'connections that share a name in the file are renamed once, the first keeps its name, and the file is saved' {
+    $r = Join-Path $sandbox 'dupes'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $mk = { param($n) $p = New-PSTermProfile -Name $n -Type 'SSH'; $p.ssh.host = $n; $p }
+    $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @((& $mk 'core'), (& $mk 'CORE'), (& $mk 'core (2)'), (& $mk 'core'), (& $mk 'edge'), (& $mk '')) }
+    Save-PSTermProfiles -Root $r -Store $store
+    $first = @($store.profiles)[0].id
+    $loaded = Import-PSTermProfiles -Root $r -WarningAction SilentlyContinue
+    Assert-Equal 'core|CORE (3)|core (2)|core (4)|edge|' (($loaded.profiles | ForEach-Object { $_.name }) -join '|') 'names after loading'
+    Assert-Equal $first @($loaded.profiles)[0].id 'the first keeps its identity'
+    $again = Import-PSTermProfiles -Root $r -WarningVariable w -WarningAction SilentlyContinue
+    Assert-Equal 'core|CORE (3)|core (2)|core (4)|edge|' (($again.profiles | ForEach-Object { $_.name }) -join '|') 'the new names were saved'
+    Assert-Equal 0 @($w).Count 'a second load has nothing to say'
+}
 Test-Case 'a missing ssh_config is not an error' {
     Assert-Equal 0 (@(Import-SshConfigHosts -Path (Join-Path $sandbox 'no-such-config')).Count)
 }

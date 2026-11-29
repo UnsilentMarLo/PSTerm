@@ -215,6 +215,8 @@ function Import-PSTermProfiles {
     if ($data -is [array] -or $names -notcontains 'version') {
         Write-Verbose 'Migrating a v1 profile file to the v2 schema.'
         $store = Convert-PSTermV1Profiles -Legacy $data
+        $renamed = @(Repair-PSTermDuplicateProfileNames -Store $store)
+        if ($renamed.Count -gt 0) { Write-Warning ("Connections with the same name were renamed so that each name is used once: " + ($renamed -join '; ') + '.') }
         $backup = "$path.v1-backup"
         try { Copy-Item -LiteralPath $path -Destination $backup -Force } catch { }
         Save-PSTermProfiles -Root $Root -Store $store
@@ -243,12 +245,45 @@ function Import-PSTermProfiles {
         }
     }
 
-    [pscustomobject]@{
+    $store = [pscustomobject]@{
         version     = $script:ProfileSchemaVersion
         folders     = $folders
         pinned      = @(if ($names -contains 'pinned') { @($data.pinned) | Where-Object { $_ } } else { @() })
         credentials = @(if ($names -contains 'credentials') { @($data.credentials) | Where-Object { $_ } } else { @() })
         profiles    = $profiles
+    }
+    # A file written by an older version or edited by hand may hold two connections with one name.
+    $renamed = @(Repair-PSTermDuplicateProfileNames -Store $store)
+    if ($renamed.Count -gt 0) {
+        Write-Warning ("Connections with the same name were renamed so that each name is used once: " + ($renamed -join '; ') + '.')
+        try { Save-PSTermProfiles -Root $Root -Store $store } catch { Write-Warning "The new names could not be saved: $($_.Exception.Message)" }
+    }
+    $store
+}
+
+function Repair-PSTermDuplicateProfileNames {
+    <#
+    .SYNOPSIS
+        Give every connection with an already used name a new one ("name (2)") and report what changed.
+    .DESCRIPTION
+        The first connection keeps its name. Names are compared without regard to case. A connection
+        with no name at all is left alone. Returns one "old -> new" text per renamed connection.
+    #>
+    param([Parameter(Mandatory)]$Store)
+
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $later = @()
+    foreach ($p in @($Store.profiles)) {
+        if ($null -eq $p -or [string]::IsNullOrWhiteSpace([string]$p.name)) { continue }
+        if (-not $seen.Add([string]$p.name)) { $later += $p }
+    }
+    foreach ($p in $later) {
+        $old = [string]$p.name
+        $i = 2
+        while ($seen.Contains("$old ($i)")) { $i++ }
+        $p.name = "$old ($i)"
+        [void]$seen.Add([string]$p.name)
+        "$old -> $($p.name)"
     }
 }
 
@@ -601,7 +636,61 @@ function Import-SshConfigHosts {
     if (-not (Test-Path -LiteralPath $Path)) { return @() }
 
     $lines = @(Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue)
+    $lines = @(Expand-PSTermSshConfigIncludes -Lines $lines -BaseDir (Split-Path -Parent $Path) -Visited @(,(Resolve-Path -LiteralPath $Path).ProviderPath))
     @(ConvertFrom-PSTermSshConfig -Lines $lines -FolderName $FolderName)
+}
+
+function Expand-PSTermSshConfigIncludes {
+    <#
+    .SYNOPSIS
+        The lines of an OpenSSH config file with every "Include" line replaced by the lines it names.
+    .DESCRIPTION
+        An Include line holds one or more patterns, each a file name or a wildcard such as "conf.d/*".
+        A relative pattern is looked up next to the config file, "~" is the user profile, and the files
+        of one pattern are taken in alphabetical order, as ssh does. The lines go in where the Include
+        stood, so an Include inside a Host block continues that block. A file that is already being
+        read is skipped (a loop), nesting stops at 16 levels (the limit ssh has), and a pattern with
+        a "%" token or no matching file is ignored.
+    #>
+    param(
+        [AllowEmptyCollection()][string[]]$Lines = @(),
+        [Parameter(Mandatory)][string]$BaseDir,
+        [string[]]$Visited = @(),
+        [int]$Depth = 0
+    )
+
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($line in @($Lines)) {
+        $trimmed = ([string]$line).Trim()
+        if ($trimmed -notmatch '^(?i)include(?:\s*=\s*|\s+)(?<value>.+)$') { $out.Add([string]$line); continue }
+        if ($Depth -ge 16) { continue }
+
+        foreach ($m in [regex]::Matches($Matches['value'].Trim(), '"([^"]*)"|(\S+)')) {
+            $pattern = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+            if (-not $pattern -or $pattern.Contains('%')) { continue }
+            if ($pattern -eq '~' -or $pattern.StartsWith('~/') -or $pattern.StartsWith('~\')) { $pattern = $env:USERPROFILE + $pattern.Substring(1) }
+            if (-not [System.IO.Path]::IsPathRooted($pattern)) { $pattern = Join-Path $BaseDir $pattern }
+
+            $files = @()
+            try {
+                $dir = Split-Path -Parent $pattern; $leaf = Split-Path -Leaf $pattern
+                if ($dir -notmatch '[\*\?\[]') {
+                    if (Test-Path -LiteralPath $dir -PathType Container) {
+                        $files = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction Stop | Where-Object { $_.Name -like $leaf } | Sort-Object Name)
+                    }
+                }
+                else { $files = @(Get-ChildItem -Path $pattern -File -ErrorAction Stop | Sort-Object FullName) }
+            }
+            catch { $files = @() }
+
+            foreach ($file in $files) {
+                if (@($Visited) -contains $file.FullName) { continue }
+                $inner = @(Get-Content -LiteralPath $file.FullName -ErrorAction SilentlyContinue)
+                foreach ($l in @(Expand-PSTermSshConfigIncludes -Lines $inner -BaseDir $BaseDir -Visited (@($Visited) + $file.FullName) -Depth ($Depth + 1))) { $out.Add([string]$l) }
+            }
+        }
+    }
+    $out.ToArray()
 }
 
 function ConvertFrom-PSTermSshConfig {
@@ -612,7 +701,8 @@ function ConvertFrom-PSTermSshConfig {
         Understands "Key value" and "Key=value", quoted values, several aliases on one Host line,
         and that ssh uses the first value it finds for a keyword. A Host line with a wildcard or a
         negation is not a connectable host. A "Match" block depends on conditions that only ssh can
-        evaluate, so its settings are not applied. "Include" files are not followed.
+        evaluate, so its settings are not applied. "Include" files are not followed here; Import-SshConfigHosts
+        reads them first (Expand-PSTermSshConfigIncludes).
     #>
     param(
         [AllowEmptyCollection()][string[]]$Lines = @(),

@@ -400,6 +400,28 @@ $t = $t -replace '(?s)(GigabitEthernet0/1 is up.*?)0 input errors, 0 CRC', '${1}
         $none = Invoke-PSTermPlugin -Plugin (Get-Builtin 'run-commands') -Target $pair[0] -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -Parameter @{ Commands = '' }
         Assert-Equal 'Failed' $none.Hosts[0].Status; Assert-True ($none.Hosts[0].Error -match 'at least one command') $none.Hosts[0].Error
     }
+    Test-Case 'the end of a run joins the lists of rows without touching each row (100,000 rows take well under a second on the window thread)' {
+        $mkJob = { param($name) $rows = New-Object System.Collections.Generic.List[object]; foreach ($i in 1..50000) { $rows.Add([pscustomobject]@{ Target = $name; N = $i }) }
+            [pscustomobject]@{ Target = $name; Status = 'OK'; Error = ''; Rows = $rows.ToArray(); Commands = @(); Seconds = 1.0; Done = $true; PS = $null; Handle = $null; Ctx = $null } }
+        $run = [pscustomobject]@{
+            Plugin = [pscustomobject]@{ Id = 'big'; Title = 'Big'; Version = '1'; Hash = 'x'; Access = 'ReadOnly' }
+            Jobs = @((& $mkJob 'a'), (& $mkJob 'b')); Pool = [runspacefactory]::CreateRunspacePool(1, 1); Parameter = @{}; TimeoutSec = 10
+            Started = Get-Date; Finished = $null; Done = $false; Cancelled = $false; Rows = @(); Hosts = @(); LogPath = ''; LogFolder = (Join-Path $sandbox 'biglogs')
+        }
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        [void](Update-PSTermPluginRun -Run $run)
+        $watch.Stop()
+        Assert-True $run.Done 'the run did not finish'
+        Assert-Equal 100000 @($run.Rows).Count
+        Assert-Equal 'a' $run.Rows[0].Target; Assert-Equal 'b' $run.Rows[50000].Target
+        Assert-True ($watch.ElapsedMilliseconds -lt 1500) "joining took $($watch.ElapsedMilliseconds) ms"
+        Assert-True ($run.LogPath -and (Test-Path -LiteralPath $run.LogPath)) 'no log written'
+    }
+    Test-Case 'every row starts with a Target column holding the device name' {
+        $r = Invoke-PSTermPlugin -Plugin (Get-Builtin 'run-commands') -Target $pair[0] -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -Parameter @{ Commands = 'show version'; MaxLines = 3 }
+        Assert-Equal 'lab-core' $r.Rows[0].Target
+        Assert-Equal 'Target' ($r.Rows[0].PSObject.Properties | Select-Object -First 1).Name 'Target is the first column'
+    }
     Test-Case 'run commands: the line limit is applied and said' {
         $r = Invoke-PSTermPlugin -Plugin (Get-Builtin 'run-commands') -Target $pair[0] -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -Parameter @{ Commands = 'show interfaces'; MaxLines = 20 }
         Assert-Equal 21 @($r.Rows).Count; Assert-True ($r.Rows[20].Line -match 'left out') $r.Rows[20].Line
