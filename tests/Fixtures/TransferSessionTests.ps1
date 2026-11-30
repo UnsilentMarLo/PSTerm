@@ -57,6 +57,7 @@ Test-Case 'a file is received through a session, and a line that drops half-way 
     $x.Session.Dispose()
 
     $file2 = Join-Path $sandbox 'recv2.bin'
+    [System.IO.File]::WriteAllText($file2, 'ORIGINAL')   # a file this one was to replace
     $dev2 = New-Object FakeTransferDevice('send-xmodem', (New-Data 8000000 5), 'recv2.bin', '')
     $y = New-FakeSession $dev2
     $dev2.StartPeer()
@@ -66,7 +67,8 @@ Test-Case 'a file is received through a session, and a line that drops half-way 
     $r2 = Wait-Job2 $job2
     Assert-True (-not $r2.Success) 'a dropped line was reported as success'
     Assert-True ($r2.Error -match 'closed|stopped') "error: $($r2.Error)"
-    Assert-True (-not (Test-Path -LiteralPath $file2)) 'a half file was left behind'
+    Assert-Equal 'ORIGINAL' ([System.IO.File]::ReadAllText($file2)) 'the file that was to be replaced was destroyed by a failed transfer'
+    Assert-True (-not (Test-Path -LiteralPath ($file2 + '.part'))) 'a half file was left behind'
     Assert-True (-not $y.Session.TransferActive) 'the line was not given back after the drop'
     $y.Session.Dispose()
 }

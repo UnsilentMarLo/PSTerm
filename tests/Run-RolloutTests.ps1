@@ -152,6 +152,26 @@ try {
         Assert-True ($a.Hash -ne $d.Hash) 'a new order did not change the hash'
     }
 
+    Test-Case 'a row with more fields than the heading is refused, not silently shifted' {
+        Assert-Throws { [void](ConvertFrom-PSTermRolloutTable -Text "Host,Desc,Vlan`nR1,Uplink to A, B,10") } '*more fields*'
+        $ok = @(ConvertFrom-PSTermRolloutTable -Text "Host,Desc,Vlan`nR1,`"Uplink to A, B`",10")
+        Assert-Equal 'Uplink to A, B' $ok[0].Desc; Assert-Equal '10' $ok[0].Vlan
+    }
+    Test-Case '{{host}} is the bare address, and two connections to one address are one device' {
+        $p = New-PSTermRolloutPlan -Template 'logging host {{host}}' -Row @([pscustomobject]@{ Host = 'sw-a' }) -Profile $devices
+        Assert-Equal 'logging host 10.0.0.1' $p.Items[0].Lines[0]
+        $alt = New-Device 'sw-a-alt' '10.0.0.1'
+        $dup = New-PSTermRolloutPlan -Template 'hostname x' -Row @(ConvertFrom-PSTermRolloutTable -Text "Host`nsw-a`nsw-a-alt") -Profile @($devices + $alt)
+        Assert-True (-not $dup.CanBeApplied) 'one device twice was accepted'
+        Assert-True ((@($dup.Items[1].Problems) -join ' ') -like '*same device*row 1*') ($dup.Items[1].Problems -join ' ')
+    }
+    Test-Case 'end and do are not allowed in a rollout: they would leave configuration mode' {
+        foreach ($l in 'end', 'do show clock', 'do write') {
+            $p = New-PSTermRolloutPlan -Template $l -Row @([pscustomobject]@{ Host = 'sw-a' }) -Profile $devices
+            Assert-True (-not $p.CanBeApplied) "'$l' was allowed"
+        }
+    }
+
     Write-Host "`nIs a line already there?" -ForegroundColor Yellow
 
     Test-Case 'lines are read in their block; "no" lines are present when the thing is already absent' {
@@ -235,6 +255,18 @@ try {
         Assert-Equal 0 @(Sent 'sw-c').Count 'sw-c was touched'
         Assert-True ((@(Read-Audit) -join "`n") -match 'HALTED') 'the halt is not in the audit log'
     }
+    Test-Case 'apply: a plan edited while the canary runs is not sent to the rest' {
+        $p8 = New-PSTermRolloutPlan -Template $template -Row @(ConvertFrom-PSTermRolloutTable -Text $csv) -Profile $devices
+        $p8.DryRunHash = $p8.Hash
+        Reset-Fakes
+        $ro = Start-PSTermRollout -Plan $p8 -Mode Apply -Store $store -Root $sandbox -Confirmed -CanaryCount 1 -SessionFactory (New-Factory)
+        $p8.Items[1].Lines = @('hostname sneaky')     # after the approval, before the second stage starts
+        $r = Wait-PSTermRollout -Rollout $ro
+        Assert-Equal 'OK' $r.Hosts[0].Status "canary: $($r.Hosts[0].Error)"
+        Assert-Equal 'Skipped' $r.Hosts[1].Status
+        Assert-True ($r.Halted -like '*plan changed*') "halt: $($r.Halted)"
+        Assert-Equal 0 @(Sent 'sw-b').Count 'the edited line reached a device'
+    }
     Test-Case 'apply: a line the device refuses is reported, later lines are not sent, the timer is cancelled' {
         $p4 = New-PSTermRolloutPlan -Template "interface GigabitEthernet0/1`n bogus thing`n description never" -Row @([pscustomobject]@{ Host = 'sw-a' }) -Profile $devices
         $p4.DryRunHash = $p4.Hash
@@ -273,9 +305,14 @@ try {
         $p7 = New-PSTermRolloutPlan -Template 'username bob secret 9 TopSecretValue' -Row @([pscustomobject]@{ Host = 'sw-b' }) -Profile $devices
         $p7.DryRunHash = $p7.Hash
         [AppDomain]::CurrentDomain.SetData('psterm-test-device-sw-b', $null)
-        $null = Invoke-PSTermRollout -Plan $p7 -Mode Apply -Store $store -Root $sandbox -Confirmed -CanaryCount 0 -SessionFactory (New-Factory)
+        $r7 = Invoke-PSTermRollout -Plan $p7 -Mode Apply -Store $store -Root $sandbox -Confirmed -CanaryCount 0 -SessionFactory (New-Factory)
         $audit = @(Read-Audit) -join "`n"
         Assert-True ($audit -notmatch 'TopSecretValue') 'a secret reached the audit log'
+        $logs = @(Get-ChildItem -LiteralPath (Join-Path (Join-Path $sandbox 'Logs') 'rollouts') -Filter '*.log' -File -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName })
+        Assert-True ($logs.Count -gt 0) 'no run log was written'
+        Assert-True (($logs -join "`n") -notmatch 'TopSecretValue') 'a secret reached the run log'
+        Assert-True ((@($r7.Rows | ForEach-Object { $_.Line }) -join "`n") -notmatch 'TopSecretValue') 'a secret is in the result rows'
+        Assert-True ((@($r7.Hosts | ForEach-Object { $_.Error }) -join "`n") -notmatch 'TopSecretValue') 'a secret is in the error of a device'
     }
 }
 finally {

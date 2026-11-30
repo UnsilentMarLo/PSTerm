@@ -133,6 +133,7 @@ namespace PSTerm.Transfer
         public readonly List<string> Paths = new List<string>();
         /// <summary>The file being written, until Done() says it is whole: after a failure that one is not worth keeping.</summary>
         public string Partial;
+        private string _final;
 
         public DirectorySink(string folder, bool overwrite)
         {
@@ -175,13 +176,25 @@ namespace PSTerm.Transfer
                 int i = 1;
                 while (File.Exists(path)) { path = Path.Combine(_folder, stem + " (" + (++i) + ")" + ext); }
             }
-            Stream s = new FileStream(path, _overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            // Written beside the real name and moved into place when the file is whole: a transfer that fails must not
+            // have destroyed the file it was going to replace.
+            string temp = path + ".part";
+            Stream s = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.Read);
             Paths.Add(path);
-            Partial = path;
+            _final = path;
+            Partial = temp;
             return s;
         }
 
-        public void Done() { Partial = null; }
+        public void Done()
+        {
+            if (Partial != null && _final != null)
+            {
+                if (File.Exists(_final)) File.Delete(_final);
+                File.Move(Partial, _final);
+            }
+            Partial = null;
+        }
     }
 
     public static class Crc16
@@ -221,6 +234,9 @@ namespace PSTerm.Transfer
             Trace("send " + b.ToString("X2"));
             link.Write(new byte[] { (byte)b }, 0, 1);
         }
+
+        /// <summary>Tell the other side the transfer is over (CAN), for a failure the protocol code did not see coming.</summary>
+        public static void AbortLink(ITransferLink link) { Abort(link); }
 
         private static void Abort(ITransferLink link)
         {
@@ -301,9 +317,12 @@ namespace PSTerm.Transfer
                 Trace("block " + what + " (" + block.Length + " bytes)");
                 link.Write(block, 0, block.Length);
                 int reply;
+                // One deadline for the answer: stray bytes (log lines, an echo) do not start the wait over.
+                DateTime answerBy = DateTime.UtcNow.AddMilliseconds(o.TimeoutMs);
                 while (true)
                 {
-                    reply = Read(link, o, o.TimeoutMs);
+                    int left = (int)Math.Max(1, (answerBy - DateTime.UtcNow).TotalMilliseconds);
+                    reply = (DateTime.UtcNow >= answerBy) ? -1 : Read(link, o, left);
                     if (reply == -1) Trace("timeout waiting for the answer to " + what);
                     if (reply == -3) { cancelled = true; return "Cancelled."; }
                     if (reply == ACK) return null;
@@ -336,7 +355,11 @@ namespace PSTerm.Transfer
                 if (b == -3) return Fail(link, r, "Cancelled.", true);
                 if (b == -2) return Fail(link, r, "The connection closed.", false);
                 if (b == CHAR_C) { crc = true; started = true; }
-                else if (b == NAK) { if (!o.AllowChecksum) continue; crc = false; started = true; }
+                else if (b == NAK)
+                {
+                    if (o.AllowChecksum) { crc = false; started = true; }
+                    else if (DateTime.UtcNow >= end) return Fail(link, r, "The receiver asked for the one-byte checksum (NAK) and only CRC is allowed.", true);
+                }
                 else if (b == CAN && IsCancelled(link, o, b)) return Fail(link, r, "The other side cancelled the transfer.", false);
                 else if (DateTime.UtcNow >= end) return Fail(link, r, "The other side did not start the transfer (no C or NAK arrived).", true);
             }
@@ -547,7 +570,9 @@ namespace PSTerm.Transfer
         // Wait until the line has been quiet for a moment, so that the rest of a damaged block is not read as the next one.
         private static void Settle(ITransferLink link, TransferOptions o)
         {
-            while (true)
+            // Quiet for 400 ms - but a device that never goes quiet does not hold the transfer for ever.
+            DateTime until = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < until)
             {
                 int b = Read(link, o, 400);
                 if (b < 0) return;
@@ -733,6 +758,11 @@ namespace PSTerm.Transfer
                             Settle(link, o);
                             Put(link, NAK);
                         }
+                    }
+                    if (size >= 0 && received != size)
+                    {
+                        output.Dispose();
+                        return Fail(link, r, "The file '" + name + "' arrived short: " + received + " of " + size + " bytes.", true);
                     }
                     r.Bytes += received;
                     r.Files.Add(name);

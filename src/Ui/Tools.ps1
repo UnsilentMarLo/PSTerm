@@ -547,9 +547,10 @@ function Invoke-PSTermSnippet {
         [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Snippet' -Level Warning -Message $_.Exception.Message)
         return
     }
-    # Lines starting with @ make it a small script (wait for a prompt, type a secret): it runs step by step.
-    if (Test-PSTermSnippetHasDirective -Text $expanded) {
-        [void](Start-PSTermSnippetScript -State $State -Tab $tab -Snippet $Snippet -Text $expanded)
+    # Lines starting with @ make it a small script (wait for a prompt, type a secret): it runs step by step. The directives are
+    # read from the snippet as written, before the values are filled in.
+    if (Test-PSTermSnippetHasDirective -Text ([string]$Snippet.text)) {
+        [void](Start-PSTermSnippetScript -State $State -Tab $tab -Snippet $Snippet -Text ([string]$Snippet.text) -Value $values)
         return
     }
     $lines = @(ConvertTo-PSTermSnippetLines -Text $expanded)

@@ -33,6 +33,10 @@ $script:PSTermRolloutForbidden = @(
     @{ Rx = '^(do\s+)?(del(e(t(e)?)?)?|form(a(t)?)?|squ(e(e(z(e)?)?)?)?)(\s|$)'; Why = 'deletes or formats files' }
     @{ Rx = '^(do\s+)?co(p(y)?)?\s+\S+\s+st[a-z-]*(\s|$)'; Why = 'overwrites the startup configuration, which is what the rollback returns to' }
     @{ Rx = '^(do\s+)?cry(p(t(o)?)?)?\s+k(e(y)?)?\s+z[a-z]*(\s|$)'; Why = 'deletes the keys of the device' }
+    # A rollout sends configuration lines. "end" would leave configuration mode and "do" runs an EXEC command from it, so
+    # the lines after them would not be what the dry run looked at.
+    @{ Rx = '^end(\s|$)'; Why = 'leaves configuration mode (the rollout does that itself when the lines are done)' }
+    @{ Rx = '^do\s'; Why = 'runs an EXEC command from configuration mode' }
 )
 
 function ConvertFrom-PSTermRolloutTable {
@@ -62,6 +66,17 @@ function ConvertFrom-PSTermRolloutTable {
     catch { throw "The table could not be read: a column heading appears twice or is empty ($($_.Exception.Message))." }
     if ($rows.Count -eq 0) { return @() }
 
+    # A row with more fields than the heading has (an unquoted comma in a cell) loses its last fields and shifts nothing
+    # visible; read again with two spare columns to see it.
+    $names = @($rows[0].PSObject.Properties | ForEach-Object { [string]$_.Name })
+    $spare = @('zz-extra-1', 'zz-extra-2')
+    $wide = @(ConvertFrom-Csv -InputObject (($lines | Select-Object -Skip 1) -join "`r`n") -Delimiter $delimiter -Header ($names + $spare) -ErrorAction Stop)
+    $n = 1
+    foreach ($w in $wide) {
+        $n++
+        if ([string]$w.'zz-extra-1' -or [string]$w.'zz-extra-2') { throw "Line $n of the table has more fields than the heading has ($($names.Count)). A cell with a comma in it has to be in quotes." }
+    }
+
     $seen = @{}
     foreach ($prop in $rows[0].PSObject.Properties) {
         $c = [string]$prop.Name
@@ -87,6 +102,22 @@ function Get-PSTermRolloutTargetColumn {
         if ($hit) { return $hit }
     }
     $null
+}
+
+function Get-PSTermRolloutAddress {
+    <#
+    .SYNOPSIS
+        Where a connection goes: host:port (or the serial port name). With -Bare only the host or port name, which is what
+        {{host}} stands for in a template (not "user@host:2222").
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Profile, [switch]$Bare)
+    switch ([string]$Profile.type) {
+        'SSH' { if ($Bare) { [string]$Profile.ssh.host } else { '{0}:{1}' -f $Profile.ssh.host, $Profile.ssh.port } }
+        'Telnet' { if ($Bare) { [string]$Profile.telnet.host } else { '{0}:{1}' -f $Profile.telnet.host, $Profile.telnet.port } }
+        'Serial' { [string]$Profile.serial.portName }
+        default { '' }
+    }
 }
 
 function Find-PSTermRolloutProfile {
@@ -211,14 +242,25 @@ function New-PSTermRolloutPlan {
                 if ($prof.type -eq 'Serial') { $itemWarnings.Add('A serial console: it can be open in one place only, so a tab holding the port has to be closed first.') }
                 if ($prof.type -eq 'Shell') { $itemProblems.Add('A local shell is not a device.') }
                 if ($used.ContainsKey([string]$prof.id)) { $itemProblems.Add("The connection '$($prof.name)' is already in row $($used[[string]$prof.id]).") }
-                else { $used[[string]$prof.id] = $index }
+                else {
+                    $used[[string]$prof.id] = $index
+                    # Two connections to the same address and port are one device, however they are named.
+                    $where = (Get-PSTermRolloutAddress -Profile $prof)
+                    if ($where) {
+                        $identity = ([string]$prof.type + '|' + $where.ToLowerInvariant())
+                        if ($used.ContainsKey($identity)) { $itemProblems.Add("'$($prof.name)' is the same device as the one in row $($used[$identity]) ($where).") }
+                        else { $used[$identity] = $index }
+                    }
+                }
             }
 
             if ($itemProblems.Count -eq 0 -and $templateLines.Count -gt 0) {
                 $values = @{}
                 foreach ($p in $r.PSObject.Properties) { $values[[string]$p.Name] = [string]$p.Value }
-                if (-not ($values.Keys | Where-Object { $_ -ieq 'name' })) { $values['name'] = [string]$prof.name }
-                if (-not ($values.Keys | Where-Object { $_ -ieq 'host' })) { $values['host'] = (Get-PSTermProfileTarget -Profile $prof) }
+                # {{name}} and {{host}} are the connection's name and bare address, unless the table has a column of that name of its
+                # own - and the column that only says WHICH connection a row is for (often called Host) is not a value.
+                if (-not ($values.Keys | Where-Object { $_ -ieq 'name' -and $_ -ine $column })) { $values['name'] = [string]$prof.name }
+                if (-not ($values.Keys | Where-Object { $_ -ieq 'host' -and $_ -ine $column })) { $values['host'] = (Get-PSTermRolloutAddress -Profile $prof -Bare) }
                 try { $lines = @(ConvertTo-PSTermSnippetLines -Text (Expand-PSTermSnippet -Text $Template -Value $values)) }
                 catch { $itemProblems.Add($_.Exception.Message) }
             }

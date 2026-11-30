@@ -29,7 +29,8 @@ function Test-PSTermSnippetHasDirective {
     [CmdletBinding()]
     param([AllowNull()][AllowEmptyString()][string]$Text)
     if ([string]::IsNullOrEmpty($Text)) { return $false }
-    [bool]($Text -split "`r`n|`n|`r" | Where-Object { $_ -match $script:PSTermSnippetDirective } | Select-Object -First 1)
+    # Any line that starts with @ is meant as a directive, well written or not: a typo must be an error, never text for the device.
+    [bool]($Text -split "`r`n|`n|`r" | Where-Object { $_.TrimStart().StartsWith('@') } | Select-Object -First 1)
 }
 
 function ConvertTo-PSTermSnippetSteps {
@@ -39,8 +40,12 @@ function ConvertTo-PSTermSnippetSteps {
         sleep (seconds), secret (credential name). Throws, naming the line, on anything it does not understand.
     #>
     [CmdletBinding()]
-    param([AllowNull()][AllowEmptyString()][string]$Text)
+    param([AllowNull()][AllowEmptyString()][string]$Text, [hashtable]$Value = @{})
 
+    # The text is the snippet as written, not expanded: what is a directive is decided before any {{variable}} is filled in,
+    # so a value can never turn a line into one.
+    $escaped = @{}
+    foreach ($key in $Value.Keys) { $escaped[$key] = [regex]::Escape([string]$Value[$key]) }
     $steps = New-Object System.Collections.Generic.List[object]
     $lines = New-Object System.Collections.Generic.List[string]
     $timeout = 30
@@ -52,14 +57,19 @@ function ConvertTo-PSTermSnippetSteps {
         $line = $raw.TrimEnd()
         if (-not $line.Trim() -or $line.TrimStart().StartsWith('!')) { continue }
         $m = [regex]::Match($line, $script:PSTermSnippetDirective)
-        if (-not $m.Success) { $lines.Add($line); continue }
+        if (-not $m.Success) {
+            if ($line.TrimStart().StartsWith('@')) { throw "Line ${number}: '$($line.Trim())' starts with @ but is not a directive. Write the name, a space and the rest: @wait Password:" }
+            $lines.Add((Expand-PSTermSnippet -Text $line -Value $Value))
+            continue
+        }
 
         $name = $m.Groups['name'].Value.ToLowerInvariant()
-        $arg = $m.Groups['arg'].Value
+        # A pattern gets its values escaped (a name such as "R1(config)" is text there, not a group).
+        $arg = $(if ($name -eq 'wait') { Expand-PSTermSnippet -Text $m.Groups['arg'].Value -Value $escaped } else { Expand-PSTermSnippet -Text $m.Groups['arg'].Value -Value $Value })
         switch ($name) {
             'wait' {
                 if (-not $arg) { throw "Line ${number}: @wait needs a pattern, for example: @wait Password:" }
-                try { [void](New-Object System.Text.RegularExpressions.Regex($arg, 'IgnoreCase', [TimeSpan]::FromSeconds(1))) }
+                try { [void](New-Object System.Text.RegularExpressions.Regex($arg, 'IgnoreCase', [TimeSpan]::FromMilliseconds(50))) }
                 catch { throw "Line ${number}: the pattern '$arg' is not a valid regular expression ($($_.Exception.Message))." }
                 & $flush
                 $steps.Add([pscustomobject]@{ Kind = 'wait'; Pattern = $arg; Seconds = $timeout })
@@ -169,7 +179,12 @@ function Step-PSTermSnippetRun {
                 if ($null -eq $Run.StepStartMs) { $Run.StepStartMs = $NowMs; $Run.Message = "Waiting for: $($step.Pattern)" }
                 $tail = @($Screen | Where-Object { $_.Trim() } | Select-Object -Last 15) -join "`n"
                 $matched = $false
-                try { $matched = [regex]::IsMatch($tail, $step.Pattern, 'IgnoreCase', [TimeSpan]::FromSeconds(1)) } catch { $matched = $false }
+                try { $matched = [regex]::IsMatch($tail, $step.Pattern, 'IgnoreCase', [TimeSpan]::FromMilliseconds(50)) }
+                catch [System.Text.RegularExpressions.RegexMatchTimeoutException] {
+                    $Run.Status = 'Failed'; $Run.Message = "The pattern '$($step.Pattern)' takes too long to match the screen; write it simpler. Nothing after that line was sent."
+                    break
+                }
+                catch { $matched = $false }
                 # Right after sending something, only output that arrived since counts: the pattern may be left over on the screen.
                 if ($matched -and $Run.SentSinceWait -and $Chunks -le $Run.ChunksAtSend) { $matched = $false }
                 if ($matched) { $Run.StepStartMs = $null; $Run.SentSinceWait = $false; $Run.Index++ }

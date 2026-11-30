@@ -181,6 +181,25 @@ What building them found:
 - A plan hash is the gate in front of every write: editing the template or the table after the dry run makes the apply
   refuse, and a canary that fails leaves the other devices untouched (checked on two real switches).
 
+A review of the new code by a second reader found, and these were fixed:
+
+- A secret in a rollout line reached the run log, the result table and the error text in the clear (only the audit log was masked).
+- The filter for `reload`, `erase`, `delete` and friends was beaten by the abbreviations IOS accepts (`rel in 5`, `wr er`,
+  `copy run start`), and `end` and `do ...` could leave configuration mode. All refused now.
+- The audit entry for the lines about to be sent is written before the devices of a stage start (a failure stops the stage), a
+  failure to write it halts the rollout before the next stage, and the plan is checked against its hash again before that stage.
+- A connection name with a tab or line break could forge an audit line; `{{host}}` was `user@host:port` instead of the address; a
+  table row with a stray comma silently shifted its values; two connections with one address counted as two devices.
+- A failed XMODEM or YMODEM receive destroyed the file it was to replace (the data now goes to a `.part` file that is moved into place
+  when whole), and a YMODEM file that arrived shorter than announced counted as a success.
+- Stray bytes restarted the wait for a block's answer, so a chatty device could hold a transfer for ever; the wait and the settling
+  after a damaged block now have deadlines, and an exception sends CAN so the device does not stay in transfer mode.
+- A line starting with `@` that is not a well-formed directive (`@wait:Password:`) was typed into the device; a value could turn a
+  line into a directive; a backtracking `@wait` pattern could freeze the window. The screen is read under its lock now.
+
+Not changed: the rollback timer (5 minutes) can be shorter than a long template needs (there is no estimate of the run time yet);
+a Telnet device that does not agree to binary mode still gets bare CRs unmarked on the way out, and PSTerm does not warn about it.
+
 Still open: reconnection and `Run-LabTests.ps1` on the physical switches; the audit log is an ordinary file that anyone with the
 user's rights could edit (it is append-only by how PSTerm uses it, not by the file system); live output is not announced to a
 screen reader; the window-thread table and topology build; no NX-OS, Junos or EOS image to test drivers against.

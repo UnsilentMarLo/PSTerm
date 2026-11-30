@@ -7,12 +7,17 @@ function Get-PSTermScreenTail {
     .SYNOPSIS
         The rows on a terminal's screen (@wait looks at the last few that hold text).
     #>
-    param([Parameter(Mandatory)]$Terminal)
+    param([Parameter(Mandatory)]$Terminal, $SyncRoot = $null)
 
     # Every row that is on the screen: what a person looking at the window sees (the text may be at the top of it).
-    $screen = $Terminal.Screen
-    $first = [int]$screen.HistoryCount
-    @(0..([int]$screen.Rows - 1) | ForEach-Object { [string]$screen.GetLineText($first + $_) })
+    # The reader thread writes the screen under its lock, so it is read under it too.
+    if ($SyncRoot) { [System.Threading.Monitor]::Enter($SyncRoot) }
+    try {
+        $screen = $Terminal.Screen
+        $first = [int]$screen.HistoryCount
+        @(0..([int]$screen.Rows - 1) | ForEach-Object { [string]$screen.GetLineText($first + $_) })
+    }
+    finally { if ($SyncRoot) { [System.Threading.Monitor]::Exit($SyncRoot) } }
 }
 
 function Start-PSTermSnippetScript {
@@ -22,10 +27,10 @@ function Start-PSTermSnippetScript {
     .PARAMETER NoConfirm
         For the tests: do not ask.
     #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)]$Snippet, [Parameter(Mandatory)][string]$Text, [switch]$NoConfirm)
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)]$Snippet, [Parameter(Mandatory)][string]$Text, [hashtable]$Value = @{}, [switch]$NoConfirm)
 
     $steps = $null
-    try { $steps = @(ConvertTo-PSTermSnippetSteps -Text $Text) }
+    try { $steps = @(ConvertTo-PSTermSnippetSteps -Text $Text -Value $Value) }
     catch {
         [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title ([string]$Snippet.name) -Level Warning -Message "The snippet cannot be run: $($_.Exception.Message)")
         return $null
@@ -82,7 +87,7 @@ function Update-PSTermSnippetRuns {
                         $cred = @($State.Store.credentials) | Where-Object { $_.name -eq $name } | Select-Object -First 1
                         if ($cred) { Get-PSTermSecret -Root $State.Root -Key ([string]$cred.secretKey) } else { $null }
                     }.GetNewClosure()
-                    [void](Step-PSTermSnippetRun -Run $run -Screen (Get-PSTermScreenTail -Terminal $tab.Control.Terminal) -Chunks ([int]$tab.Session.DataChunks) -NowMs $entry.Clock.ElapsedMilliseconds -Send $send -GetSecret $secret)
+                    [void](Step-PSTermSnippetRun -Run $run -Screen (Get-PSTermScreenTail -Terminal $tab.Control.Terminal -SyncRoot $(if ($tab.Control.PSObject.Properties['SyncRoot']) { $tab.Control.SyncRoot } else { $null })) -Chunks ([int]$tab.Session.DataChunks) -NowMs $entry.Clock.ElapsedMilliseconds -Send $send -GetSecret $secret)
                 }
                 catch { $run.Status = 'Failed'; $run.Message = $_.Exception.Message }
             }

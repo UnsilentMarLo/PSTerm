@@ -64,7 +64,7 @@ namespace PSTerm.Transfer
                     if (kind == "ymodem") r = FileTransfer.SendYModem(link, data, System.IO.Path.GetFileName(path), File.GetLastWriteTimeUtc(path), options);
                     else r = FileTransfer.SendXModem(link, data, System.IO.Path.GetFileName(path), options);
                 }
-                catch (Exception ex) { r = new TransferResult(); r.Error = ex.Message; }
+                catch (Exception ex) { r = new TransferResult(); r.Error = ex.Message; FileTransfer.AbortLink(link); }
                 finally { data.Dispose(); session.EndTransfer(); }
                 job._result = r;
             };
@@ -89,7 +89,8 @@ namespace PSTerm.Transfer
             if (kind == "xmodem")
             {
                 if (File.Exists(path) && !overwrite) throw new IOException("The file '" + path + "' already exists.");
-                output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
+                // Beside the real name until the file is whole: a failed transfer must not destroy the file it was to replace.
+                output = new FileStream(path + ".part", FileMode.Create, FileAccess.Write, FileShare.Read);
             }
             else if (!Directory.Exists(path)) throw new DirectoryNotFoundException("The folder '" + path + "' does not exist.");
 
@@ -107,16 +108,26 @@ namespace PSTerm.Transfer
                     if (kind == "ymodem") r = FileTransfer.ReceiveYModem(link, sink, options);
                     else r = FileTransfer.ReceiveXModem(link, output, System.IO.Path.GetFileName(path), options);
                 }
-                catch (Exception ex) { r = new TransferResult(); r.Error = ex.Message; }
+                catch (Exception ex) { r = new TransferResult(); r.Error = ex.Message; FileTransfer.AbortLink(link); }
                 finally
                 {
                     if (output != null) output.Dispose();
                     session.EndTransfer();
                 }
-                // A file that did not arrive whole is not left behind to be mistaken for the real one.
-                if (!r.Success && kind == "xmodem") { try { File.Delete(path); } catch (Exception) { } }
+                // A file that did not arrive whole is not left behind to be mistaken for the real one - and the one it was to
+                // replace is still there.
+                if (kind == "xmodem")
+                {
+                    try
+                    {
+                        if (r.Success) { if (File.Exists(path)) File.Delete(path); File.Move(path + ".part", path); }
+                        else File.Delete(path + ".part");
+                    }
+                    catch (Exception ex2) { r.Success = false; r.Error = "The received file could not be put in place: " + ex2.Message; }
+                }
                 if (!r.Success && sink != null && sink.Partial != null) { try { File.Delete(sink.Partial); } catch (Exception) { } }
                 if (sink != null && r.Success) { r.Files.Clear(); r.Files.AddRange(sink.Paths); }
+                if (sink != null && r.Success && sink.Partial != null) { try { sink.Done(); } catch (Exception) { } }
                 job._result = r;
             };
             job = new TransferJob(session, kind, false, path, options, work);

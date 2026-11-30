@@ -617,6 +617,8 @@ function Write-PSTermPluginLog {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $path = Join-Path $dir ("{0}-{1}.log" -f $Run.Started.ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture), ($Run.Plugin.Id -replace '[^\w\-]', '_'))
 
+    # A rollout sends configuration, and a secret in it must not land in a log file in the clear.
+    $mask = [bool]($Run.Plugin.PSObject.Properties['MaskLog'] -and $Run.Plugin.MaskLog)
     $out = New-Object System.Collections.Generic.List[string]
     $out.Add("Plugin    : $($Run.Plugin.Title) ($($Run.Plugin.Id)) version $($Run.Plugin.Version)")
     $out.Add("Files     : sha256 $($Run.Plugin.Hash)")
@@ -631,8 +633,8 @@ function Write-PSTermPluginLog {
     $out.Add('')
     foreach ($job in $Run.Jobs) {
         $out.Add("[$($job.Status)] $($job.Target)   $($job.Seconds) s   $(@($job.Rows).Count) rows")
-        if ($job.Error) { $out.Add("    error: $($job.Error)") }
-        foreach ($c in $job.Commands) { $out.Add("    > $c") }
+        if ($job.Error) { $out.Add("    error: $(if ($mask) { (@(Protect-PSTermConfigText -Line @([string]$job.Error)))[0] } else { $job.Error })") }
+        foreach ($c in $job.Commands) { $out.Add("    > $(if ($mask) { (@(Protect-PSTermConfigText -Line @([string]$c)))[0] } else { $c })") }
     }
     [System.IO.File]::WriteAllLines($path, $out, (New-Object System.Text.UTF8Encoding($false)))
     $path

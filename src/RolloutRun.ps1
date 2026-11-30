@@ -49,7 +49,10 @@ function Write-PSTermRolloutAudit {
     $path = Get-PSTermRolloutAuditPath -Root $Root
     $dir = Split-Path -Parent $path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    # A connection name can come from an imported file: no tab or line break of it may start a field or a line of its own.
     $clean = (($Detail -replace "[\x00-\x1f\x7f]+", ' | ')).Trim()
+    $Id = ($Id -replace "[\x00-\x1f\x7f]+", ' ')
+    $Event = ($Event -replace "[\x00-\x1f\x7f]+", ' ')
     $line = ("{0}`t{1}@{2}`t{3}`t{4}`t{5}" -f (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture), $env:USERNAME, $env:COMPUTERNAME, $Id, $Event, $clean) + "`r`n"
 
     $last = $null
@@ -135,7 +138,7 @@ try {
         $sent = @($res.Sent)
         foreach ($l in $Ctx.Lines) {
             $state = $(if ($sent -contains $l) { 'sent' } elseif ($res.Failed -eq $l) { 'refused' } else { 'not sent' })
-            $rows.Add([pscustomobject][ordered]@{ Target = $name; Line = $l; State = $state; Context = '' })
+            $rows.Add([pscustomobject][ordered]@{ Target = $name; Line = (@(Protect-PSTermConfigText -Line @([string]$l)))[0]; State = $state; Context = '' })
         }
         $Ctx.Result = [pscustomobject]@{
             Lines = @($Ctx.Lines).Count; New = 0; Present = 0
@@ -186,6 +189,19 @@ function Start-PSTermRolloutStage {
     $dry = ($Rollout.Mode -eq 'DryRun')
     $timeout = $(if ($o.TimeoutSec -gt 0) { $o.TimeoutSec } elseif ($dry) { 180 } else { 600 })
 
+    # What can fail for the whole stage fails before the first device is touched: a driver that is missing, and the
+    # audit entry that says which lines are about to be sent to which device (an entry that cannot be written stops it).
+    foreach ($it in @($Item)) {
+        $presetName = Get-PSTermProfilePreset -Profile $it.Profile -Default $o.Driver
+        if (-not $drivers.ContainsKey($presetName)) { $drivers[$presetName] = Get-PSTermDriver -Name $presetName -Root $Rollout.Root }
+    }
+    if (-not $dry) {
+        foreach ($it in @($Item)) {
+            $planned = @(Protect-PSTermConfigText -Line @($it.Lines | ForEach-Object { [string]$_ }))
+            Write-PSTermRolloutAudit -Root $Rollout.Root -Id $Rollout.Id -Event ("device-start {0} [{1}]" -f $it.Target, $Name) -Detail ('about to send: ' + ($planned -join ' ; '))
+        }
+    }
+
     $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
     foreach ($fn in (Get-PSTermWorkerFunctions)) {
         $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fn.Name, $fn.ScriptBlock.ToString())))
@@ -202,9 +218,7 @@ function Start-PSTermRolloutStage {
         $jobs.Add($job)
 
         # Each device is spoken to in its own family's terms (prompts, pager, save and rollback commands).
-        $presetName = Get-PSTermProfilePreset -Profile $it.Profile -Default $o.Driver
-        if (-not $drivers.ContainsKey($presetName)) { $drivers[$presetName] = Get-PSTermDriver -Name $presetName -Root $Rollout.Root }
-        $driver = $drivers[$presetName]
+        $driver = $drivers[(Get-PSTermProfilePreset -Profile $it.Profile -Default $o.Driver)]
         $login = $null; $verifyLogin = $null
         try {
             $login = Resolve-PSTermDeviceLogin -Profile $it.Profile -Store $Rollout.Store -Root $Rollout.Root -Credential $o.Credential -EnableCredential $o.EnableCredential
@@ -232,6 +246,7 @@ function Start-PSTermRolloutStage {
     $plugin = [pscustomobject]@{
         Id = $(if ($dry) { 'rollout-dry-run' } else { 'rollout' }); Title = "Rollout $($Rollout.Id) - $Name"
         Version = ''; Hash = [string]$Rollout.Plan.Hash; Access = $(if ($dry) { 'read' } else { 'write' }); Topology = $false
+        MaskLog = $true
         AccessNote = $(if ($dry) { 'the session refuses anything that is not a look-only command' } else { 'WRITE: configuration lines are sent, under a rollback timer when Safe is on' })
     }
     [pscustomobject]@{
@@ -425,6 +440,16 @@ function Update-PSTermRollout {
         $names = (@($bad | Select-Object -First 3 | ForEach-Object { $_.Target }) -join ', ')
         Complete-PSTermRollout -Rollout $Rollout -Halted "the canary ($names) did not come out clean, so the other devices were not touched"
         return $Rollout
+    }
+
+    if ($Rollout.AuditError) {
+        Complete-PSTermRollout -Rollout $Rollout -Halted "the audit log could not be written ($($Rollout.AuditError))"
+        return $Rollout
+    }
+    # The plan is looked at again before the next stage: what was approved is what is sent, however long the canary took.
+    if ($Rollout.Mode -eq 'Apply') {
+        try { Assert-PSTermRolloutMayApply -Plan $Rollout.Plan }
+        catch { Complete-PSTermRollout -Rollout $Rollout -Halted "the plan changed while the canary ran ($($_.Exception.Message))"; return $Rollout }
     }
 
     $Rollout.StageIndex++

@@ -98,3 +98,28 @@ Test-Case 'the approval text shows the lines and the directives, and never a sec
     $text = (Format-PSTermSnippetSteps $steps) -join "`n"
     Assert-True ($text -match 'enable' -and $text -match 'waits up to 30 s for: Password:' -and $text -match "secret of 'lab enable'") $text
 }
+
+Test-Case 'a line that starts with @ but is not a directive is an error, never text for the device' {
+    foreach ($typo in '@wait:Password:', '@timeout30', '@sleep=5', '@ wait x', '  @secret') {
+        $why = $null
+        try { [void](ConvertTo-PSTermSnippetSteps "enable`n$typo") } catch { $why = $_.Exception.Message }
+        Assert-True ($why -and $why -match 'Line 2') "'$typo' gave: $why"
+        Assert-True (Test-PSTermSnippetHasDirective "enable`n$typo") "'$typo' was not seen as a directive attempt"
+    }
+}
+Test-Case 'a value can never turn a line into a directive, and a value in a pattern is text, not a pattern' {
+    $steps = @(ConvertTo-PSTermSnippetSteps "{{x}}`n@wait {{name}}#" -Value @{ x = '@secret lab enable'; name = 'R1(config)' })
+    Assert-Equal 'send,wait' (($steps | ForEach-Object { $_.Kind }) -join ',') 'a value became a directive'
+    Assert-Equal '@secret lab enable' $steps[0].Lines[0]
+    Assert-True ([regex]::IsMatch('R1(config)#', $steps[1].Pattern)) "the pattern '$($steps[1].Pattern)' does not match the name as text"
+}
+Test-Case 'a pattern that backtracks for ever fails the snippet quickly instead of freezing the window' {
+    $steps = ConvertTo-PSTermSnippetSteps "show version`n@timeout 5`n@wait (\w+\s?)+#"
+    $run = New-PSTermSnippetRun -Step $steps
+    $screen = @(('word ' * 40) + '!')
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    for ($ms = 0; $ms -le 600 -and $run.Status -eq 'Running'; $ms += 100) { [void](Step-PSTermSnippetRun -Run $run -Screen $screen -Chunks 9 -NowMs $ms -Send { param($t) }) }
+    Assert-Equal 'Failed' $run.Status
+    Assert-True ($run.Message -match 'too long') $run.Message
+    Assert-True ($clock.Elapsed.TotalSeconds -lt 5) "took $($clock.Elapsed.TotalSeconds) s"
+}

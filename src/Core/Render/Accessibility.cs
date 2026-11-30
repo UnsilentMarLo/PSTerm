@@ -58,7 +58,14 @@ namespace PSTerm.Render
         }
         public override string Description { get { return _item.Tip; } }
         public override string DefaultAction { get { return _item.DropDown ? "Open the menu" : (_item.Toggle ? "Toggle" : "Press"); } }
-        public override void DoDefaultAction() { _bar.ActivateItem(_item); }
+        public override void DoDefaultAction()
+        {
+            // A button may open a window that waits for an answer; that must not happen inside the reader's own call.
+            RibbonItem item = _item;
+            RibbonBar bar = _bar;
+            if (bar.IsHandleCreated) bar.BeginInvoke(new Action(delegate { bar.ActivateItem(item); }));
+            else bar.ActivateItem(item);
+        }
         public override AccessibleObject Parent { get { return _parent; } }
 
         public override AccessibleRole Role
