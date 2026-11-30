@@ -104,6 +104,12 @@ namespace PSTerm.Backends
 
         private enum ParseState { Data, Iac, Negotiate, SubNeg, SubNegIac }
         private ParseState _state = ParseState.Data;
+        private bool _lastWasCr;
+
+        private bool PeerIsBinary()
+        {
+            lock (_optionLock) { return _theyWill.Contains(OPT_BINARY); }
+        }
         private byte _pendingCommand;
 
         public event EventHandler<DataReceivedEventArgs> DataReceived;
@@ -298,7 +304,13 @@ namespace PSTerm.Backends
                 {
                     case ParseState.Data:
                         if (b == IAC) _state = ParseState.Iac;
-                        else output[outLen++] = b;
+                        else if (_lastWasCr && b == 0 && !PeerIsBinary())
+                        {
+                            // NVT: a bare carriage return is sent as CR NUL. The NUL is not data; the terminal ignored
+                            // it, but a file transfer needs the bytes exactly as the device meant them.
+                            _lastWasCr = false;
+                        }
+                        else { output[outLen++] = b; _lastWasCr = (b == 0x0D); }
                         break;
 
                     case ParseState.Iac:
@@ -306,6 +318,7 @@ namespace PSTerm.Backends
                         {
                             // Escaped 0xFF: a literal data byte.
                             output[outLen++] = IAC;
+                            _lastWasCr = false;
                             _state = ParseState.Data;
                         }
                         else if (b == DO || b == DONT || b == WILL || b == WONT)

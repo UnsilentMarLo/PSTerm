@@ -255,6 +255,7 @@ function New-PSTermPluginDialog {
     $pluginList.Dock = 'Top'; $pluginList.IntegralHeight = $false; $pluginList.BorderStyle = 'None'
     Set-PSTermListBoxTheme -List $pluginList -Theme $theme -Font $form.Font -Scale $scale
     $pluginList.Height = $pluginList.ItemHeight * 5
+    $pluginList.AccessibleName = 'Plugins'
     $tips.SetTip($pluginList, 'The plugins that can be run. Built-in ones ship with PSTerm; yours are read from the Plugins folder.')
 
     $desc = New-Object System.Windows.Forms.Label
@@ -304,6 +305,8 @@ function New-PSTermPluginDialog {
     $targetList.Dock = 'Fill'; $targetList.IntegralHeight = $false; $targetList.BorderStyle = 'None'
     $targetList.SelectionMode = 'MultiExtended'
     Set-PSTermListBoxTheme -List $targetList -Theme $theme -Font $form.Font -Scale $scale
+    $targetList.AccessibleName = 'Devices'
+    $filter.AccessibleName = 'Filter devices'
     $tips.SetTip($targetList, 'Pick the devices to ask. Ctrl-click and Shift-click pick several.')
 
     $pickRow = New-Object System.Windows.Forms.FlowLayoutPanel
@@ -352,6 +355,7 @@ function New-PSTermPluginDialog {
     $grid.AutoSizeColumnsMode = 'DisplayedCells'; $grid.AllowUserToResizeRows = $false
     $grid.ColumnHeadersHeightSizeMode = 'AutoSize'
     $grid.Font = $form.Font
+    $grid.AccessibleName = 'Results table'
     # DataGridView has no public switch for double buffering; without it scrolling repaints cell
     # by cell, and parts of the table flicker.
     [System.Windows.Forms.DataGridView].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic,Instance').SetValue($grid, $true, $null)

@@ -370,6 +370,8 @@ namespace PSTerm.Render
         }
         public TerminalEmulator Terminal { get { return _term; } }
 
+        protected override AccessibleObject CreateAccessibilityInstance() { return new TerminalAccessible(this); }
+
         /// <summary>Lock this around any access to the emulator from another thread.</summary>
         public object SyncRoot { get { return _sync; } }
 

@@ -170,6 +170,10 @@ function New-PSTermMainWindow {
     $topLayout.Controls.Add($menuButton, 2, 0)
     $topBar.Controls.Add($topLayout)
 
+    # A button that shows only a glyph, and boxes that explain themselves with a placeholder, have no name a screen reader could read.
+    $sidebarButton.AccessibleName = 'Hide the session list'
+    $sidebarExpand.AccessibleName = 'Show the session list'
+    $quickBox.AccessibleName = 'Connect to: a host, user@host, telnet host or a serial port'
     $tips.SetTip($sidebarButton, 'Hide the session list (Ctrl+B).')
     $tips.SetTip($sidebarExpand, 'Show the session list (Ctrl+B).')
     $tips.SetTip($quickBox, 'Type where to connect and press Enter: user@host, host:2222, telnet host, COM3:115200, a saved connection name, or cmd.')
@@ -195,6 +199,8 @@ function New-PSTermMainWindow {
     [void]$ribbon.Add('Terminal',   'find',      'Find',      ([string][char]0xE721), 'F', 'Search the scrollback (Ctrl+Shift+F).')
     [void]$ribbon.Add('Terminal',   'clear',     'Clear',     ([string][char]0xE75C), 'C', 'Clear the scrollback (Ctrl+Shift+L).')
     [void]$ribbon.Add('Terminal',   'reset',     'Reset',     ([string][char]0xE895), 'R', 'Reset the terminal: clear the screen, the scrollback and any stuck modes or colours.')
+    $transferItem = $ribbon.Add('Terminal', 'transfer', 'Transfer', ([string][char]0xE8AB), 'U', 'Send or receive a file with XMODEM or YMODEM over a serial or Telnet connection - firmware or a configuration for a device with no address yet.')
+    $transferItem.DropDown = $true
     [void]$ribbon.Add('Terminal',   'break',     'Break',     ([string][char]0xE7BA), 'B', 'Send a serial break (serial connections only). Used to interrupt a boot or reach a ROM monitor.')
     $credItem = $ribbon.Add('Automation', 'creds', 'Credentials', ([string][char]0xE192), 'K', 'Quick credentials: send a saved user name or password to the terminal, for example an enable password.')
     $credItem.DropDown = $true
@@ -204,6 +210,7 @@ function New-PSTermMainWindow {
     # The puzzle piece exists only in the Fluent icon font (Windows 11); Windows 10's font has the pulse.
     $pluginGlyph = if ([PSTerm.Render.IconFont]::Family -match 'Fluent') { [string][char]0xEA86 } else { [string][char]0xE9D9 }
     [void]$ribbon.Add('Automation', 'plugins', 'Plugins', $pluginGlyph, 'P', 'Plugins: read-only checks of many devices at once - health, interfaces, optics, inventory, topology.')
+    [void]$ribbon.Add('Automation', 'rollout', 'Rollout', ([string][char]0xE768), 'O', 'Rollout: change many devices from one template and a table of values - plan, dry run, then apply with canary devices, rollback timers and an audit log.')
     $importItem = $ribbon.Add('Sessions', 'import', 'Import', ([string][char]0xE896), 'I', 'Import connections from a CSV file, a PSTerm session file, PuTTY or ssh_config.')
     $importItem.DropDown = $true
     $exportItem = $ribbon.Add('Sessions', 'export', 'Export', ([string][char]0xE898), 'E', 'Export connections to a PSTerm session file to back them up or share them. Passwords are never included.')
@@ -240,6 +247,7 @@ function New-PSTermMainWindow {
     $searchBox = $searchFrame.Input
     $state.SearchBox = $searchBox
     Set-PSTermPlaceholder -TextBox $searchBox -Theme $state.Theme -Text 'Search sessions'
+    $searchBox.AccessibleName = 'Search sessions'
     $searchHost.Controls.Add($searchFrame)
     # Added after the search box, so it claims the right-hand end of the row first.
     $searchGap = New-Object PSTerm.Render.ThemedPanel
@@ -262,6 +270,7 @@ function New-PSTermMainWindow {
     $tree.ItemHeight = [int]($form.Font.Height * 1.55)
     $tree.Indent = [int]($form.Font.Height * 1.1)
     $tree.Font = New-PSTermFont
+    $tree.AccessibleName = 'Saved connections'
     $state.Tree = $tree
     $state.TreeScroll = $treeScroll
     $state.TreeHost = $treeHost
@@ -678,10 +687,12 @@ function Invoke-PSTermRibbonAction {
         'clear'     { if ($terminal) { $terminal.ClearScrollback(); $terminal.Focus() | Out-Null } }
         'reset'     { if ($terminal) { $terminal.ResetTerminal(); $terminal.Focus() | Out-Null } }
         'break'     { Invoke-PSTermSendBreak -State $State }
+        'transfer'  { Show-PSTermTransferMenu -State $State -Location $Location }
         'creds'     { Show-PSTermCredentialMenu -State $State -Location $Location }
         'snippets'  { Show-PSTermSnippetMenu -State $State -Location $Location }
         'broadcast' { Show-PSTermBroadcastDialog -State $State }
         'plugins'   { Show-PSTermPluginDialog -State $State }
+        'rollout'   { Show-PSTermRolloutDialog -State $State }
         'import'    { Show-PSTermImportMenu -State $State -Location $Location }
         'export'    { Show-PSTermExportMenu -State $State -Location $Location }
         'sidebar'   { Set-PSTermSidebar -State $State -Visible ([bool]$State.Ribbon.Find('sidebar').Checked) }
@@ -2219,6 +2230,7 @@ function Update-PSTermStatus {
         $ribbon.SetEnabled('creds', $true)
         $ribbon.SetEnabled('snippets', $true)
         $ribbon.SetEnabled('broadcast', $true)
+        $ribbon.SetEnabled('transfer', $has)
     }
 
     if (-not $tab) {

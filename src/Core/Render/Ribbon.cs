@@ -298,6 +298,25 @@ namespace PSTerm.Render
 
         public IList<RibbonItem> Items { get { return _items; } }
 
+        protected override AccessibleObject CreateAccessibilityInstance() { return new RibbonAccessible(this); }
+
+        /// <summary>Every button a screen reader can reach: all of them, then "more" when some did not fit.</summary>
+        internal IList<RibbonItem> AccessibleItems()
+        {
+            List<RibbonItem> all = new List<RibbonItem>(_items);
+            if (MoreShown) all.Add(_more);
+            return all;
+        }
+
+        /// <summary>Press a button from outside the mouse (a screen reader's "invoke").</summary>
+        internal void ActivateItem(RibbonItem item)
+        {
+            if (item == null || !item.Enabled) return;
+            if (ReferenceEquals(item, _more)) { ShowMoreMenu(); return; }
+            Point anchor = item.Overflowed ? new Point(_more.Bounds.Left, _more.Bounds.Bottom) : new Point(item.Bounds.Left, item.Bounds.Bottom);
+            RaiseClicked(item, anchor);
+        }
+
         public void ApplyTheme(ControlTheme theme)
         {
             if (theme == null) return;

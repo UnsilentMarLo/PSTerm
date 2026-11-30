@@ -171,6 +171,10 @@ namespace PSTerm
             _lastDataTick = Environment.TickCount;
             Interlocked.Increment(ref _dataChunks);
 
+            // During a file transfer the bytes are the file's, not the screen's.
+            PSTerm.Transfer.QueueLink transfer = _transferLink;
+            if (transfer != null) { transfer.Feed(e.Buffer, e.Offset, e.Count); return; }
+
             SessionLogger logger = _logger;
             if (logger != null) logger.WriteFromHost(e.Buffer, e.Offset, e.Count);
 
@@ -184,6 +188,42 @@ namespace PSTerm
                 if (expect != null) expect.Feed(chars, 0, charCount);
             }
         }
+
+        // =====================================================================
+        // File transfer
+        // =====================================================================
+
+        private volatile PSTerm.Transfer.QueueLink _transferLink;
+
+        /// <summary>True while an XMODEM or YMODEM transfer owns the line.</summary>
+        public bool TransferActive { get { return _transferLink != null; } }
+
+        /// <summary>
+        /// Take the line for a file transfer: what the device sends no longer reaches the screen, it is
+        /// read from the returned link, and what the link writes goes to the device. Typing and pasting
+        /// are ignored meanwhile, since a stray key would damage a block. EndTransfer gives the line back.
+        /// </summary>
+        public PSTerm.Transfer.QueueLink BeginTransfer()
+        {
+            PSTerm.Transfer.QueueLink link = new PSTerm.Transfer.QueueLink(
+                delegate (byte[] data, int offset, int count) { _backend.Write(data, offset, count); });
+            lock (_pacingGate)
+            {
+                if (_transferLink != null) throw new InvalidOperationException("A file transfer is already running on this connection.");
+                if (IsPacing) throw new InvalidOperationException("A paste is still being sent to this connection.");
+                _transferLink = link;
+            }
+            return link;
+        }
+
+        public void EndTransfer()
+        {
+            PSTerm.Transfer.QueueLink link = _transferLink;
+            _transferLink = null;
+            if (link != null) link.Close();
+        }
+
+        private readonly object _pacingGate = new object();
 
         // =====================================================================
         // Paced sending
@@ -223,6 +263,9 @@ namespace PSTerm
             // Ordinal: a culture-sensitive EndsWith("\n") is false for text that ends in "\r\n" under ICU (PowerShell 7).
             bool endsWithBreak = text.EndsWith("\r", StringComparison.Ordinal) || text.EndsWith("\n", StringComparison.Ordinal);
             if (endsWithBreak && lines.Count > 0) lines.RemoveAt(lines.Count - 1);
+
+            // A file transfer owns the line; nothing typed or pasted may reach it.
+            if (_transferLink != null) return;
 
             if (lines.Count <= 1)
             {
@@ -457,6 +500,7 @@ namespace PSTerm
         public void SendBytes(byte[] data, int offset, int count)
         {
             if (data == null || count <= 0) return;
+            if (_transferLink != null) return;
 
             SessionLogger logger = _logger;
             if (logger != null) logger.WriteFromUser(data, offset, count);
@@ -502,6 +546,8 @@ namespace PSTerm
 
         private void OnBackendClosed(object sender, BackendClosedEventArgs e)
         {
+            PSTerm.Transfer.QueueLink transfer = _transferLink;
+            if (transfer != null) transfer.Close();
             SessionLogger logger = _logger;
             if (logger != null) logger.Close();
 

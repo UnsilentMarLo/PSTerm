@@ -317,7 +317,7 @@ function Get-PSTermWorkerFunctions {
     foreach ($f in (Get-ChildItem Function:\ | Where-Object { $_.ScriptBlock -and $_.ScriptBlock.File })) {
         $file = $f.ScriptBlock.File
         if (-not $file.StartsWith($src, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-        if ($file -match '[\\/]Ui[\\/]' -or (Split-Path -Leaf $file) -in @('Plugins.ps1', 'Secrets.ps1', 'Store.ps1', 'Settings.ps1')) { continue }
+        if ($file -match '[\\/]Ui[\\/]' -or (Split-Path -Leaf $file) -in @('Plugins.ps1', 'RolloutRun.ps1', 'Secrets.ps1', 'Store.ps1', 'Settings.ps1')) { continue }
         # The host has already logged in; a plugin has no business with the stores either.
         if ($f.Name -match '^(Save|Import)-PSTermProfiles$|^Resolve-PSTerm(Device)?Login$') { continue }
         $f
@@ -610,7 +610,8 @@ function Write-PSTermPluginLog {
     $out = New-Object System.Collections.Generic.List[string]
     $out.Add("Plugin    : $($Run.Plugin.Title) ($($Run.Plugin.Id)) version $($Run.Plugin.Version)")
     $out.Add("Files     : sha256 $($Run.Plugin.Hash)")
-    $out.Add("Access    : $($Run.Plugin.Access) (the session refuses anything that is not a look-only command)")
+    $accessNote = $(if ($Run.Plugin.PSObject.Properties['AccessNote']) { [string]$Run.Plugin.AccessNote } else { 'the session refuses anything that is not a look-only command' })
+    $out.Add("Access    : $($Run.Plugin.Access) ($accessNote)")
     $out.Add("Started   : $($Run.Started.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))   by $($env:USERNAME) on $($env:COMPUTERNAME)")
     $out.Add("Finished  : $($Run.Finished.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))")
     $pairs = @()

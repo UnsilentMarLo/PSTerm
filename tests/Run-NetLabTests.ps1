@@ -29,7 +29,9 @@ param(
     [string]$IosHostname = 'sw1',
     [string]$User = 'admin',
     [string]$Password = 'lab',
-    [string]$EnableSecret = 'lab'
+    [string]$EnableSecret = 'lab',
+    # Only the tests whose name contains this text (while working on one section).
+    [string]$Only = ''
 )
 
 Set-StrictMode -Version Latest
@@ -49,6 +51,7 @@ $script:Passed = 0; $script:Failed = 0
 $script:Failures = New-Object System.Collections.Generic.List[string]
 function Test-Case {
     param([string]$Name, [scriptblock]$Body)
+    if ($Only -and $Name -notlike "*$Only*") { return }
     try { & $Body; $script:Passed++; Write-Host "  PASS  $Name" -ForegroundColor DarkGreen }
     catch { $script:Failed++; $m = "  FAIL  $Name`n        $($_.Exception.Message)"; $script:Failures.Add($m); Write-Host $m -ForegroundColor Red }
 }
@@ -63,13 +66,14 @@ $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credential
 [void](Set-PSTermCredential -Store $store -Root $sandbox -Name 'ios login' -Username 'lab' -Secret 'lab')
 [void](Set-PSTermCredential -Store $store -Root $sandbox -Name 'ios enable' -Secret 'lab')
 
-function Open-IosDevice([string]$Type, [switch]$Enter) {
+function Open-IosDevice([string]$Type, [switch]$Enter, [string]$Address = '') {
+    $addr = $(if ($Address) { $Address } else { $IosAddress })
     $p = New-PSTermProfile -Name "ios $Type" -Type $Type
     if ($Type -eq 'SSH') {
-        $p.ssh.host = $IosAddress
+        $p.ssh.host = $addr
         $p.ssh.extraOptions = @("UserKnownHostsFile=$(Join-Path $sandbox 'known_hosts')", 'HostKeyAlgorithms=+ssh-rsa', 'KexAlgorithms=+diffie-hellman-group14-sha1')
     }
-    else { $p.telnet.host = $IosAddress }
+    else { $p.telnet.host = $addr }
     $a = @{ Profile = $p; Store = $store; Root = $sandbox; Credential = 'ios login'; EnableCredential = 'ios enable'; Enter = $Enter }
     if ($Type -eq 'SSH') { $a.AcceptHostKey = $true }
     Connect-PSTermDevice @a
@@ -347,7 +351,7 @@ try {
         Write-Host "`nReal IOS XE: the terminal" -ForegroundColor Yellow
         Write-Host "`nReal IOS XE: plugins" -ForegroundColor Yellow
         # Loaded here, at script level: window event handlers run outside a test case's scope and would not see functions defined inside it.
-        foreach ($f in 'DeviceParsersNet', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'Reconnect', 'Broadcast', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
+        foreach ($f in 'DeviceParsersNet', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
         foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
         # An unhandled exception in a window would otherwise open a modal dialog and stop the run for good.
         try { [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::ThrowException) } catch { }
@@ -448,6 +452,56 @@ try {
                 Close-Terminal $c
             }
         }
+        Write-Host "`nReal IOS XE: rollouts" -ForegroundColor Yellow
+        $rollTargets = @(); $ri = 0
+        foreach ($a in @($IosAddress, $IosPeer)) { if (-not $a) { continue }; $ri++; $t = New-PSTermProfile -Name "roll$ri" -Type 'Telnet'; $t.telnet.host = $a; $rollTargets += $t }
+        function Invoke-LabRollout($Plan, [string]$Mode, [hashtable]$Extra = @{}) {
+            $splat = @{ Plan = $Plan; Mode = $Mode; Store = $store; Root = $sandbox; Credential = 'ios login'; EnableCredential = 'ios enable'; TimeoutSec = 240 }
+            foreach ($k in $Extra.Keys) { $splat[$k] = $Extra[$k] }
+            Invoke-PSTermRollout @splat
+        }
+        function Get-LabInterface([string]$Address, [string]$Name) {
+            $s = Open-IosDevice 'Telnet' -Enter -Address $Address
+            try { (Invoke-PSTermCommand $s "show running-config interface $Name").Text } finally { Disconnect-PSTermDevice $s }
+        }
+        Test-Case 'rollout: dry run, then apply with a canary, on two real IOS XE switches: lines arrive, the timer is cancelled, the audit log has them' {
+            $csvText = "Host,descr,ip`nroll1,rollout-one,10.88.0.1`nroll2,rollout-two,10.88.0.2"
+            $plan = New-PSTermRolloutPlan -Template "interface Loopback88`n description {{descr}}`n ip address {{ip}} 255.255.255.255" -Row @(ConvertFrom-PSTermRolloutTable -Text $csvText) -Profile $rollTargets
+            Assert-True $plan.CanBeApplied "plan: $(@($plan.Problems) -join '; ') $(@($plan.Items | ForEach-Object { $_.Problems }) -join '; ')"
+            $dry = Invoke-LabRollout $plan 'DryRun'
+            Assert-True (@($dry.Hosts | Where-Object { $_.Status -eq 'OK' }).Count -eq 2) "dry run: $(($dry.Hosts | ForEach-Object { "$($_.Target)=$($_.Status) $($_.Error)" }) -join '; ')"
+            Assert-True (@($dry.Rows | Where-Object { $_.State -eq 'new' }).Count -eq 6) 'every line should be new on a fresh switch'
+            Assert-True ((Get-LabInterface $IosAddress 'Loopback88') -notmatch 'rollout-one') 'the dry run changed the switch'
+            $r = Invoke-LabRollout $plan 'Apply' @{ Confirmed = $true; CanaryCount = 1; RollbackMinutes = 3 }
+            Assert-True (@($r.Hosts | Where-Object { $_.Status -eq 'OK' }).Count -eq 2) "apply: $(($r.Hosts | ForEach-Object { "$($_.Target)=$($_.Status) $($_.Error)" }) -join '; ')"
+            Assert-True ($r.Hosts[0].Stage -eq 'Canary' -and $r.Hosts[1].Stage -eq 'Rest') 'stages'
+            Assert-True ($r.Hosts[0].Result -match 'configuration \+\d+') "no diff reported: $($r.Hosts[0].Result)"
+            Assert-True ((Get-LabInterface $IosAddress 'Loopback88') -match 'description rollout-one' -and (Get-LabInterface $IosPeer 'Loopback88') -match 'description rollout-two') 'the lines are not on the switches'
+            foreach ($a in @($IosAddress, $IosPeer)) {
+                $s = Open-IosDevice 'Telnet' -Enter -Address $a
+                try { Assert-True ((Invoke-PSTermCommand $s 'show reload').Text -match 'No reload is scheduled') "a reload timer is still running on $a" } finally { Disconnect-PSTermDevice $s }
+            }
+            $audit = @(Get-Content -LiteralPath (Get-PSTermRolloutAuditPath -Root $sandbox)) -join "`n"
+            Assert-True ($audit -match 'description rollout-two' -and $audit -match 'apply-end') 'audit log incomplete'
+            $again = Invoke-LabRollout $plan 'DryRun'
+            Assert-True (@($again.Rows | Where-Object { $_.State -eq 'present' }).Count -ge 4) "a second dry run should find the lines present: $(($again.Rows | ForEach-Object { "$($_.Line)=$($_.State)" }) -join '; ')"
+        }
+        Test-Case 'rollout: a refused line on the canary stops everything, and the second switch is untouched' {
+            $csvText = "Host,descr`nroll1,x`nroll2,y"
+            $plan = New-PSTermRolloutPlan -Template "interface Loopback89`n description {{descr}}`n bogus command here" -Row @(ConvertFrom-PSTermRolloutTable -Text $csvText) -Profile $rollTargets
+            $plan.DryRunHash = $plan.Hash   # the dry run itself does not know a command is bogus; the apply must cope
+            $r = Invoke-LabRollout $plan 'Apply' @{ Confirmed = $true; CanaryCount = 1; RollbackMinutes = 3 }
+            Assert-True ($r.Hosts[0].Status -eq 'Failed' -and $r.Hosts[1].Status -eq 'Skipped') "hosts: $(($r.Hosts | ForEach-Object { "$($_.Target)=$($_.Status)" }) -join '; ')"
+            Assert-True ((Get-LabInterface $IosPeer 'Loopback89') -notmatch 'description') 'the second switch was touched'
+            foreach ($a in @($IosAddress, $IosPeer)) {
+                $s = Open-IosDevice 'Telnet' -Enter -Address $a
+                try {
+                    Assert-True ((Invoke-PSTermCommand $s 'show reload').Text -match 'No reload is scheduled') "a reload timer is left on $a"
+                    $null = Send-PSTermConfig -Session $s -Line @('no interface Loopback89', 'no interface Loopback88')
+                }
+                finally { Disconnect-PSTermDevice $s }
+            }
+        }
         Test-Case 'a tab with automatic reconnection opens the SSH session again by itself after the switch reloads' {
             # Keys and configuration have to survive the reload.
             $s = Open-IosDevice 'Telnet' -Enter
@@ -511,6 +565,8 @@ try {
             finally { Close-Terminal $c }
         }
     }
+
+    . (Join-Path $PSScriptRoot 'Fixtures' | Join-Path -ChildPath 'NetLabTransfer.ps1')
 
     if ($GnsAddress) {
         Write-Host "`nGNS3: two FRRouting routers behind Telnet console ports" -ForegroundColor Yellow

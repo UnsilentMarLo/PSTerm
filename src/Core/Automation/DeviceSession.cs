@@ -81,6 +81,14 @@ namespace PSTerm.Automation
         /// <summary>{minutes} is replaced.</summary>
         public string ReloadInCommand = "reload in {minutes}";
         public string ReloadCancelCommand = "reload cancel";
+
+        /// <summary>The command that prints the running configuration.</summary>
+        public string ShowConfigCommand = "show running-config";
+        /// <summary>
+        /// Lines of the configuration listing that change by themselves (timestamps, checksums), one regular
+        /// expression: a saved copy leaves them out, so two copies differ only where the configuration did.
+        /// </summary>
+        public string VolatileConfigPattern = @"^(Building configuration|Current configuration\s*:|! Last configuration change|! NVRAM config last updated|! No configuration change since|ntp clock-period)";
     }
 
     public sealed class CommandResult

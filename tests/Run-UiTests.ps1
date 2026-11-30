@@ -28,14 +28,16 @@ Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'Reconnect', 'Broadcast', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
-foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'RolloutDialog', 'TransferUi', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
 # Windows PowerShell resolves framework assemblies by name; PowerShell 7 needs the
 # whole reference set the core itself is built with.
 Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeLoginDevice.cs')
 Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeIosDevice.cs')
+Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\LoopbackLink.cs')
+Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeTransferDevice.cs')
 . (Join-Path $PSScriptRoot 'Fixtures\New-FakeSwitchFactory.ps1')
 
 Add-Type -Namespace T -Name W -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, int m, System.IntPtr w, System.IntPtr l);'
@@ -1107,7 +1109,143 @@ try {
             Assert-True ($dlg.State.Run.Done) 'the run is not finished'
         }
         finally { Close-PluginDialog $dlg }
-    }}
+    }
+
+    Write-Host "`nRollout window" -ForegroundColor Yellow
+
+    $global:RolloutAsked = $null
+    function New-RolloutDialog {
+        param([bool]$Answer = $true)
+        Reset-Store
+        $state.DetectedPorts = @()
+        [void](Add-TestProfile -Name 'lab-core' -Folder 'Lab' -HostName '192.168.77.1')
+        [void](Add-TestProfile -Name 'lab-edge' -Folder 'Lab' -HostName '192.168.77.2')
+        $global:RolloutAsked = $null
+        $answerBlock = [scriptblock]::Create("param(`$m) `$global:RolloutAsked = `$m; `$$Answer")
+        $dlg = New-PSTermRolloutDialog -State $state -SessionFactory (New-FakeSwitchFactoryText -FixtureDir $fixtureDir) -Confirm $answerBlock
+        $dlg.Form.Owner = $form
+        $dlg.Form.Show()
+        Pump 300
+        $dlg.TemplateBox.Text = "interface GigabitEthernet0/1`r`n description {{descr}}"
+        $dlg.ValuesBox.Text = "Host,descr`r`nlab-core,uplink`r`nlab-edge,access"
+        Pump 100
+        $dlg
+    }
+    function Close-RolloutDialog { param($Dlg) $Dlg.Timer.Stop(); $Dlg.Form.Close(); $Dlg.Form.Dispose(); $Dlg.Shell.Tips.Dispose() }
+    function Wait-Rollout { param($Dlg, [int]$Ms = 40000)
+        Assert-True (Wait-Until { $Dlg.State.Rollout -and $Dlg.State.Rollout.Done -and -not $Dlg.StopButton.Enabled } $Ms) "the rollout did not finish (status: '$($Dlg.Status.Text)')"
+        Pump 200
+    }
+
+    Test-Case 'rollout: only Make plan is possible at first; the plan unlocks the dry run; the dry run unlocks Apply' {
+        $dlg = New-RolloutDialog
+        try {
+            Assert-True ($dlg.PlanButton.Enabled -and -not $dlg.DryButton.Enabled -and -not $dlg.ApplyButton.Enabled -and -not $dlg.StopButton.Enabled) 'wrong buttons at the start'
+            $dlg.PlanButton.PerformClick(); Pump 150
+            Assert-True $dlg.State.Plan.CanBeApplied "plan: $($dlg.Status.Text)"
+            Assert-True ($dlg.DryButton.Enabled -and -not $dlg.ApplyButton.Enabled) 'Apply was open before a dry run'
+            Assert-Equal 2 $dlg.Grid.Rows.Count 'the plan view shows one row per device'
+            $dlg.DryButton.PerformClick(); Pump 100
+            Assert-True ($dlg.StopButton.Enabled -and -not $dlg.PlanButton.Enabled -and -not $dlg.TemplateBox.Enabled) 'the window did not lock while the dry run was going'
+            Wait-Rollout $dlg
+            Assert-True ($dlg.Status.Text -match 'Dry run passed: 2 of 2') $dlg.Status.Text
+            Assert-True $dlg.ApplyButton.Enabled 'Apply stayed locked after a clean dry run'
+            Assert-Equal 'Results' ([string]$dlg.ViewBox.SelectedItem)
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Test-Case 'rollout: changing the template after the dry run locks Apply again' {
+        $dlg = New-RolloutDialog
+        try {
+            $dlg.PlanButton.PerformClick(); Pump 100
+            $dlg.DryButton.PerformClick(); Wait-Rollout $dlg
+            Assert-True $dlg.ApplyButton.Enabled 'precondition'
+            $dlg.TemplateBox.Text = $dlg.TemplateBox.Text + "`r`n no shutdown"; Pump 100
+            Assert-True (-not $dlg.ApplyButton.Enabled -and -not $dlg.DryButton.Enabled) 'Apply or the dry run stayed open on an edited template'
+            Assert-True ($dlg.Status.Text -match 'make the plan again') $dlg.Status.Text
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Test-Case 'rollout: a plan with a problem says so and cannot be dry-run' {
+        $dlg = New-RolloutDialog
+        try {
+            $dlg.ValuesBox.Text = "Host,descr`r`nno-such-device,x"; Pump 100
+            $dlg.PlanButton.PerformClick(); Pump 150
+            Assert-True (-not $dlg.State.Plan.CanBeApplied) 'a plan with an unknown device was accepted'
+            Assert-True (-not $dlg.DryButton.Enabled) 'the dry run is open on a bad plan'
+            Assert-True ($dlg.Status.Text -match 'problem') $dlg.Status.Text
+            Assert-True ([string]$dlg.Grid.Rows[0].Cells['Problems'].Value -match 'No saved connection') 'the problem is not shown in the table'
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Test-Case 'rollout: the question before an apply names the canary, the timer and the audit log; "No" changes nothing' {
+        $dlg = New-RolloutDialog -Answer $false
+        try {
+            $dlg.PlanButton.PerformClick(); Pump 100
+            $dlg.DryButton.PerformClick(); Wait-Rollout $dlg
+            $audit = Get-PSTermRolloutAuditPath -Root $state.Root
+            $before = $(if (Test-Path -LiteralPath $audit) { @(Get-Content -LiteralPath $audit).Count } else { 0 })
+            $dlg.ApplyButton.PerformClick(); Pump 300
+            Assert-True ($global:RolloutAsked -match 'Canary first: lab-core' -and $global:RolloutAsked -match 'rollback timer' -and $global:RolloutAsked -match 'audit log') "question: $global:RolloutAsked"
+            Assert-True ($dlg.State.Rollout.Mode -eq 'DryRun') 'an apply started although the answer was No'
+            $after = $(if (Test-Path -LiteralPath $audit) { @(Get-Content -LiteralPath $audit).Count } else { 0 })
+            Assert-Equal $before $after 'something was written to the audit log for an apply that was declined'
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Test-Case 'rollout: Apply changes the devices canary first, and the audit log holds every command' {
+        $dlg = New-RolloutDialog -Answer $true
+        try {
+            $dlg.PlanButton.PerformClick(); Pump 100
+            $dlg.DryButton.PerformClick(); Wait-Rollout $dlg
+            $dlg.ApplyButton.PerformClick(); Pump 100
+            Wait-Rollout $dlg
+            Assert-True ($dlg.Status.Text -match 'Apply: 2 of 2 devices done') $dlg.Status.Text
+            Assert-Equal 'Canary' $dlg.State.Rollout.Hosts[0].Stage
+            Assert-Equal 'Rest' $dlg.State.Rollout.Hosts[1].Stage
+            $audit = @(Get-Content -LiteralPath (Get-PSTermRolloutAuditPath -Root $state.Root)) -join "`n"
+            Assert-True ($audit -match 'description uplink' -and $audit -match 'description access' -and $audit -match 'apply-end') 'the audit log is incomplete'
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Test-Case 'rollout: Stop during a dry run leaves the window usable and Apply locked' {
+        $dlg = New-RolloutDialog
+        try {
+            $dlg.PlanButton.PerformClick(); Pump 100
+            $dlg.DryButton.PerformClick(); Pump 50
+            $dlg.StopButton.PerformClick(); Pump 400
+            Assert-True ($dlg.State.Rollout.Done) 'not finished'
+            Assert-True ($dlg.PlanButton.Enabled -and -not $dlg.ApplyButton.Enabled) 'wrong buttons after Stop'
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Write-Host "`
+File transfer window" -ForegroundColor Yellow
+    Test-Case 'transfer: the progress window shows a finished transfer, gives the line back and says how it went' {
+        $data = New-Object byte[] 3000; (New-Object System.Random(4)).NextBytes($data)
+        $dev = New-Object FakeTransferDevice('send-xmodem', $data, 'cfg.bin', '')
+        $term = New-Object PSTerm.Vt.TerminalEmulator(80, 24, 100)
+        $session = New-Object PSTerm.TerminalSession($dev, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+        $session.Connect()
+        $out = Join-Path $sandbox 'transfer-out.bin'
+        $dev.StartPeer()
+        $job = [PSTerm.Transfer.TransferJob]::StartReceive($session, 'xmodem', $out, $true, (New-Object PSTerm.Transfer.TransferOptions))
+        Show-PSTermTransferProgress -State $state -Job $job -Tab $null
+        Assert-True $job.Done 'the window closed before the transfer ended'
+        Assert-True ($state.StatusLeft.Text -match 'Transfer finished') "status: $($state.StatusLeft.Text)"
+        Assert-True (-not $session.TransferActive) 'the line is still taken'
+        Assert-True ((Get-Item -LiteralPath $out).Length -ge 3000) 'no file'
+        $session.Dispose()
+    }
+    Test-Case 'transfer: the ribbon has the Transfer button, off without a tab' {
+        Assert-True ($null -ne $state.Ribbon.Find('transfer')) 'no transfer item in the ribbon'
+    }
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'AccessibilityTests.ps1')
+
+    Test-Case 'rollout: the ribbon has the Rollout button' {
+        Assert-True ($null -ne $state.Ribbon.Find('rollout')) 'no rollout item in the ribbon'
+    }
+}
 finally {
     if ($form) { try { $form.Tag.MainTimer.Stop() } catch { }; try { $form.Tag.Ports.Dispose() } catch { } ; $form.Dispose() }
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue

@@ -120,10 +120,14 @@ catch {
 . (Join-Path $Root 'src\Reconnect.ps1')
 . (Join-Path $Root 'src\Broadcast.ps1')
 . (Join-Path $Root 'src\Plugins.ps1')
+. (Join-Path $Root 'src\Rollout.ps1')
+. (Join-Path $Root 'src\RolloutRun.ps1')
 . (Join-Path $Root 'src\Ui\Theme.ps1')
 . (Join-Path $Root 'src\Ui\Dialogs.ps1')
 . (Join-Path $Root 'src\Ui\Tools.ps1')
 . (Join-Path $Root 'src\Ui\PluginDialog.ps1')
+. (Join-Path $Root 'src\Ui\RolloutDialog.ps1')
+. (Join-Path $Root 'src\Ui\TransferUi.ps1')
 . (Join-Path $Root 'src\Ui\MainWindow.ps1')
 
 # -----------------------------------------------------------------------------

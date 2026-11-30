@@ -179,6 +179,57 @@ your Windows rights, so run only plugins you trust (one that is not shipped with
 approval of its exact files first). Every run leaves a log of what was sent to which device
 (`Logs\plugins`). Write your own: [docs/PLUGINS.md](docs/PLUGINS.md).
 
+**Rollouts**
+
+*Rollout* on the toolbar changes many devices from one template. You write the configuration
+lines for one device with `{{variables}}`, paste a table with one line per device (a spreadsheet
+saved as CSV; a column called `Host`, `Device`, `Target` or `Name` says which connection a row is
+for), and go through three steps, each of which only unlocks when the one before it is done:
+
+1. **Make plan** - the exact lines each device would get. Nothing is touched. A cell is plain
+   text (never evaluated), a value with a line break is refused, an unknown or repeated device, a
+   missing column or a `reload`, `erase`, `delete` or `copy ... startup-config` line is a problem
+   that blocks the plan; a risky line (a VLAN removed, a management interface shut down) is a warning.
+2. **Dry run** - logs in to every device read-only, reads its configuration and says, line by line,
+   whether it is already there. Nothing is changed. A plan that passes is stamped with its hash; if the
+   template, the table or the order changes afterwards, the stamp no longer fits and the dry run has to be
+   repeated.
+3. **Apply** - only after a current dry run and a question that names the canary devices, the timer
+   and the audit log. The canary devices (the first one by default) go alone; the others start only when
+   every canary came out clean, otherwise the rollout halts and says so. Each device gets a copy of its
+   configuration, a rollback timer (`reload in N`), the lines, a check by opening a **second** session
+   (only then is the timer cancelled; if the way in is gone the device reloads to its saved
+   configuration by itself), an optional `write memory`, and a copy afterwards - the difference
+   between the two copies is what changed.
+
+Every apply writes to `Logs\audit.log` (when, who, what plan, every line sent to every device, secrets
+masked) before anything is sent; if the log cannot be written the apply does not start. The audit log
+is not switched off by any setting. Tested against real Cisco IOS XE switches in Cisco Modeling Labs
+(`tests\Run-NetLabTests.ps1`).
+
+**File transfer**
+
+*Transfer* on the toolbar sends or receives a file over a serial or Telnet connection with
+**XMODEM** (128-byte blocks with a checksum, or 1024-byte blocks with a CRC) or **YMODEM** (the name
+and exact length travel with the file). It is what moves firmware or a configuration to a switch that
+has no address yet. Start the receiving side on the device first, then start the transfer in PSTerm: it
+waits up to a minute for the device to ask. While a file moves, the screen is not updated and the
+keyboard is not used. A name sent by the device is made safe (only the last part, no device names,
+nothing outside the folder you chose), an existing file is never overwritten by YMODEM, and a transfer
+that does not finish leaves no half file behind. SSH connections are refused with the reason: the
+pseudo-console they run in changes control bytes, so use `scp` there. Checked against lrzsz
+(`sx`, `sb`, `rx`, `rb`), an independent implementation, over Telnet.
+
+**Accessibility**
+
+The toolbar, the tab strip and the terminal are painted by PSTerm, so a screen reader would see
+nothing of them by default. They now present themselves to MSAA clients (Narrator, NVDA, JAWS):
+every toolbar button has a name, a role (push, drop-down or toggle button), a state and a place and can
+be pressed; every tab says its title and whether it is selected, disconnected or has new output;
+the terminal's text can be read as its value; and every field of the dialogs carries the name of its
+label. Output that arrives is not announced as it comes (the terminal is read when asked). The
+command palette (Ctrl+Shift+P) reaches the main commands from the keyboard.
+
 **Logging**
 
 Plain-text logs are what was on the screen: a device that draws and then erases

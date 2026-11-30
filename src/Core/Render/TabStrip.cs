@@ -120,6 +120,14 @@ namespace PSTerm.Render
         public IList<TabStripItem> Items { get { return _items; } }
         public int Count { get { return _items.Count; } }
 
+        protected override AccessibleObject CreateAccessibilityInstance() { return new TabStripAccessible(this); }
+        internal Rectangle AccessibleNewTabBounds() { return NewTabBounds; }
+        internal void RequestNewTab()
+        {
+            EventHandler h = NewTabRequested;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
         public int SelectedIndex
         {
             get { return _selectedIndex; }

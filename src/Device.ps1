@@ -328,19 +328,18 @@ function Get-PSTermRunningConfig {
     # so a copy that saw one is taken again. A configuration never contains such a line itself.
     $result = $null
     for ($attempt = 1; $attempt -le 4; $attempt++) {
-        $result = $Session.Invoke('show running-config', 120000)
-        if (-not $result.Succeeded) { throw "show running-config failed: $(if ($result.TimedOut) { 'it did not finish' } else { $result.Error })" }
+        $result = $Session.Invoke($Session.Driver.ShowConfigCommand, 120000)
+        if (-not $result.Succeeded) { throw "$($Session.Driver.ShowConfigCommand) failed: $(if ($result.TimedOut) { 'it did not finish' } else { $result.Error })" }
         if (-not $result.NoiseSeen) { break }
         if ($attempt -eq 4) { throw 'The device kept printing log messages into the configuration, so no clean copy could be taken. Try again in a moment.' }
         Start-Sleep -Milliseconds 1500
     }
 
-    if (-not $Volatile) {
-        $Volatile = @('^Building configuration', '^Current configuration\s*:', '^! Last configuration change', '^! NVRAM config last updated', '^! No configuration change since', '^ntp clock-period')
-    }
+    # What changes by itself is the driver's to say: an ASA has other lines than IOS.
+    if (-not $Volatile) { $Volatile = @([string]$Session.Driver.VolatileConfigPattern) }
     @($result.Lines | Where-Object {
         $line = $_
-        -not ($Volatile | Where-Object { $line -match $_ })
+        -not ($Volatile | Where-Object { $_ -and $line -match $_ })
     })
 }
 

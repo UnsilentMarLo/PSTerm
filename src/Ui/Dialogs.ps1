@@ -62,6 +62,9 @@ function Add-PSTermField {
 
     $labelControl = New-PSTermLabel -Text $Label -Theme $Theme
     $Grid.Controls.Add($labelControl, 0, $row)
+    # The label sits next to the field only on screen; a screen reader needs the name on the field itself.
+    if ($Label -and -not $Control.AccessibleName) { $Control.AccessibleName = ($Label -replace '[:&]', '').Trim() }
+    if ($Label -and $Control.Tag -is [System.Windows.Forms.TextBox] -and -not $Control.Tag.AccessibleName) { $Control.Tag.AccessibleName = ($Label -replace '[:&]', '').Trim() }
     $Control.Dock = 'Fill'
     $Control.Margin = New-Object System.Windows.Forms.Padding(3)
     # A combo box will not take an arbitrary height, so the row is matched to it
@@ -635,6 +638,10 @@ function Show-PSTermCommandPalette {
     Add-Command 'Select all'             ''                            { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.SelectAll() } }.GetNewClosure()
     Add-Command 'Reset terminal'         'Clear the screen and modes'  { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.ResetTerminal() } }.GetNewClosure()
     Add-Command 'Send break'             'Serial only'                 { Invoke-PSTermSendBreak -State $State }.GetNewClosure()
+    Add-Command 'Send a file (XMODEM-1K)...'  'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Send -Protocol xmodem-1k }.GetNewClosure()
+    Add-Command 'Send a file (YMODEM)...'     'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Send -Protocol ymodem }.GetNewClosure()
+    Add-Command 'Receive a file (XMODEM)...'  'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Receive -Protocol xmodem }.GetNewClosure()
+    Add-Command 'Receive files (YMODEM)...'   'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Receive -Protocol ymodem }.GetNewClosure()
     Add-Command 'Import PuTTY sessions'  'From the registry'           { Invoke-PSTermImportPutty -State $State }.GetNewClosure()
     Add-Command 'Import ssh_config hosts' 'From ~/.ssh/config'         { Invoke-PSTermImportSshConfig -State $State }.GetNewClosure()
     Add-Command 'Toggle theme'           'Dark and light'              { Invoke-PSTermToggleTheme -State $State }.GetNewClosure()

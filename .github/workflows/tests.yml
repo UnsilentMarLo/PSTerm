@@ -1,0 +1,28 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  suites:
+    # The native core is compiled with the in-box C# compiler, so this needs Windows.
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core, profiles, integration, device and plugin suites on both editions
+        shell: pwsh
+        run: ./tests/Run-AllTests.ps1 -BothEditions -Only Core,Profiles,Integration,Device,Plugins
+
+  window:
+    # Drives the real window; a hosted runner may not give it a usable desktop, so a
+    # failure here is reported but does not turn the run red.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Window suite
+        shell: pwsh
+        run: ./tests/Run-AllTests.ps1 -BothEditions -Only Window
