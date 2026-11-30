@@ -70,7 +70,10 @@ function Add-PSTermField {
     # A combo box will not take an arbitrary height, so the row is matched to it
     # rather than the other way round.
     if ($Control -is [PSTerm.Render.ThemedComboBox]) {
-        $Control.ItemHeight = [int]($Control.Font.Height * 1.25)
+        # The control has no parent yet, so its own Font is still the framework default; the height comes from the UI font it will get.
+        $uiFont = New-PSTermFont
+        $Control.ItemHeight = [int]($uiFont.Height * 1.25)
+        $uiFont.Dispose()
     }
     $Grid.Controls.Add($Control, 1, $row)
 
@@ -208,6 +211,12 @@ function Invoke-PSTermEditProfile {
     $nameBox   = Add-PSTermField $general 'Name'   (New-PSTermTextField $Profile.name) $theme -Tip "What the connection is called in the list. Leave 'New connection' when you only enter an address: PSTerm then names it from DNS, or from the device's own prompt once it has connected."
     $folderBox = Add-PSTermField $general 'Folder' (New-PSTermComboField -Items (Get-PSTermAllFolderPaths -Store $State.Store) -Value $Profile.folder -Editable) $theme -Tip 'The folder the connection is listed in. Type a new name to create one; use / for subfolders.'
     $typeBox   = Add-PSTermField $general 'Type'   (New-PSTermComboField -Items @('SSH', 'Telnet', 'Serial', 'Shell') -Value $Profile.type) $theme -Tip "How to connect: SSH or Telnet over the network, Serial through a COM port, or Shell for a local program.$folderHint"
+    # What kind of device is at the other end: plugins, rollouts and scripts speak its language (prompts, pager, save command).
+    $driverList = @(Get-PSTermDriverList -Root $State.Root)
+    $presetLabels = @($driverList | ForEach-Object { [string]$_.Description })
+    $currentPreset = Get-PSTermProfilePreset -Profile $Profile
+    $currentLabel = [string](@($driverList | Where-Object { $_.Name -eq $currentPreset } | Select-Object -First 1 | ForEach-Object { $_.Description }))
+    $presetBox = Add-PSTermField $general 'Device' (New-PSTermComboField -Items $presetLabels -Value $currentLabel) $theme -Tip 'The kind of device this is. Plugins, rollouts and scripts use it to know the prompts, the pager and the commands to save or to undo a change. Cisco IOS / IOS XE is the default.'
 
     # ---- per-transport panels ------------------------------------------
     $sshGrid = New-PSTermFieldGrid
@@ -450,6 +459,8 @@ function Invoke-PSTermEditProfile {
 
     # ---- read back -------------------------------------------------------
     $Profile.type = [string]$typeBox.SelectedItem
+    $pickedPreset = [string](@($driverList | Where-Object { $_.Description -eq [string]$presetBox.SelectedItem } | Select-Object -First 1 | ForEach-Object { $_.Name }))
+    $Profile | Add-Member -NotePropertyName devicePreset -NotePropertyValue $(if ($pickedPreset -and $pickedPreset -ne 'cisco-ios') { $pickedPreset } else { '' }) -Force
     $Profile.autoReconnect = $(if ($Profile.type -eq 'SSH') { [bool]$sshReconnect.Checked } elseif ($Profile.type -eq 'Telnet') { [bool]$telnetReconnect.Checked } else { $false })
 
     $Profile.ssh.host = $sshHost.Text.Trim()
@@ -637,6 +648,7 @@ function Show-PSTermCommandPalette {
     Add-Command 'Paste'                  'Ctrl+Shift+V'                { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.PasteClipboard() } }.GetNewClosure()
     Add-Command 'Select all'             ''                            { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.SelectAll() } }.GetNewClosure()
     Add-Command 'Reset terminal'         'Clear the screen and modes'  { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.ResetTerminal() } }.GetNewClosure()
+    Add-Command 'Stop the running snippet' 'One that waits for the device' { Stop-PSTermSnippetRun -State $State }.GetNewClosure()
     Add-Command 'Send break'             'Serial only'                 { Invoke-PSTermSendBreak -State $State }.GetNewClosure()
     Add-Command 'Send a file (XMODEM-1K)...'  'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Send -Protocol xmodem-1k }.GetNewClosure()
     Add-Command 'Send a file (YMODEM)...'     'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Send -Protocol ymodem }.GetNewClosure()

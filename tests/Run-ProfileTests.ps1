@@ -1018,6 +1018,7 @@ Test-Case 'an unreadable credential file is copied aside before it can be overwr
     Assert-True (@(Get-ChildItem (Split-Path $path) -Filter 'credentials*.corrupt-*').Count -ge 1) 'the unreadable file was not copied aside'
 }
 
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'SnippetScriptTests.ps1')
 }
 finally {
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue

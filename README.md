@@ -179,6 +179,37 @@ your Windows rights, so run only plugins you trust (one that is not shipped with
 approval of its exact files first). Every run leaves a log of what was sent to which device
 (`Logs\plugins`). Write your own: [docs/PLUGINS.md](docs/PLUGINS.md).
 
+**Device types**
+
+A connection has a *Device* setting (in the editor, under Type): *Cisco IOS / IOS XE* (the default) or
+*Cisco ASA*. It chooses the driver (`src\Drivers\*.json`) that says what the prompts look like, how to switch
+the pager off, what an error looks like, and which commands save a configuration or undo a change. Plugins
+that read IOS output refuse a connection set up as something else, with the reason, instead of misreading it;
+*Run commands* and *Config backup* work with any device type. Rollouts use the driver of each device. A driver
+file in a `Drivers` folder next to `PSTerm.ps1` adds a type or replaces a built-in one. The ASA driver was
+written and checked against a real ASAv 9.24 in Cisco Modeling Labs: login with a user name, enable, the
+pager, errors, the "save the configuration?" question (always answered no), the rollback timer and backups.
+
+**Snippets that wait**
+
+A line that starts with `@` in a snippet is not sent to the device; it says what to do between the
+commands, so a snippet can do what an expect script does:
+
+```
+enable
+@wait Password:
+@secret lab enable
+@wait #
+terminal length 0
+show version
+```
+
+`@wait <pattern>` (a regular expression, matched against new output), `@timeout <seconds>` (for the waits after
+it; the default is 30), `@sleep <seconds>`, `@secret <quick credential>` (types the saved secret, which is never
+shown) and `@type <text>` (no Enter). You see all of it before it starts; a directive that is not known is an
+error before anything is typed; a wait that runs out stops the snippet and says what it waited for. *Stop the
+running snippet* is in the command palette.
+
 **Rollouts**
 
 *Rollout* on the toolbar changes many devices from one template. You write the configuration
@@ -374,9 +405,15 @@ The core must stay within **C# 5**. Windows PowerShell 5.1 compiles it through t
 powershell -NoProfile -File tests\Run-AllTests.ps1 -BothEditions
 ```
 
-Three suites: the emulator in isolation, the profile and connection layer, and
-integration tests that drive real processes and pseudo-consoles. The core is
-recompiled automatically whenever a `.cs` file changes.
+Suites: the emulator in isolation, the profile and connection layer, integration tests that
+drive real processes and pseudo-consoles, the device layer against a simulated switch, plugins,
+rollouts, file transfer over a faulty link, the window (including what a screen reader sees), and
+`tests\Run-DpiTests.ps1`, which builds the windows at several display scalings (the text size is
+multiplied with `PSTERM_UI_SCALE`) and reports captions that do not fit and windows larger than the
+screen. `tests\Run-NetLabTests.ps1` runs against the lab in `tests\Lab` (real Cisco IOS XE and ASA in
+Cisco Modeling Labs, a Linux container that speaks lrzsz). On GitHub the suites run on every push
+(`.github\workflows	ests.yml`; the window suite there is allowed to fail because a hosted runner may
+not give it a desktop). The core is recompiled automatically whenever a `.cs` file changes.
 
 Serial is the one area the tests cannot reach without hardware. Verifying it needs
 a real adapter or a `com0com` virtual pair.

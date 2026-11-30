@@ -109,6 +109,19 @@ Things to know about the lab switches:
 - A privilege-15 user lands in `#` straight after login.
 - CML lab changes need `stop`, `wipe`, edit, `start`; the API is under `/api/v0`.
 
+### The ASAv and lrzsz parts
+
+- A Cisco **ASAv** 9.24 node (`asa1`) in the same lab, its `Management0/0` cabled to `sw1`'s `Ethernet0/3` so it
+  gets a LAN address by DHCP. User `labadmin` / `psterm-lab-1`, enable `psterm-lab-1` (an ASA refuses
+  passwords shorter than 8 characters, which the first day-0 configuration found out the hard way), Telnet and
+  SSH on the management interface. Takes about 5 minutes to boot and 2 GB. `Run-NetLabTests.ps1 -AsaAddress <ip>`
+  tests the `cisco-asa` driver against it (the address is in the node's `layer3_addresses` in the CML API).
+- The container `psterm-lab` has the package **lrzsz** and a user `xfer` / `lab` with a bash shell. The file
+  transfer tests send and receive with `sx`, `sb`, `rx` and `rb` over Telnet (always with relative file names:
+  lrzsz refuses absolute paths as a "Security Violation"). The container's telnetd never agrees to binary mode on
+  its output, so PSTerm removes the NUL of a CR NUL itself.
+- CML Free allows five nodes: `lan`, `sw1`, `sw2`, `r1` and `asa1` are exactly five.
+
 ## What it found
 
 The first run found a real fault, not a lab quirk. After 400 ms of silence `DeviceSession.Open`

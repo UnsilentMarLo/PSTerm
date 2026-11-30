@@ -607,6 +607,7 @@ try { $Session.SendRaw("configure terminal`r"); $out += 'raw allowed' } catch { 
         Assert-True ($text.Contains('"a,b","say ""hi""","3"')) 'quoting'
         Assert-True ($text.Contains('"c","","4.5"')) 'null and invariant numbers'
     }
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'PresetTests.ps1')
 }
 finally { Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue }
 

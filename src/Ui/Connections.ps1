@@ -1,0 +1,488 @@
+<#
+.SYNOPSIS
+    Opening a connection in a tab: quick connect, the session tab, the connection attempt and the login automation.
+
+.DESCRIPTION
+    Split out of MainWindow.ps1 without a change to any function; they share the window's state object
+    and are loaded together with it (PSTerm.ps1).
+#>
+
+Set-StrictMode -Version Latest
+
+function Invoke-PSTermQuickConnect {
+    param([Parameter(Mandatory)]$State)
+
+    $text = Get-PSTermPlaceholderText -TextBox $State.QuickBox
+    if (-not $text) { return }
+
+    # An exact profile name wins over parsing, so saved sessions are reachable by name.
+    $profile = Get-PSTermProfileByName -Store $State.Store -Name $text
+    $temporary = $false
+    if (-not $profile) {
+        $profile = ConvertFrom-PSTermQuickConnect -Text $text
+        $temporary = $true
+    }
+
+    if (-not $profile) {
+        Set-PSTermStatusMessage -State $State -Message "Could not interpret '$text'. Try user@host, telnet host, COM3:115200 or cmd." -Level Warning
+        return
+    }
+
+    if ($temporary -and $profile.type -in @('SSH', 'Telnet')) {
+        $hostText = if ($profile.type -eq 'SSH') { [string]$profile.ssh.host } else { [string]$profile.telnet.host }
+        if ([PSTerm.Automation.NameLookup]::LooksLikeAddress($hostText)) { $profile.autoName = $true }
+    }
+
+    Clear-PSTermPlaceholder -TextBox $State.QuickBox
+    New-PSTermSessionTab -State $State -Profile $profile -Temporary:$temporary
+}
+
+function Connect-PSTermProfileById {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Id)
+    $profile = Get-PSTermProfileById -Store $State.Store -Id $Id
+    if ($profile) { New-PSTermSessionTab -State $State -Profile $profile }
+}
+
+function New-PSTermSessionTab {
+    <#
+    .SYNOPSIS
+        Create a tab and its terminal, then start connecting.
+    #>
+    param(
+        [Parameter(Mandatory)]$State,
+        [Parameter(Mandatory)]$Profile,
+        # A connection that is not in the saved list (quick connect, a detected port).
+        [switch]$Temporary
+    )
+
+    $terminal = New-Object PSTerm.Render.TerminalControl
+    $terminal.Dock = 'Fill'
+    $terminal.Palette = New-PSTermTerminalPalette -Name ([string]$Profile.terminal.theme)
+    $terminal.KeyMap = New-PSTermKeyEncoder -Profile $Profile
+    $terminal.CtrlCAbort = $(if ($Profile.terminal.PSObject.Properties['ctrlCAbort']) { [bool]$Profile.terminal.ctrlCAbort } else { $true })
+    $terminal.SetFont((New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)))
+    Set-PSTermTerminalHighlights -State $State -Terminal $terminal
+
+    $State.TabHost.Controls.Add($terminal)
+    $terminal.BringToFront()
+
+    $item = $State.TabStrip.Add([string]$Profile.name, $null)
+    $item.Tooltip = Get-PSTermProfileTarget -Profile $Profile
+    $item.State = [PSTerm.Render.TabState]::Connecting
+    if ($Profile.mark -and $script:PSTermMarkColours.Contains([string]$Profile.mark)) {
+        $item.Mark = $script:PSTermMarkColours[[string]$Profile.mark]
+    }
+
+    # The control must be realised before its grid size is meaningful, so the
+    # transport is told the real size rather than the 80x24 default.
+    $terminal.CreateControl()
+    [System.Windows.Forms.Application]::DoEvents()
+
+    $tab = [pscustomobject]@{
+        Item        = $item
+        Control     = $terminal
+        Session     = $null
+        Profile     = $Profile
+        Temp        = [bool]$Temporary
+        Closed      = $false
+        Logger      = $null
+        RemoteTitle = ''
+        AutoInputStarted = $false
+        CustomTitle = $false
+        # Automatic reconnection: when the session came up, whether the device refused the login, what was
+        # last typed, how many attempts in a row, and the timer that waits between them.
+        ConnectedAt = $null
+        AuthFailed  = $false
+        LastCommand = ''
+        Typed       = @{ Buffer = '' }
+        ReconnectAttempt = 0
+        ReconnectTimer = $null
+        SeenBytes   = 0
+        User        = ''
+        Password    = $null
+        Probe       = $null
+    }
+    $State.Tabs.Add($tab)
+    $item.Tag = $tab
+    Show-PSTermTabContent -State $State
+
+    # Input, resize and the other handlers belong to the terminal, not to one
+    # connection attempt, so they are wired once here.
+    $terminal.Add_Input({
+        param($sender, $e)
+        $session = $tab.Session
+        if (-not $session) { return }
+
+        if ($e.IsPaste) {
+            if (Test-PSTermPacePaste -State $State -Tab $tab -Text $e.Text) {
+                $lines = [int](Import-PSTermSettings -Root $State.Root).pacePasteLines
+                $session.SendPaced($e.Text, [Math]::Max(1, $lines))
+                return
+            }
+        }
+        elseif (-not $e.IsReply -and $session.IsPacing) {
+            # Typing while a paste is being fed in means the operator wants it stopped.
+            $session.CancelPaced()
+        }
+        if (-not $e.IsPaste -and -not $e.IsReply) {
+            $typed = ConvertTo-PSTermTypedLine -State $tab.Typed -Text $e.Text
+            if ($null -ne $typed -and $typed.Trim()) { $tab.LastCommand = $typed.Trim() }
+        }
+        $session.Send($e.Text)
+    }.GetNewClosure())
+
+    $terminal.Add_TerminalResized({
+        param($sender, $e)
+        if ($tab.Session) { $tab.Session.Resize($e.Cols, $e.Rows) }
+        Update-PSTermStatus -State $State
+    }.GetNewClosure())
+
+    # Multi-line paste into a terminal that has not asked for bracketed paste runs
+    # every line as it lands. Ask first.
+    $terminal.Add_PasteRequested({
+        param($sender, $e)
+        $current = Import-PSTermSettings -Root $State.Root
+        # The question is asked when the setting says so, and always when the text holds a command that
+        # can take the device out of service (reload, erase, ...): that one is not worth a setting.
+        $warning = Get-PSTermPasteWarning -Text $e.Text
+        if (-not $current.confirmMultilinePaste -and -not $warning) { return }
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
+            -Title 'Paste' -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
+            -Message ("Paste $($e.LineCount) lines? Each line break is sent as Enter, so every line runs as soon as it arrives." + $(if ($warning) { "`r`n`r`n$warning" } else { '' }))
+        if ($answer -ne 'Yes') { $e.Cancel = $true }
+    }.GetNewClosure())
+
+    $terminal.Add_TitleChanged({
+        param($sender, $e)
+        if (-not $e.Text) { return }
+        # The tab keeps the profile name: it is what the operator chose and it
+        # fits. The host's own title goes where there is room for it.
+        $tab.RemoteTitle = $e.Text
+        $tab.Item.Tooltip = $e.Text
+        Update-PSTermStatus -State $State
+    }.GetNewClosure())
+
+    Start-PSTermConnection -State $State -Tab $tab
+
+    Update-PSTermStatus -State $State
+    $terminal.Focus() | Out-Null
+    $tab
+}
+
+function Test-PSTermPacePaste {
+    <#
+    .SYNOPSIS
+        Whether a paste into this tab should be fed to the device in paced blocks.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [string]$Text = '')
+
+    # A device that asked for bracketed paste takes the whole block as one unit.
+    if ($Text.StartsWith([string][char]27 + '[200~', [System.StringComparison]::Ordinal)) { return $false }
+
+    switch ([string](Import-PSTermSettings -Root $State.Root).pacePaste) {
+        'All'   { return $true }
+        'Off'   { return $false }
+        'Serial' { return ($Tab.Profile.type -eq 'Serial') }
+        default { return $false }
+    }
+}
+
+function Stop-PSTermConnectionAttempt {
+    <#
+    .SYNOPSIS
+        End a tab's connection attempt before it started, saying why in the terminal.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)][string]$Message, [string]$Level = 'Warning')
+
+    $Tab.Closed = $true
+    $Tab.Item.State = [PSTerm.Render.TabState]::Failed
+    $State.TabStrip.Invalidate()
+    try { $Tab.Control.Feed("`r`n  $Message`r`n") } catch { }
+    Set-PSTermStatusMessage -State $State -Message $Message -Level $Level
+    Update-PSTermStatus -State $State
+}
+
+function Start-PSTermConnection {
+    <#
+    .SYNOPSIS
+        Work out who to log in as, check an unknown SSH host key, then connect.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    $profile = $Tab.Profile
+    $Tab.User = ''
+    $Tab.Password = $null
+
+    if ($profile.type -ne 'SSH') {
+        if ($profile.type -eq 'Telnet') {
+            $Tab.Password = (Resolve-PSTermLogin -Store $State.Store -Root $State.Root -Profile $profile).Password
+        }
+        Complete-PSTermConnection -State $State -Tab $Tab
+        return
+    }
+
+    $login = Resolve-PSTermLogin -Store $State.Store -Root $State.Root -Profile $profile
+    $user = [string]$login.User
+    if (-not $user) { $user = [string](Import-PSTermSettings -Root $State.Root).defaultSshUser }
+
+    # No user anywhere: ask, rather than letting ssh quietly use the Windows account
+    # name - which a device with centralised logins treats as a failed attempt.
+    if (-not $user) {
+        $answer = Show-PSTermInputDialog -State $State -Title 'SSH user name' `
+            -Prompt "Which user should PSTerm log in to $($profile.ssh.host) as?" `
+            -CheckboxText 'Remember this user name for the connection' `
+            -Tip 'PSTerm does not guess your Windows user name, because that is rarely the account on a switch or router.'
+        if (-not $answer -or -not $answer.Value.Trim()) {
+            Stop-PSTermConnectionAttempt -State $State -Tab $Tab -Message 'Not connected: no user name was given.'
+            return
+        }
+        $user = $answer.Value.Trim()
+        if ($answer.Checked -and -not $Tab.Temp) {
+            $stored = Get-PSTermProfileById -Store $State.Store -Id ([string]$profile.id)
+            if ($stored) { $stored.ssh.user = $user; Save-PSTermProfiles -Root $State.Root -Store $State.Store }
+        }
+    }
+    $Tab.User = $user
+    $Tab.Password = $login.Password
+
+    # An unknown host key is asked about in a dialog, before the session exists, so
+    # the question never lands in the middle of a login in the terminal.
+    if (-not $profile.ssh.autoAcceptHostKey -and -not $profile.ssh.proxyJump) {
+        $Tab.Control.Feed("`r`n  Checking the host key of $($profile.ssh.host)...`r`n")
+        Set-PSTermStatusMessage -State $State -Message "Checking the host key of $($profile.ssh.host)..."
+        $probe = [PSTerm.Automation.HostKeyProbe]::Start((New-PSTermSshOptions -Profile $profile -User $user))
+        $Tab.Probe = $probe
+
+        $timer = New-Object System.Windows.Forms.Timer
+        $timer.Interval = 100
+        $timer.Add_Tick({
+            if (-not $probe.Done) { return }
+            $timer.Stop(); $timer.Dispose()
+            if ($Tab.Closed) { return }
+
+            $keys = @($probe.Keys)
+            if (-not $probe.Known -and $keys.Count -gt 0) {
+                $decision = Show-PSTermHostKeyDialog -State $State -HostName ([string]$profile.ssh.host) -Keys $keys
+                if ($decision -eq 'Reject') {
+                    Stop-PSTermConnectionAttempt -State $State -Tab $Tab -Message "Not connected: the host key of $($profile.ssh.host) was not trusted."
+                    return
+                }
+                [PSTerm.Automation.HostKeyProbe]::Trust($probe)
+                if ($decision -eq 'Always') {
+                    $profile.ssh.autoAcceptHostKey = $true
+                    $stored = Get-PSTermProfileById -Store $State.Store -Id ([string]$profile.id)
+                    if ($stored) { $stored.ssh.autoAcceptHostKey = $true; Save-PSTermProfiles -Root $State.Root -Store $State.Store }
+                }
+            }
+            Complete-PSTermConnection -State $State -Tab $Tab
+        }.GetNewClosure())
+        $timer.Start()
+        return
+    }
+
+    Complete-PSTermConnection -State $State -Tab $Tab
+}
+
+function Complete-PSTermConnection {
+    <#
+    .SYNOPSIS
+        Build the transport and the session, wire up automation, and connect.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    $Profile = $Tab.Profile
+    $terminal = $Tab.Control
+    $item = $Tab.Item
+
+    try {
+        $backend = New-PSTermBackend -Profile $Profile -Cols $terminal.Cols -Rows $terminal.Rows -User $Tab.User
+
+        $encoding = ConvertTo-PSTermEnum ([PSTerm.Vt.TerminalEncoding]) $Profile.terminal.encoding ([PSTerm.Vt.TerminalEncoding]::Utf8)
+        $decoder = New-Object PSTerm.Vt.StreamDecoder($encoding)
+
+        $session = New-Object PSTerm.TerminalSession($backend, $terminal, $terminal.Terminal, $decoder)
+        $session.SynchronizingObject = $terminal
+        $Tab.Session = $session
+
+        $loggerFailure = ''
+        $logger = New-PSTermLogger -Profile $Profile -Root $State.Root -Failure ([ref]$loggerFailure)
+        if ($logger) {
+            $session.Logger = $logger
+            $Tab.Logger = $logger
+        }
+        elseif ($loggerFailure) {
+            $terminal.Feed("`r`n  Logging is on for this profile but could not be started:`r`n  $loggerFailure`r`n`r`n")
+            Set-PSTermStatusMessage -State $State -Message "Logging could not be started: $loggerFailure" -Level Warning
+        }
+
+        Add-PSTermAutomation -State $State -Tab $Tab -Session $session
+
+        $session.Add_PacingMessage({
+            param($sender, $e)
+            Set-PSTermStatusMessage -State $State -Message $e.Message
+        }.GetNewClosure())
+
+        $session.Add_RuleMatched({
+            param($sender, $e)
+            if ($e.Message -eq 'auth-failed') { $Tab.AuthFailed = $true; return }
+            if ($e.Message -ne 'hostkey-prompt' -or $Tab.Closed) { return }
+            # Only reached when the pre-flight check could not read the key (a jump host,
+            # an algorithm the scanner does not offer): ssh itself is asking.
+            # The fingerprint ssh printed just above its question, so the decision is about a key that can be seen.
+            $fingerprint = Get-PSTermFingerprintOnScreen -Control $Tab.Control
+            $shown = $(if ($fingerprint) { "`r`n`r`nFingerprint: $fingerprint`r`n`r`nCompare it with the one from the device (show ssh / crypto key) if you can." } else { "`r`n`r`nssh did not show a fingerprint. Only trust it if you are sure this is the device." })
+            $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Unknown host key' -Buttons YesNo -Level Warning `
+                -Message "The server's host key is not known yet.$shown`r`n`r`nTrust it and continue connecting?"
+            $Tab.Session.Send($(if ($answer -eq 'Yes') { "yes`r" } else { "no`r" }))
+        }.GetNewClosure())
+
+        $session.Add_SessionClosed({
+            param($sender, $e)
+            Complete-PSTermTab -State $State -Tab $Tab -Reason $e.Reason -ExitCode $e.ExitCode
+        }.GetNewClosure())
+
+        $session.Add_StatusChanged({
+            param($sender, $e)
+            Set-PSTermStatusMessage -State $State -Message $e.Message
+        }.GetNewClosure())
+
+        # Raised when the link is actually up. Telnet connects in the background, so
+        # Connect() returning says nothing about it; the dot stays amber until then.
+        $session.Add_Connected({
+            param($sender, $e)
+            if ($Tab.Closed) { return }
+            $Tab.ConnectedAt = [DateTime]::UtcNow
+            $Tab.Item.State = [PSTerm.Render.TabState]::Connected
+            $State.TabStrip.Invalidate()
+            Update-PSTermStatus -State $State
+            Set-PSTermStatusMessage -State $State -Message "Connected: $(Get-PSTermProfileTarget -Profile $Tab.Profile)"
+
+            if ($Tab.Profile.autoName) {
+                Register-PSTermAutoName -State $State -Profile $Tab.Profile
+                Start-PSTermPromptNameWatch -State $State -Tab $Tab
+            }
+
+            # Lines to send once connected. Never put a password here: profiles.json
+            # is plain text.
+            if (-not $Tab.AutoInputStarted) {
+                $Tab.AutoInputStarted = $true
+                $autoInput = @($Tab.Profile.autoInput | Where-Object { $_ })
+                if ($autoInput.Count -gt 0) {
+                    # Auto-enable gets the prompt first; the commands follow it.
+                    $hold = if ($Tab.Profile.autoEnable.enabled) { [int]$Tab.Profile.autoEnable.delayMs + 3000 } else { 0 }
+                    Start-PSTermAutoInput -Tab $Tab -Lines $autoInput -InitialDelayMs $hold
+                }
+            }
+        }.GetNewClosure())
+
+        $session.Connect()
+    }
+    catch {
+        $Tab.Closed = $true
+        $item.State = [PSTerm.Render.TabState]::Failed
+        $State.TabStrip.Invalidate()
+        $message = $_.Exception.Message
+        $terminal.Feed("`r`n  Could not connect.`r`n`r`n  $message`r`n")
+        Set-PSTermStatusMessage -State $State -Message $message -Level Danger
+    }
+
+    Update-PSTermStatus -State $State
+}
+
+function Add-PSTermAutomation {
+    <#
+    .SYNOPSIS
+        Teach a session to answer its login and enable prompts.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)]$Session)
+
+    $profile = $Tab.Profile
+
+    # What a device says when it refuses a login. Seen once, it ends automatic reconnection for good:
+    # a password that was refused is not typed again and again.
+    if ($profile.type -in @('SSH', 'Telnet') -and $profile.autoReconnect) {
+        $Session.AddRule('auth-failed', '(permission denied|authentication failed|access denied|login invalid|login incorrect|bad passwords|too many authentication failures|no more authentication methods)', $null, 0, $false, $true, 0, $null, $true)
+    }
+
+    # The login password, once, at the first password prompt.
+    if ($Tab.Password -and $profile.type -in @('SSH', 'Telnet')) {
+        $Session.AddRule('login-password', '(password|passphrase)[^:\r\n]*:\s*$', ($Tab.Password + "`r"), 200, $true, $true, 90000, $null, $false)
+    }
+
+    # ssh asking about a key it does not know. The pre-flight check normally settles
+    # this first; this is the safety net.
+    if ($profile.type -eq 'SSH' -and -not $profile.ssh.autoAcceptHostKey) {
+        # Only at the start of the session: a host that asks the same question twenty minutes in is not ssh.
+        $Session.AddRule('hostkey-prompt', '\(yes/no(/\[fingerprint\])?\)\?', $null, 0, $true, $true, 60000, $null, $true)
+    }
+
+    # Entering privileged mode: when the user prompt (ending in >) appears, send the
+    # command, then answer the password prompt that follows.
+    if ($profile.autoEnable.enabled) {
+        $credential = Get-PSTermCredentialById -Store $State.Store -Id ([string]$profile.autoEnable.credentialId)
+        $secret = $null
+        if ($credential) { $secret = Get-PSTermSecret -Root $State.Root -Key ([string]$credential.secretKey) }
+        $command = if ($profile.autoEnable.command) { [string]$profile.autoEnable.command } else { 'enable' }
+        $delay = [int]$profile.autoEnable.delayMs
+
+        $arms = @('enable-password')
+        if ($profile.autoEnable.useUsername -and $credential -and $credential.username) { $arms += 'enable-user' }
+
+        $Session.AddRule('enable-start', '^[\w.\-/()]+>\s*$', ($command + "`r"), $delay, $true, $true, 0, [string[]]$arms, $false)
+        if ($arms -contains 'enable-user') {
+            $Session.AddRule('enable-user', '(user ?name|login)[^:\r\n]*:\s*$', ([string]$credential.username + "`r"), 150, $true, $false, 20000, $null, $false)
+        }
+        if ($null -ne $secret) {
+            $Session.AddRule('enable-password', '(password|passcode)[^:\r\n]*:\s*$', ($secret + "`r"), 150, $true, $false, 20000, $null, $false)
+        }
+    }
+}
+
+function Start-PSTermAutoInput {
+    <#
+    .SYNOPSIS
+        Send saved lines after connecting, one at a time, as the device becomes ready.
+    .DESCRIPTION
+        A line goes out once the device has said something new and then gone quiet,
+        which is what a prompt looks like from outside. A fixed delay either races
+        ahead of a slow login banner or waits needlessly on a fast one. A device that
+        never says anything (a serial console waiting for a keypress) gets the line
+        after a few seconds anyway.
+
+        Uses a UI timer rather than Start-Sleep: blocking the UI thread here would
+        freeze the window and stop the terminal painting the very output being
+        waited for.
+    #>
+    param($Tab, [string[]]$Lines, [int]$InitialDelayMs = 0)
+
+    $queue = New-Object System.Collections.Generic.Queue[string]
+    foreach ($line in $Lines) { $queue.Enqueue($line) }
+
+    $quietMs = 400
+    $giveUpMs = 4000
+    $wait = [pscustomobject]@{
+        Clock = [System.Diagnostics.Stopwatch]::StartNew()
+        Seen  = $Tab.Session.DataChunks
+    }
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 100
+    $timer.Add_Tick({
+        if ($queue.Count -eq 0 -or -not $Tab.Session -or $Tab.Closed) {
+            $timer.Stop()
+            $timer.Dispose()
+            return
+        }
+        if ($wait.Clock.ElapsedMilliseconds -lt $InitialDelayMs) { return }
+
+        $session = $Tab.Session
+        $heardSomething = $session.DataChunks -gt $wait.Seen
+        $ready = $heardSomething -and ($session.IdleMilliseconds -ge $quietMs)
+        if (-not $ready -and $wait.Clock.ElapsedMilliseconds -lt ($giveUpMs + $InitialDelayMs)) { return }
+
+        $session.Send(($queue.Dequeue() + "`r"))
+        $wait.Seen = $session.DataChunks
+        $wait.Clock.Restart()
+    }.GetNewClosure())
+    $timer.Start()
+}

@@ -39,6 +39,44 @@ function Get-PSTermDriver {
     $driver
 }
 
+function Get-PSTermDriverList {
+    <#
+    .SYNOPSIS
+        The device drivers there are (built in and in a Drivers folder next to PSTerm.ps1): Name and Description.
+    #>
+    [CmdletBinding()]
+    param([string]$Root = '')
+
+    $seen = @{}
+    $folders = @()
+    if ($Root) { $folders += (Join-Path $Root 'Drivers') }
+    $folders += (Join-Path $PSScriptRoot 'Drivers')
+    foreach ($folder in $folders) {
+        if (-not (Test-Path -LiteralPath $folder)) { continue }
+        foreach ($f in (Get-ChildItem -LiteralPath $folder -Filter '*.json' -File | Sort-Object Name)) {
+            $name = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
+            if ($seen.ContainsKey($name) -or $name -notmatch '^[A-Za-z0-9_-]+$') { continue }
+            $seen[$name] = $true
+            $description = $name
+            try { $d = Get-Content -Raw -LiteralPath $f.FullName -Encoding UTF8 | ConvertFrom-Json; if ($d.PSObject.Properties['description'] -and $d.description) { $description = [string]$d.description } } catch { }
+            [pscustomobject]@{ Name = $name; Description = $description }
+        }
+    }
+}
+
+function Get-PSTermProfilePreset {
+    <#
+    .SYNOPSIS
+        The driver name a connection is set up for; the default (Cisco IOS) when it names none, and for a file
+        saved before the setting existed.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Profile, [string]$Default = 'cisco-ios')
+    $p = $Profile.PSObject.Properties['devicePreset']
+    if ($p -and [string]$p.Value -match '^[A-Za-z0-9_-]+$') { return [string]$p.Value }
+    $Default
+}
+
 function Connect-PSTermDevice {
     <#
     .SYNOPSIS
@@ -60,13 +98,15 @@ function Connect-PSTermDevice {
         [Parameter(Mandatory)][string]$Root,
         [string]$Credential = '',
         [string]$EnableCredential = '',
-        [string]$DriverName = 'cisco-ios',
+        # Empty: the device type the connection is set up for.
+        [string]$DriverName = '',
         [switch]$Enter,
         [switch]$AcceptHostKey,
         [int]$TimeoutSec = 30
     )
 
     $login = Resolve-PSTermDeviceLogin -Profile $Profile -Store $Store -Root $Root -Credential $Credential -EnableCredential $EnableCredential
+    if (-not $DriverName) { $DriverName = Get-PSTermProfilePreset -Profile $Profile }
     $driver = Get-PSTermDriver -Name $DriverName -Root $Root
     Open-PSTermDeviceSession -Profile $Profile -Login $login -Driver $driver -Enter:$Enter -AcceptHostKey:$AcceptHostKey -TimeoutSec $TimeoutSec
 }

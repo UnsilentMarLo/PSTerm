@@ -182,7 +182,7 @@ function Start-PSTermRolloutStage {
     )
 
     $o = $Rollout.Options
-    $driver = Get-PSTermDriver -Name $o.Driver -Root $Rollout.Root
+    $drivers = @{}
     $dry = ($Rollout.Mode -eq 'DryRun')
     $timeout = $(if ($o.TimeoutSec -gt 0) { $o.TimeoutSec } elseif ($dry) { 180 } else { 600 })
 
@@ -201,6 +201,10 @@ function Start-PSTermRolloutStage {
         }
         $jobs.Add($job)
 
+        # Each device is spoken to in its own family's terms (prompts, pager, save and rollback commands).
+        $presetName = Get-PSTermProfilePreset -Profile $it.Profile -Default $o.Driver
+        if (-not $drivers.ContainsKey($presetName)) { $drivers[$presetName] = Get-PSTermDriver -Name $presetName -Root $Rollout.Root }
+        $driver = $drivers[$presetName]
         $login = $null; $verifyLogin = $null
         try {
             $login = Resolve-PSTermDeviceLogin -Profile $it.Profile -Store $Rollout.Store -Root $Rollout.Root -Credential $o.Credential -EnableCredential $o.EnableCredential

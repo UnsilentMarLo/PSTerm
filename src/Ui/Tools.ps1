@@ -547,6 +547,11 @@ function Invoke-PSTermSnippet {
         [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Snippet' -Level Warning -Message $_.Exception.Message)
         return
     }
+    # Lines starting with @ make it a small script (wait for a prompt, type a secret): it runs step by step.
+    if (Test-PSTermSnippetHasDirective -Text $expanded) {
+        [void](Start-PSTermSnippetScript -State $State -Tab $tab -Snippet $Snippet -Text $expanded)
+        return
+    }
     $lines = @(ConvertTo-PSTermSnippetLines -Text $expanded)
     if ($lines.Count -eq 0) {
         Set-PSTermStatusMessage -State $State -Message 'The snippet has nothing to send.' -Level Warning
@@ -598,10 +603,10 @@ function Show-PSTermSnippetManager {
     $textBox.AcceptsReturn = $true
     $textBox.WordWrap = $false
     $textBox.Height = [int](190 * $scale)
-    [void](Add-PSTermField $right 'Commands' $textBox $theme -Tip 'One command per line. A line starting with ! is a comment and is not sent. {{name}} marks a value that is asked for when the snippet is used; {{name}} and {{host}} are filled in from the connection.' -Tips $shell.Tips)
+    [void](Add-PSTermField $right 'Commands' $textBox $theme -Tip 'One command per line. A line starting with ! is a comment and is not sent. {{name}} marks a value that is asked for when the snippet is used; {{name}} and {{host}} are filled in from the connection. Lines starting with @ wait or type for you: @wait <pattern>, @timeout <seconds>, @sleep <seconds>, @secret <quick credential>, @type <text>.' -Tips $shell.Tips)
 
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = "{{variable}} is asked for when the snippet is used ({{name}} and {{host}} come from the connection). A line starting with ! is not sent."
+    $hint.Text = "{{variable}} is asked for when the snippet is used ({{name}} and {{host}} come from the connection). A line starting with ! is not sent. @wait <pattern>, @sleep <seconds> and @secret <credential> make it wait for the device or type a saved secret."
     $hint.ForeColor = $theme.TextMuted
     $hint.Tag = 'muted'
     $hint.Dock = 'Top'

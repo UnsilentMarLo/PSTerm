@@ -10,7 +10,7 @@
   "disablePagerCommand": "terminal pager 0",
   "errorPattern": "^(ERROR:|Command rejected|%\\s(?!(Generating\\s|Warning:|Use '|Applying\\s)))",
   "confirmPattern": "\\[confirm\\]\\s*$",
-  "yesNoPattern": "\\[yes/no\\]:?\\s*$",
+  "yesNoPattern": "(\\[yes/no\\]|\\[Y\\]es/\\[N\\]o):?\\s*$",
   "passwordPromptPattern": "(password|passphrase|passcode)[^:\\r\\n]*:\\s*$",
   "userNamePromptPattern": "(user ?name|login)[^:\\r\\n]*:\\s*$",
   "readOnlyPattern": "^\\s*(s(h(o(w)?)?)?|ping|traceroute|terminal\\s+(pager|width)\\s+(lines\\s+)?\\d+|dir|more|verify)(\\s|$)",

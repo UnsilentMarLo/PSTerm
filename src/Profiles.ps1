@@ -56,6 +56,9 @@ function New-PSTermProfile {
         # Never after a refused login or a logout; see Reconnect.ps1.
         autoReconnect = $false
 
+        # The family of device this is (a driver in src\Drivers): '' means the default, Cisco IOS / IOS XE.
+        devicePreset = ''
+
         ssh = [pscustomobject]@{
             host                  = ''
             user                  = ''

@@ -2,6 +2,7 @@
   "title": "Run commands",
   "description": "Runs one or more look-only commands (show ..., ping ...) on every chosen device and puts every line of output in the table. Filter it, sort it, save it as CSV. Nothing can be changed: only look-only commands are accepted.",
   "version": "1.0",
+  "driver": "any",
   "timeoutSec": 180,
   "parameters": {
     "Commands": { "label": "Commands", "tip": "One command per line, for example: show ip interface brief" },

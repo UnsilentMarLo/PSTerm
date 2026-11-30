@@ -156,3 +156,31 @@ to close the tab first, or PSTerm's exit question waits for an answer for ever.
 - **Duplicate names already in a connection file.** When the file is loaded, the second and later
   connections with a name that is already used (case ignored) become "name (2)", "name (3)" and so on;
   the first keeps its name, a warning lists what changed, and the file is saved so it happens once.
+
+## Second round (November 2026): features, and what building them found
+
+Built after the audit, each against real devices where there was one: **rollouts**, **file transfer**, **device
+presets** (with an ASA driver), **snippets that wait**, **accessibility** and a **display scaling test**
+(`tests\Run-DpiTests.ps1`). See the README and the ROADMAP. A **GitHub Actions workflow** runs the suites on both
+PowerShell editions; it has not run yet, because it was written but not pushed.
+
+What building them found:
+
+- **Telnet put the NUL of CR NUL into the data.** A bare carriage return is sent as CR NUL, and PSTerm passed the NUL on.
+  The terminal ignored it; a file transfer cannot. The parser now drops it unless the device agreed to binary mode.
+- **YMODEM with lrzsz**: `rb` leaves after the first file, so the block that ends a batch gets no answer. It cost a
+  110-second hang before the sender learned that the end of the batch is not part of the file.
+- **An ASA asks `Save? [Y]es/[N]o:`** when a reload timer is armed after a change. The IOS question pattern did not match
+  it, so the timer could not be armed. The ASA driver has its own pattern and the answer is always no.
+- **An ASA refuses passwords under 8 characters**, silently, in a day-0 configuration.
+- **Combo boxes were too short for their text at large display scalings**: the row height was measured with the
+  framework's default font before the dialog font existed. Found by `Run-DpiTests.ps1`; every dialog that builds its fields
+  with the common helper was affected, not only the new ones.
+- **The main window could be larger than a small screen**: a laptop at 200 percent has about 960 x 540 usable units and the
+  window asked for 1180 x 760. It is now kept within the working area.
+- A plan hash is the gate in front of every write: editing the template or the table after the dry run makes the apply
+  refuse, and a canary that fails leaves the other devices untouched (checked on two real switches).
+
+Still open: reconnection and `Run-LabTests.ps1` on the physical switches; the audit log is an ordinary file that anyone with the
+user's rights could edit (it is append-only by how PSTerm uses it, not by the file system); live output is not announced to a
+screen reader; the window-thread table and topology build; no NX-OS, Junos or EOS image to test drivers against.

@@ -1,0 +1,315 @@
+<#
+.SYNOPSIS
+    Tabs once they are open: activity marks, ending and reconnecting, closing, the tab menu, marks and names.
+
+.DESCRIPTION
+    Split out of MainWindow.ps1 without a change to any function; they share the window's state object
+    and are loaded together with it (PSTerm.ps1).
+#>
+
+Set-StrictMode -Version Latest
+
+function Update-PSTermTabActivity {
+    <#
+    .SYNOPSIS
+        Colour the title of a background tab that has printed something since it was last in front
+        (a long copy finishing, a reload coming back, a log message), and clear it when it is looked at.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $selected = $State.TabStrip.SelectedItem
+    $changed = $false
+    foreach ($tab in @($State.Tabs)) {
+        # A timer tick must never throw: skip anything that is not a complete tab.
+        if (-not $tab -or -not $tab.PSObject.Properties['Control'] -or -not $tab.Control -or -not $tab.PSObject.Properties['Item'] -or -not $tab.PSObject.Properties['SeenBytes']) { continue }
+        $bytes = [long]$tab.Control.BytesFed
+        if ($tab.Item -eq $selected) {
+            $tab.SeenBytes = $bytes
+            if ($tab.Item.Activity) { $tab.Item.Activity = $false; $changed = $true }
+        }
+        elseif ($bytes -ne $tab.SeenBytes) {
+            $tab.SeenBytes = $bytes
+            if (-not $tab.Item.Activity) { $tab.Item.Activity = $true; $changed = $true }
+        }
+    }
+    if ($changed) { $State.TabStrip.Invalidate() }
+}
+
+function Complete-PSTermTab {
+    param($State, $Tab, [string]$Reason, $ExitCode)
+
+    # A session that ends before it ever connected failed; one that ends afterwards
+    # was disconnected. The dot tells them apart.
+    $neverConnected = ($Tab.Item.State -eq [PSTerm.Render.TabState]::Connecting)
+    $Tab.Closed = $true
+    $Tab.Item.State = if ($neverConnected) { [PSTerm.Render.TabState]::Failed } else { [PSTerm.Render.TabState]::Disconnected }
+
+    $note = if ($Reason) { "Session ended: $Reason" }
+            elseif ($null -ne $ExitCode -and $ExitCode -ne 0) { "Session ended (exit code $ExitCode)" }
+            else { 'Session ended.' }
+
+    $uptime = $(if ($Tab.ConnectedAt) { ([DateTime]::UtcNow - $Tab.ConnectedAt).TotalSeconds } else { 0 })
+    $decision = Get-PSTermReconnectDecision -Profile $Tab.Profile -Attempt $Tab.ReconnectAttempt -UptimeSeconds $uptime -NeverConnected $neverConnected `
+        -ExitCode $ExitCode -AuthFailed $Tab.AuthFailed -LastCommand $Tab.LastCommand
+    $Tab.ConnectedAt = $null
+
+    if ($decision.Reconnect) {
+        try { $Tab.Control.Feed("`r`n`r`n  --- $note Reconnecting in $($decision.DelaySeconds) s (attempt $($decision.Attempt) of 5). Close the tab (Ctrl+Shift+W) to give up. ---`r`n") } catch { }
+    }
+    else {
+        $why = $(if ($Tab.Profile.autoReconnect -and $decision.Why) { " $($decision.Why)" } else { '' })
+        try { $Tab.Control.Feed("`r`n`r`n  --- $note$why Press Ctrl+Shift+R to reconnect, Ctrl+Shift+W to close. ---`r`n") } catch { }
+    }
+
+    $State.TabStrip.Invalidate()
+    Update-PSTermStatus -State $State
+    Set-PSTermStatusMessage -State $State -Message $note
+    Update-PSTermTree -State $State
+
+    if ($decision.Reconnect) { Start-PSTermAutoReconnect -State $State -Tab $Tab -Attempt $decision.Attempt -DelaySeconds $decision.DelaySeconds }
+}
+
+function Start-PSTermAutoReconnect {
+    <#
+    .SYNOPSIS
+        Wait, then open the same tab's connection again in place (the scrollback stays).
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [int]$Attempt, [int]$DelaySeconds)
+
+    $Tab.ReconnectAttempt = $Attempt
+    if ($Tab.ReconnectTimer) { try { $Tab.ReconnectTimer.Stop(); $Tab.ReconnectTimer.Dispose() } catch { } }
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = [Math]::Max(1, $DelaySeconds) * 1000
+    $timer.Add_Tick({
+        $timer.Stop()
+        $timer.Dispose()
+        $Tab.ReconnectTimer = $null
+        # The tab may have been closed, or reconnected by hand, while waiting.
+        if (-not $State.Tabs.Contains($Tab) -or -not $Tab.Closed) { return }
+
+        $Tab.Closed = $false
+        $Tab.AuthFailed = $false
+        $Tab.AutoInputStarted = $false
+        $Tab.Item.State = [PSTerm.Render.TabState]::Connecting
+        $State.TabStrip.Invalidate()
+        if ($Tab.Session) { try { $Tab.Session.Dispose() } catch { } }
+        if ($Tab.Logger) { try { $Tab.Logger.Close() } catch { } }
+        $Tab.Session = $null; $Tab.Logger = $null
+        try { $Tab.Control.Feed("`r`n  --- Reconnecting (attempt $Attempt of 5)... ---`r`n") } catch { }
+        Update-PSTermStatus -State $State
+        Start-PSTermConnection -State $State -Tab $Tab
+    }.GetNewClosure())
+    $Tab.ReconnectTimer = $timer
+    $timer.Start()
+}
+
+function Restart-PSTermTab {
+    <#
+    .SYNOPSIS
+        Reconnect the active tab using the same profile.
+    #>
+    param([Parameter(Mandatory)]$State, [int]$Index = -1)
+
+    $tab = if ($Index -ge 0) { $State.Tabs | Where-Object { $_.Item -eq $State.TabStrip.Items[$Index] } | Select-Object -First 1 } else { Get-PSTermActiveTab -State $State }
+    if (-not $tab) { return }
+
+    $profile = $tab.Profile
+    $temporary = [bool]$tab.Temp
+    $position = $State.TabStrip.IndexOf($tab.Item)
+    Close-PSTermTab -State $State -Index $position -Force
+    [void](New-PSTermSessionTab -State $State -Profile $profile -Temporary:$temporary)
+
+    # The new tab is appended; put it back where the old one was.
+    $State.TabStrip.MoveItem($State.TabStrip.Count - 1, [Math]::Min($position, $State.TabStrip.Count - 1))
+}
+
+# =============================================================================
+# Tabs
+# =============================================================================
+
+function Get-PSTermActiveTab {
+    param([Parameter(Mandatory)]$State)
+    $item = $State.TabStrip.SelectedItem
+    if (-not $item) { return $null }
+    $State.Tabs | Where-Object { $_.Item -eq $item } | Select-Object -First 1
+}
+
+function Show-PSTermTabContent {
+    <#
+    .SYNOPSIS
+        Show the terminal belonging to the selected tab and hide the others.
+    .DESCRIPTION
+        Hidden terminals stay alive and keep receiving output, so switching back
+        to a tab shows everything that arrived while it was in the background.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $active = Get-PSTermActiveTab -State $State
+    foreach ($tab in @($State.Tabs)) {
+        $visible = ($tab -eq $active)
+        if ($tab.Control.Visible -ne $visible) { $tab.Control.Visible = $visible }
+    }
+    if ($active) {
+        $active.Control.BringToFront()
+        $active.Control.Focus() | Out-Null
+        $active.SeenBytes = [long]$active.Control.BytesFed
+        $active.Item.Activity = $false
+        $State.TabStrip.Invalidate()
+    }
+    Update-PSTermStatus -State $State
+}
+
+function Close-PSTermTab {
+    param(
+        [Parameter(Mandatory)]$State,
+        [int]$Index = -1,
+        [switch]$Force
+    )
+
+    if ($Index -lt 0) { $Index = $State.TabStrip.SelectedIndex }
+    if ($Index -lt 0 -or $Index -ge $State.TabStrip.Count) { return }
+
+    $item = $State.TabStrip.Items[$Index]
+    $tab = $State.Tabs | Where-Object { $_.Item -eq $item } | Select-Object -First 1
+
+    if ($tab -and -not $tab.Closed -and -not $Force) {
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
+            -Title 'Close session' -Buttons YesNo `
+            -Message "'$($item.Title)' is still connected. Close it?"
+        if ($answer -ne 'Yes') { return }
+    }
+
+    if ($tab) {
+        $tab.Closed = $true
+        if ($tab.ReconnectTimer) { try { $tab.ReconnectTimer.Stop(); $tab.ReconnectTimer.Dispose() } catch { }; $tab.ReconnectTimer = $null }
+        if ($tab.Session) { try { $tab.Session.Dispose() } catch { } }
+        if ($tab.Logger) { try { $tab.Logger.Close() } catch { } }
+        $State.TabHost.Controls.Remove($tab.Control)
+        $tab.Control.Dispose()
+        [void]$State.Tabs.Remove($tab)
+    }
+
+    $State.TabStrip.RemoveAt($Index)
+    Show-PSTermTabContent -State $State
+    if ($State.Tree) { Update-PSTermTree -State $State }
+}
+
+function Close-PSTermTabs {
+    <#
+    .SYNOPSIS
+        Close several tabs after a single confirmation.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][int[]]$Indexes)
+
+    $live = 0
+    foreach ($i in $Indexes) {
+        $item = $State.TabStrip.Items[$i]
+        $tab = $State.Tabs | Where-Object { $_.Item -eq $item } | Select-Object -First 1
+        if ($tab -and -not $tab.Closed) { $live++ }
+    }
+    if ($live -gt 0) {
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Close sessions' -Buttons YesNo `
+            -Message "$live session(s) are still connected. Close them?"
+        if ($answer -ne 'Yes') { return }
+    }
+    foreach ($i in ($Indexes | Sort-Object -Descending)) { Close-PSTermTab -State $State -Index $i -Force }
+}
+
+function Show-PSTermTabContext {
+    param([Parameter(Mandatory)]$State, [int]$Index, [System.Drawing.Point]$Location)
+
+    $menu = New-PSTermMenu -Theme $State.Theme
+    $count = $State.TabStrip.Count
+
+    if ($Index -lt 0) {
+        [void](Add-PSTermMenuItem $menu 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure())
+        [void](Add-PSTermMenuItem $menu 'Close all tabs' { Close-PSTermTabs -State $State -Indexes @(0..($count - 1)) }.GetNewClosure() 'Close every session.' ($count -gt 0))
+        $menu.Show($Location)
+        return
+    }
+
+    $item = $State.TabStrip.Items[$Index]
+    $tab = $State.Tabs | Where-Object { $_.Item -eq $item } | Select-Object -First 1
+    if (-not $tab) { return }
+
+    [void](Add-PSTermMenuItem $menu 'Reconnect' { Restart-PSTermTab -State $State -Index $Index }.GetNewClosure() 'Close this session and connect again with the same settings.')
+    [void](Add-PSTermMenuItem $menu 'Duplicate tab' { [void](New-PSTermSessionTab -State $State -Profile $tab.Profile -Temporary:([bool]$tab.Temp)) }.GetNewClosure() 'Open another session to the same device.')
+    [void](Add-PSTermMenuItem $menu 'Rename tab...' { Invoke-PSTermRenameTab -State $State -Tab $tab }.GetNewClosure() 'Change this tab''s title. The connection keeps its name.')
+
+    $mark = $menu.Items.Add('Mark')
+    $mark.ToolTipText = 'Colour the tab to flag how important it is.'
+    $mark.DropDown.Renderer = $menu.Renderer
+    $mark.DropDown.BackColor = $State.Theme.Surface
+    $mark.DropDown.ForeColor = $State.Theme.Text
+    $none = $mark.DropDownItems.Add('No mark')
+    $none.Add_Click({ Set-PSTermTabMark -State $State -Tab $tab -Name '' }.GetNewClosure())
+    foreach ($name in $script:PSTermMarkColours.Keys) {
+        $colourName = $name
+        $entry = $mark.DropDownItems.Add($colourName)
+        $swatch = New-Object System.Drawing.Bitmap(14, 14)
+        $g = [System.Drawing.Graphics]::FromImage($swatch)
+        $g.Clear($script:PSTermMarkColours[$colourName]); $g.Dispose()
+        $entry.Image = $swatch
+        $entry.Checked = ([string]$tab.Profile.mark -eq $colourName)
+        $entry.Add_Click({ Set-PSTermTabMark -State $State -Tab $tab -Name $colourName }.GetNewClosure())
+    }
+
+    [void]$menu.Items.Add('-')
+    [void](Add-PSTermMenuItem $menu 'Clear scrollback' { $tab.Control.ClearScrollback() }.GetNewClosure())
+    [void](Add-PSTermMenuItem $menu 'Edit connection...' {
+        $stored = Get-PSTermProfileById -Store $State.Store -Id ([string]$tab.Profile.id)
+        if ($stored) { [void](Invoke-PSTermEditProfile -State $State -Profile $stored) }
+    }.GetNewClosure() 'Change the saved settings. They apply the next time you connect.' (-not $tab.Temp))
+    [void]$menu.Items.Add('-')
+    [void](Add-PSTermMenuItem $menu 'Close' { Close-PSTermTab -State $State -Index $Index }.GetNewClosure())
+    [void](Add-PSTermMenuItem $menu 'Close other tabs' {
+        Close-PSTermTabs -State $State -Indexes @(0..($count - 1) | Where-Object { $_ -ne $Index })
+    }.GetNewClosure() '' ($count -gt 1))
+    [void](Add-PSTermMenuItem $menu 'Close tabs to the right' {
+        Close-PSTermTabs -State $State -Indexes @(($Index + 1)..($count - 1))
+    }.GetNewClosure() '' ($Index -lt ($count - 1)))
+    $menu.Show($Location)
+}
+
+function Set-PSTermTabMark {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [string]$Name)
+
+    $Tab.Item.Mark = if ($Name) { $script:PSTermMarkColours[$Name] } else { [System.Drawing.Color]::Empty }
+    $Tab.Profile.mark = $Name
+    $stored = Get-PSTermProfileById -Store $State.Store -Id ([string]$Tab.Profile.id)
+    if ($stored) { $stored.mark = $Name; Save-PSTermProfiles -Root $State.Root -Store $State.Store }
+    $State.TabStrip.Invalidate()
+}
+
+function Invoke-PSTermRenameTab {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+    $answer = Show-PSTermInputDialog -State $State -Title 'Rename tab' -Prompt 'Title for this tab:' -Value ([string]$Tab.Item.Title)
+    if (-not $answer -or -not $answer.Value.Trim()) { return }
+    $Tab.Item.Title = $answer.Value.Trim()
+    $Tab.CustomTitle = $true
+    $State.TabStrip.Invalidate()
+    Update-PSTermStatus -State $State
+}
+
+function Confirm-PSTermClose {
+    param([Parameter(Mandatory)]$State)
+
+    $live = @($State.Tabs | Where-Object { -not $_.Closed })
+    if ($live.Count -gt 0) {
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
+            -Title 'Exit' -Buttons YesNo `
+            -Message "$($live.Count) session(s) are still connected. Exit PSTerm?"
+        if ($answer -ne 'Yes') { return $false }
+    }
+
+    foreach ($tab in @($State.Tabs)) {
+        if ($tab.Session) { try { $tab.Session.Dispose() } catch { } }
+        if ($tab.Logger) { try { $tab.Logger.Close() } catch { } }
+    }
+    $true
+}
+
+# =============================================================================
+# Status bar
+# =============================================================================

@@ -752,6 +752,18 @@ namespace PSTerm.Render
         /// </summary>
         public static Font GetUiFont()
         {
+            // A diagnostic switch for checking the layout at another display scaling without changing Windows: the
+            // text size is multiplied (PSTERM_UI_SCALE=1.5), and everything that is derived from it follows, as it does
+            // when Windows hands out a larger font. tests\Run-DpiTests.ps1 uses it.
+            string forced = Environment.GetEnvironmentVariable("PSTERM_UI_SCALE");
+            float factor;
+            if (!string.IsNullOrEmpty(forced) &&
+                float.TryParse(forced, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out factor) &&
+                factor >= 0.75f && factor <= 4f)
+            {
+                // Pixels, not points: points would be multiplied by the real DPI of the screen as well.
+                try { return new Font("Segoe UI", 12f * factor, FontStyle.Regular, GraphicsUnit.Pixel); } catch (Exception) { }
+            }
             try
             {
                 if (SystemFonts.MessageBoxFont != null)

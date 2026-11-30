@@ -26,6 +26,8 @@ param(
     # and a second device it can ping. Without -IosAddress the real-IOS section is skipped.
     [string]$IosAddress = '',
     [string]$IosPeer = '',
+    # A Cisco ASAv in Cisco Modeling Labs (the file Fixtures NetLabAsa.ps1); without it the ASA section is skipped.
+    [string]$AsaAddress = '',
     [string]$IosHostname = 'sw1',
     [string]$User = 'admin',
     [string]$Password = 'lab',
@@ -351,8 +353,8 @@ try {
         Write-Host "`nReal IOS XE: the terminal" -ForegroundColor Yellow
         Write-Host "`nReal IOS XE: plugins" -ForegroundColor Yellow
         # Loaded here, at script level: window event handlers run outside a test case's scope and would not see functions defined inside it.
-        foreach ($f in 'DeviceParsersNet', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
-        foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
+        foreach ($f in 'DeviceParsersNet', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
+        foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
         # An unhandled exception in a window would otherwise open a modal dialog and stop the run for good.
         try { [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::ThrowException) } catch { }
         function Invoke-LabPlugin([string]$Id, [hashtable]$Values = @{}, [string[]]$Addresses = @($IosAddress, $IosPeer)) {
@@ -566,6 +568,7 @@ try {
         }
     }
 
+    if ($AsaAddress) { . (Join-Path $PSScriptRoot 'Fixtures' | Join-Path -ChildPath 'NetLabAsa.ps1') }
     . (Join-Path $PSScriptRoot 'Fixtures' | Join-Path -ChildPath 'NetLabTransfer.ps1')
 
     if ($GnsAddress) {

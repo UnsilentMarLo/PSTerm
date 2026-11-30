@@ -117,6 +117,7 @@ catch {
 . (Join-Path $Root 'src\Highlights.ps1')
 . (Join-Path $Root 'src\PasteGuard.ps1')
 . (Join-Path $Root 'src\Snippets.ps1')
+. (Join-Path $Root 'src\SnippetScript.ps1')
 . (Join-Path $Root 'src\Reconnect.ps1')
 . (Join-Path $Root 'src\Broadcast.ps1')
 . (Join-Path $Root 'src\Plugins.ps1')
@@ -128,6 +129,11 @@ catch {
 . (Join-Path $Root 'src\Ui\PluginDialog.ps1')
 . (Join-Path $Root 'src\Ui\RolloutDialog.ps1')
 . (Join-Path $Root 'src\Ui\TransferUi.ps1')
+. (Join-Path $Root 'src\Ui\SnippetRun.ps1')
+. (Join-Path $Root 'src\Ui\SessionTree.ps1')
+. (Join-Path $Root 'src\Ui\PortsAndNames.ps1')
+. (Join-Path $Root 'src\Ui\Connections.ps1')
+. (Join-Path $Root 'src\Ui\Tabs.ps1')
 . (Join-Path $Root 'src\Ui\MainWindow.ps1')
 
 # -----------------------------------------------------------------------------

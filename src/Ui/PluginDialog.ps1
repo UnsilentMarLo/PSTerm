@@ -294,6 +294,8 @@ function New-PSTermPluginDialog {
 
     $filter = New-Object System.Windows.Forms.TextBox
     $filter.Dock = 'Fill'
+    # Measured with the font it will be drawn in, not the framework default.
+    $filter.Font = $form.Font
     Set-PSTermPlaceholder -TextBox $filter -Text 'Filter devices' -Theme $theme
     $tips.SetTip($filter, 'Type part of a name or folder to narrow the list. Devices you picked stay picked while hidden.')
     $filterHost = New-Object System.Windows.Forms.Panel

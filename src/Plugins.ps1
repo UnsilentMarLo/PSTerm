@@ -400,7 +400,10 @@ function Start-PSTermPluginRun {
     }
 
     $timeout = $(if ($TimeoutSec -gt 0) { $TimeoutSec } else { $Plugin.TimeoutSec })
-    $driver = Get-PSTermDriver -Name $Plugin.Driver -Root $Root
+    # A plugin names the driver it was written for ('any' = it works with whatever the device is); a device set up as
+    # something else is refused, because the parsers would read another family's output as if it were IOS.
+    $drivers = @{}
+    $getDriver = { param($n) if (-not $drivers.ContainsKey($n)) { $drivers[$n] = Get-PSTermDriver -Name $n -Root $Root }; $drivers[$n] }.GetNewClosure()
     $scriptText = [System.IO.File]::ReadAllText($Plugin.ScriptPath)
     $wantsTarget = [bool]($Plugin.Parameters | Where-Object { $_.Name -eq 'Target' })
 
@@ -424,6 +427,13 @@ function Start-PSTermPluginRun {
         catch { $job.Status = 'Failed'; $job.Error = $_.Exception.Message; $job.Done = $true; continue }
 
         $address = Get-PSTermProfileTarget -Profile $profile
+        $preset = Get-PSTermProfilePreset -Profile $profile
+        if ($Plugin.Driver -ne 'any' -and $preset -ne $Plugin.Driver) {
+            $job.Status = 'Failed'; $job.Done = $true
+            $job.Error = "The plugin '$($Plugin.Title)' is written for '$($Plugin.Driver)' devices, but this connection is set up as '$preset'. Change the device type of the connection, or use a plugin made for it."
+            continue
+        }
+        $driver = & $getDriver $(if ($Plugin.Driver -eq 'any') { $preset } else { $Plugin.Driver })
         $ctx = [hashtable]::Synchronized(@{
             Profile = $profile; Login = $login; Driver = $driver; Enter = [bool]$Plugin.Enter
             AcceptHostKey = [bool]$AcceptHostKey; ConnectTimeoutSec = [Math]::Min(60, $timeout)
