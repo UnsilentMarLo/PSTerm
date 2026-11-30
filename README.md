@@ -202,6 +202,7 @@ all read-only:
 | Run commands | any look-only commands (`show ...`, `ping ...`) on every device; every output line is a row you can filter, sort and save; with *Split into columns* a command that has a template (about 980 for Cisco, Juniper, Arista, HP, Fortinet, Palo Alto ...) gives one row per interface, neighbor or route with a column for each field |
 | Config backup | the running configuration of each device as a dated file, with what changed since the last copy (compared by block: a `no shutdown` is named after the interface it is under, noise like clock stamps is ignored); secrets can be masked. *Compare backups...* (main menu) shows what changed between any two saved copies of a device |
 | Find an endpoint | where a MAC address, an IP address or a port description is, from the MAC and ARP tables, with uplinks told apart |
+| Config drift | the running configuration of each device right now against its newest saved copy (the ones Config backup writes): *same* or *drifted*, with the lines added and removed and the block each is in, or *no backup*; secrets are masked on both sides, nothing is saved |
 | Compliance check | the running configuration against a list of rules (HTTP server off, no default SNMP communities, ...) that you can extend |
 
 The window is opened by the **Plugins** button on the toolbar (or the menu). Its device list holds

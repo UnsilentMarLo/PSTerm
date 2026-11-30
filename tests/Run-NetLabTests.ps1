@@ -386,6 +386,29 @@ try {
             $again = Invoke-LabPlugin 'config-backup' @{ Folder = $dir }
             Assert-True (@($again.Rows | Where-Object { $_.Status -eq 'unchanged' }).Count -eq @($again.Rows).Count) 'a second backup of an unchanged switch was not "unchanged"'
         }
+        Test-Case 'config-drift: a real switch is "same" as its copy, "drifted" after a change (with the block), "same" again after it is undone' {
+            $dir = Join-Path $sandbox 'drift-backups'
+            [void](Invoke-LabPlugin 'config-backup' @{ Folder = $dir } @($IosAddress))
+            $same = Invoke-LabPlugin 'config-drift' @{ Folder = $dir } @($IosAddress)
+            $row = @($same.Rows)[0]
+            Assert-True ($row.Status -eq 'same') "status $($row.Status): $($row.Changes)"
+            $s = Open-IosDevice 'Telnet' -Enter
+            try {
+                $r = Send-PSTermConfig -Session $s -Line @('interface Loopback79', 'description psterm-drift-test')
+                Assert-True ($r.Applied -eq 2 -and -not $r.Failed) "applied=$($r.Applied) failed=$($r.Failed) error=$($r.Error)"
+                $moved = Invoke-LabPlugin 'config-drift' @{ Folder = $dir } @($IosAddress)
+                $row = @($moved.Rows)[0]
+                Assert-True ($row.Status -eq 'drifted' -and $row.Added -ge 2) "status $($row.Status) added $($row.Added): $($row.Changes)"
+                Assert-True ($row.Changes -match 'psterm-drift-test \[interface Loopback79\]') $row.Changes
+                Assert-True (@(Get-ChildItem -LiteralPath $dir -Recurse -Filter '*.cfg').Count -eq 1) 'the drift check saved a copy'
+            }
+            finally {
+                $null = Send-PSTermConfig -Session $s -Line @('no interface Loopback79')
+                Disconnect-PSTermDevice $s
+            }
+            $back = Invoke-LabPlugin 'config-drift' @{ Folder = $dir } @($IosAddress)
+            Assert-True (@($back.Rows)[0].Status -eq 'same') "after the undo: $(@($back.Rows)[0].Changes)"
+        }
         Test-Case 'compliance-check, run-commands, interface-health, device-health and inventory all run and return rows' {
             Assert-True (@((Invoke-LabPlugin 'compliance-check').Rows | Where-Object { $_.Result -eq 'Fail' -and $_.Rule -eq 'password-encryption' }).Count -ge 1) 'the missing service password-encryption was not found'
             $rc = Invoke-LabPlugin 'run-commands' @{ Commands = "show clock`nshow version | include uptime" }

@@ -461,6 +461,25 @@ $t = $t -replace '(?s)(GigabitEthernet0/1 is up.*?)0 input errors, 0 CRC', '${1}
         $plain = Invoke-PSTermPlugin -Plugin (Get-Builtin 'config-backup') -Target $pair[0] -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -Parameter @{ Folder = (Join-Path $sandbox 'plain'); MaskSecrets = $false }
         Assert-True ([System.IO.File]::ReadAllText($plain.Rows[0].File).Contains('enable password cisco')) 'masking could not be turned off'
     }
+    Test-Case 'config drift: same, drifted (with the block), no backup; masked copies do not differ on every secret' {
+        $folder = Join-Path $sandbox 'drift'
+        $drift = Get-Builtin 'config-drift'
+        $none = Invoke-PSTermPlugin -Plugin $drift -Target $pair[0] -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -Parameter @{ Folder = $folder }
+        Assert-Equal 'OK' $none.Hosts[0].Status "host: $($none.Hosts[0].Error)"
+        Assert-Equal 'no backup' $none.Rows[0].Status
+        [void](Invoke-PSTermPlugin -Plugin (Get-Builtin 'config-backup') -Target $pair -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -Parameter @{ Folder = $folder })
+        $files = @(Get-ChildItem -LiteralPath $folder -Recurse -Filter '*.cfg')
+        $same = Invoke-PSTermPlugin -Plugin $drift -Target $pair -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -Parameter @{ Folder = $folder }
+        Assert-Equal 0 @($same.Hosts | Where-Object { $_.Status -ne 'OK' }).Count "hosts: $($same.Hosts | Out-String)"
+        Assert-Equal 2 @($same.Rows | Where-Object { $_.Status -eq 'same' }).Count "rows: $($same.Rows | Out-String)"
+        Assert-Equal 2 @(Get-ChildItem -LiteralPath $folder -Recurse -Filter '*.cfg').Count 'the drift check saved something'
+        $moved = Invoke-PSTermPlugin -Plugin $drift -Target $pair -Store $store -Root $sandbox -SessionFactory (New-FactoryText -Mutate '$t = $t.Replace("ntp server 192.168.77.1", "ntp server 192.168.77.9")') -Parameter @{ Folder = $folder }
+        $row = @($moved.Rows | Where-Object { $_.Target -eq 'lab-core' })[0]
+        Assert-Equal 'drifted' $row.Status; Assert-Equal 1 $row.Added; Assert-Equal 1 $row.Removed
+        Assert-True ($row.Changes -match '\+ ntp server 192.168.77.9' -and $row.Changes -match '- ntp server 192.168.77.1') $row.Changes
+        Assert-Equal 2 @(Get-ChildItem -LiteralPath $folder -Recurse -Filter '*.cfg').Count 'a drifted device was saved'
+        Assert-True ($row.File -and $row.Copy -match '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$') "copy '$($row.Copy)'"
+    }
     Test-Case 'compliance check: one row per rule, only failures on request' {
         $r = Invoke-PSTermPlugin -Plugin (Get-Builtin 'compliance-check') -Target $pair[0] -Store $store -Root $sandbox -SessionFactory (New-FactoryText)
         Assert-Equal 'OK' $r.Hosts[0].Status "host: $($r.Hosts[0].Error)"
