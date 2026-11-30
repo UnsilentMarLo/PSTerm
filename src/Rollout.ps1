@@ -26,11 +26,13 @@ Set-StrictMode -Version Latest
 # Lines that must never be part of a rollout, because a rollback timer cannot protect them or
 # because nobody should send them to forty devices from a spreadsheet. They are done by hand.
 $script:PSTermRolloutForbidden = @(
-    @{ Rx = '^(do\s+)?reload\b'; Why = 'reloads the device (the rollback timer is itself a reload)' }
-    @{ Rx = '^(do\s+)?(write\s+erase|erase\b)'; Why = 'erases the configuration or storage' }
-    @{ Rx = '^(do\s+)?(delete|format|squeeze)\b'; Why = 'deletes or formats files' }
-    @{ Rx = '^(do\s+)?copy\s+\S+\s+startup-config\b'; Why = 'overwrites the startup configuration, which is what the rollback returns to' }
-    @{ Rx = '^crypto\s+key\s+zeroize\b'; Why = 'deletes the keys of the device' }
+    # IOS (and the ASA) accept any unambiguous start of a word, so "rel" reloads and "wr er" erases: the patterns allow the
+    # short forms too, in any case, with an optional "do " in front.
+    @{ Rx = '^(do\s+)?rel(o(a(d)?)?)?(\s|$)'; Why = 'reloads the device (the rollback timer is itself a reload)' }
+    @{ Rx = '^(do\s+)?(wr(i(t(e)?)?)?\s+(er(a(s(e)?)?)?)(\s|$)|era(s(e)?)?(\s|$))'; Why = 'erases the configuration or storage' }
+    @{ Rx = '^(do\s+)?(del(e(t(e)?)?)?|form(a(t)?)?|squ(e(e(z(e)?)?)?)?)(\s|$)'; Why = 'deletes or formats files' }
+    @{ Rx = '^(do\s+)?co(p(y)?)?\s+\S+\s+st[a-z-]*(\s|$)'; Why = 'overwrites the startup configuration, which is what the rollback returns to' }
+    @{ Rx = '^(do\s+)?cry(p(t(o)?)?)?\s+k(e(y)?)?\s+z[a-z]*(\s|$)'; Why = 'deletes the keys of the device' }
 )
 
 function ConvertFrom-PSTermRolloutTable {

@@ -129,9 +129,13 @@ try {
         Assert-True ((@($noCol.Problems) -join ' ') -like '*Host, Device, Target or Name*') 'no target column'
     }
     Test-Case 'reload, erase and delete are not allowed in a rollout; a risky line is a warning' {
-        foreach ($l in 'reload', 'reload in 5', 'write erase', 'erase startup-config', 'delete flash:x', 'crypto key zeroize rsa', 'copy tftp: startup-config') {
+        foreach ($l in 'reload', 'reload in 5', 'Reload', 'rel in 5', 'relo', 'do reload', 'write erase', 'wr er', 'wr erase', 'erase startup-config', 'era nvram:', 'delete flash:x', 'del flash:x', 'format flash:', 'crypto key zeroize rsa', 'cry k z rsa', 'copy tftp: startup-config', 'cop run start', 'co tftp: startup-config') {
             $p = New-PSTermRolloutPlan -Template $l -Row @([pscustomobject]@{ Host = 'sw-a' }) -Profile $devices
             Assert-True (-not $p.CanBeApplied) "'$l' was allowed"
+        }
+        foreach ($ok in 'redundancy', 'write memory', 'wr', 'interface Loopback9', 'ip route 0.0.0.0 0.0.0.0 10.0.0.1', 'copy running-config tftp:', 'description reload-me', 'hostname relay1') {
+            $p = New-PSTermRolloutPlan -Template $ok -Row @([pscustomobject]@{ Host = 'sw-a' }) -Profile $devices
+            Assert-True $p.CanBeApplied "'$ok' was refused: $(@($p.Items[0].Problems) -join ' ')"
         }
         $w = New-PSTermRolloutPlan -Template 'no vlan 20' -Row @([pscustomobject]@{ Host = 'sw-a' }) -Profile $devices
         Assert-True $w.CanBeApplied 'a warning stopped the plan'
