@@ -198,7 +198,7 @@ function Start-PSTermRolloutStage {
     if (-not $dry) {
         foreach ($it in @($Item)) {
             $planned = @(Protect-PSTermConfigText -Line @($it.Lines | ForEach-Object { [string]$_ }))
-            Write-PSTermRolloutAudit -Root $Rollout.Root -Id $Rollout.Id -Event ("device-start {0} [{1}]" -f $it.Target, $Name) -Detail ('about to send: ' + ($planned -join ' ; '))
+            Write-PSTermRolloutAudit -Root $Rollout.Root -Id $Rollout.Id -Event ("device-start {0} [{1}]" -f $it.Target, $Name) -Detail (('rollback timer ' + $(if ($o.Safe) { "$(Get-PSTermRollbackMinutes -Lines @($it.Lines).Count -Requested ([int]$o.RollbackMinutes)) min" } else { 'OFF' }) + '; about to send: ') + ($planned -join ' ; '))
         }
     }
 

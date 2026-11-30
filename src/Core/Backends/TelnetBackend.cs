@@ -514,36 +514,52 @@ namespace PSTerm.Backends
         {
             if (!IsConnected || count <= 0) return;
 
-            // Any 0xFF in user data must be doubled, or the host reads it as IAC.
-            bool needsEscaping = false;
-            for (int i = 0; i < count; i++)
-            {
-                if (data[offset + i] == IAC) { needsEscaping = true; break; }
-            }
-
             try
             {
-                if (!needsEscaping)
-                {
-                    WriteRaw(data, offset, count);
-                    return;
-                }
-
-                byte[] escaped = new byte[count * 2];
-                int n = 0;
-                for (int i = 0; i < count; i++)
-                {
-                    byte b = data[offset + i];
-                    escaped[n++] = b;
-                    if (b == IAC) escaped[n++] = IAC;
-                }
-                WriteRaw(escaped, 0, n);
+                int length;
+                byte[] wire = Encode(data, offset, count, out length);
+                if (wire == null) WriteRaw(data, offset, count);
+                else WriteRaw(wire, 0, length);
             }
             catch (IOException ex)
             {
                 RaiseClosed(ex.Message, null);
             }
             catch (ObjectDisposedException) { }
+        }
+
+        /// <summary>
+        /// Put user data into the form the connection needs, or return null when it can go out as it is.
+        /// A 0xFF byte is doubled, or the host reads it as IAC. And unless 8-bit binary was agreed for our direction,
+        /// the stream is a network virtual terminal (RFC 854): a carriage return that is not followed by a line feed
+        /// has to be followed by NUL, which the host drops again. Without it a strict host sees a CR that is neither
+        /// a line end nor a character.
+        /// </summary>
+        private byte[] Encode(byte[] data, int offset, int count, out int length)
+        {
+            bool binary;
+            lock (_optionLock) { binary = _weWill.Contains(OPT_BINARY); }
+
+            bool changes = false;
+            for (int i = 0; i < count; i++)
+            {
+                byte b = data[offset + i];
+                if (b == IAC || (b == 13 && !binary && (i + 1 >= count || data[offset + i + 1] != 10))) { changes = true; break; }
+            }
+            length = count;
+            if (!changes) return null;
+
+            byte[] wire = new byte[count * 2];
+            int n = 0;
+            for (int i = 0; i < count; i++)
+            {
+                byte b = data[offset + i];
+                wire[n++] = b;
+                if (b == IAC) wire[n++] = IAC;
+                else if (b == 13 && !binary && (i + 1 >= count || data[offset + i + 1] != 10)) wire[n++] = 0;
+            }
+            length = n;
+            return wire;
         }
 
         private readonly object _writeLock = new object();
@@ -659,18 +675,10 @@ namespace PSTerm.Backends
         /// <summary>Encode and send user data through the IAC-escaping path.</summary>
         public void TestWriteEscaped(byte[] data)
         {
-            bool needsEscaping = false;
-            for (int i = 0; i < data.Length; i++) { if (data[i] == IAC) { needsEscaping = true; break; } }
-            if (!needsEscaping) { WriteRaw(data, 0, data.Length); return; }
-
-            byte[] escaped = new byte[data.Length * 2];
-            int n = 0;
-            for (int i = 0; i < data.Length; i++)
-            {
-                escaped[n++] = data[i];
-                if (data[i] == IAC) escaped[n++] = IAC;
-            }
-            WriteRaw(escaped, 0, n);
+            int length;
+            byte[] wire = Encode(data, 0, data.Length, out length);
+            if (wire == null) WriteRaw(data, 0, data.Length);
+            else WriteRaw(wire, 0, length);
         }
     }
 }

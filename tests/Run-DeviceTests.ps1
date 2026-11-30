@@ -272,6 +272,19 @@ Test-Case 'safe apply: the timer is armed, answers "no" to saving, and is cancel
     $t.Session.Dispose()
 }
 
+Test-Case 'the rollback timer outlasts a long change: every 20 lines add a minute, up to an hour' {
+    Assert-Equal 5 (Get-PSTermRollbackMinutes -Lines 3 -Requested 5)
+    Assert-Equal 5 (Get-PSTermRollbackMinutes -Lines 19 -Requested 5)
+    Assert-Equal 6 (Get-PSTermRollbackMinutes -Lines 20 -Requested 5)
+    Assert-Equal 10 (Get-PSTermRollbackMinutes -Lines 100 -Requested 5)
+    Assert-Equal 60 (Get-PSTermRollbackMinutes -Lines 5000 -Requested 5)
+    $t = New-Device -Open
+    $lines = @(1..45 | ForEach-Object { "description line $_" })
+    $r = Send-PSTermConfig -Session $t.Session -Line (@('interface gi0/1') + $lines) -Safe -RollbackMinutes 3 -Verify { $true }
+    Assert-Equal 5 $r.RollbackMinutes 'the timer was not lengthened for 46 lines'
+    $t.Session.Dispose()
+}
+
 Test-Case 'safe apply: when the way in is gone the timer is left running' {
     $t = New-Device -Open
     $r = Send-PSTermConfig -Session $t.Session -Line @('hostname broken') -Safe -RollbackMinutes 1 -Verify { $false }

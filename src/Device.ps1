@@ -254,6 +254,20 @@ function Invoke-PSTermCommand {
     }
 }
 
+function Get-PSTermRollbackMinutes {
+    <#
+    .SYNOPSIS
+        How long the rollback timer has to run for a block of this many lines.
+    .DESCRIPTION
+        The timer starts before the first line, so it also has to cover the time the lines take. The minutes asked for
+        are the time left for checking the result; every 20 lines add a minute (3 seconds a line), up to an hour. A
+        timer shorter than the change itself would reload the device in the middle of it.
+    #>
+    [CmdletBinding()]
+    param([int]$Lines, [int]$Requested = 5)
+    [int][Math]::Min(60, [Math]::Max($Requested, 1) + [Math]::Floor([Math]::Max($Lines, 0) * 3 / 60))
+}
+
 function Send-PSTermConfig {
     <#
     .SYNOPSIS
@@ -288,7 +302,7 @@ function Send-PSTermConfig {
     )
 
     $driver = $Session.Driver
-    $result = [pscustomobject]@{ Applied = 0; Failed = $null; Error = ''; RolledBack = $false; Saved = $false; Sent = @(); TimerStillArmed = $false; StillInConfigMode = $false }
+    $result = [pscustomobject]@{ Applied = 0; Failed = $null; Error = ''; RolledBack = $false; Saved = $false; Sent = @(); TimerStillArmed = $false; StillInConfigMode = $false; RollbackMinutes = 0 }
 
     $clean = @($Line | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ -and -not $_.TrimStart().StartsWith('!') })
     if ($DryRun) { $result.Sent = $clean; return $result }
@@ -297,6 +311,8 @@ function Send-PSTermConfig {
 
     $armed = $false
     if ($Safe) {
+        $RollbackMinutes = Get-PSTermRollbackMinutes -Lines $clean.Count -Requested $RollbackMinutes
+        $result.RollbackMinutes = $RollbackMinutes
         $r = $Session.Invoke(($driver.ReloadInCommand -replace '\{minutes\}', $RollbackMinutes), 15000, $true)
         if (-not $r.Succeeded) { throw "The rollback timer could not be armed: $($r.Error)" }
         $armed = $true

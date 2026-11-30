@@ -1008,6 +1008,22 @@ Test-Case 'a 0xFF byte in user input is escaped' {
     Assert-Equal 255 $sent[2]
 }
 
+Test-Case 'a bare CR is sent as CR NUL until binary mode is agreed, and a CR LF is left alone' {
+    $t = New-Telnet
+    $t.Backend.TestWriteEscaped([byte[]]@(97, 13))
+    Assert-Equal '97,13,0' ((Get-Sent $t) -join ',')
+    $t2 = New-Telnet
+    $t2.Backend.TestWriteEscaped([byte[]]@(97, 13, 10, 98, 13, 99))
+    Assert-Equal '97,13,10,98,13,0,99' ((Get-Sent $t2) -join ',')
+    # the peer asks us for binary (DO BINARY) and we agree: from then on a CR is just a byte
+    $t3 = New-Telnet
+    [void](Invoke-Telnet $t3 ([byte[]]@($IAC, $DO, $O_BIN)))
+    $before = (Get-Sent $t3).Length
+    $t3.Backend.TestWriteEscaped([byte[]]@(97, 13))
+    $sent = Get-Sent $t3
+    Assert-Equal '97,13' (($sent[$before..($sent.Length - 1)]) -join ',')
+}
+
 Test-Case 'binary mode can be declined by configuration' {
     $t = New-Telnet -NoBinary
     $t.Backend.TestStartNegotiation()
