@@ -139,7 +139,8 @@ Save-PSTermConfigBackup -Session $s -Folder .\Backups -Name 'core-sw1'
 A command ends when the device's prompt is showing and it has gone quiet; the pager is
 dealt with; a line the device refuses is reported in the device's own words. `-Safe` arms
 `reload in N` first and cancels it only if the change left the device reachable, so a
-change that cuts the way in undoes itself. `Backups` keeps dated copies and says which lines
+change that cuts the way in undoes itself (every 20 lines add a minute to N, so a long change
+is not cut off by its own timer). `Backups` keeps dated copies and says which lines
 changed. Devices are described by a driver file (`src\Drivers\cisco-ios.json`).
 Pasting several lines can be fed to the device a few at a time, waiting for its prompt each
 time (Settings, *Paced paste*: Off, Serial or All; and *Paste in blocks of*: line by line, 5, 10,
@@ -249,7 +250,9 @@ keyboard is not used. A name sent by the device is made safe (only the last part
 nothing outside the folder you chose), an existing file is never overwritten by YMODEM, and a transfer
 that does not finish leaves no half file behind. SSH connections are refused with the reason: the
 pseudo-console they run in changes control bytes, so use `scp` there. Checked against lrzsz
-(`sx`, `sb`, `rx`, `rb`), an independent implementation, over Telnet.
+(`sx`, `sb`, `rx`, `rb`), an independent implementation, over Telnet. A serial connection with
+XON/XOFF flow control is refused, because the driver would swallow bytes of the file; serial
+transfers themselves have not been tried on a real cable yet.
 
 **Accessibility**
 
