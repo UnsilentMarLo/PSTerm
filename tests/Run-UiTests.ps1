@@ -775,7 +775,12 @@ try {
             $narrow = $state.Ribbon.HiddenCount
             $form.Width = 2200; Pump 250
             $wide = $state.Ribbon.HiddenCount
-            Assert-Equal 0 $wide 'buttons are hidden although there is room'
+            if ($form.Width -ge 2000) { Assert-Equal 0 $wide 'buttons are hidden although there is room' }
+            else {
+                # a small desktop (a hosted CI runner) will not let the window get that wide: then widening must at least not hide more
+                Write-Host "        (the screen allows only $($form.Width) px)" -ForegroundColor DarkGray
+                Assert-True ($wide -le $narrow) "wider window hides more buttons ($wide) than the narrow one ($narrow)"
+            }
             Assert-True ($narrow -ge 0) 'count'
             $form.Width = 520; Pump 250
             Assert-True ($state.Ribbon.HiddenCount -gt 0) 'nothing moved to More at a very narrow width'
