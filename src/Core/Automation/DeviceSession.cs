@@ -82,6 +82,29 @@ namespace PSTerm.Automation
         public string ReloadInCommand = "reload in {minutes}";
         public string ReloadCancelCommand = "reload cancel";
 
+        /// <summary>
+        /// How a change is undone when the way in is lost: "reload" (the device is told to reload in a few minutes, before
+        /// anything is changed: IOS, ASA), "commit" (a candidate configuration is committed with a timer and confirmed
+        /// when all is well, otherwise the device takes it back by itself: Junos, VyOS, EOS sessions) or "none" (the
+        /// device has no timer: NX-OS).
+        /// </summary>
+        public string RollbackModel = "reload";
+        /// <summary>The commit model: put the candidate in force, {minutes} or {hhmmss} until it must be confirmed.</summary>
+        public string CommitConfirmedCommand = "commit confirmed {minutes}";
+        /// <summary>The commit model: put the candidate in force for good (without a timer).</summary>
+        public string CommitCommand = "commit";
+        /// <summary>The commit model: confirm a commit that has a timer running (in configuration mode).</summary>
+        public string ConfirmCommitCommand = "commit";
+        /// <summary>The commit model: throw away a candidate that was not committed.</summary>
+        public string DiscardCommand = "rollback 0";
+        /// <summary>The commit model: leave configuration mode and drop the candidate in one go, for a device that refuses a plain exit after a failed line (VyOS: "exit discard"). Empty when not needed.</summary>
+        public string ExitDiscardCommand = "";
+        /// <summary>The commit model: "config" when the save command is a configuration-mode command (VyOS), "exec" when it is given after leaving configuration mode.</summary>
+        public string SaveMode = "exec";
+
+        /// <summary>A harmless command a second login runs to prove that the way in still works after a change.</summary>
+        public string VerifyCommand = "show clock";
+
         /// <summary>The command that prints the running configuration.</summary>
         public string ShowConfigCommand = "show running-config";
         /// <summary>

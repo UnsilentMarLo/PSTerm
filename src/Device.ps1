@@ -268,6 +268,113 @@ function Get-PSTermRollbackMinutes {
     [int][Math]::Min(60, [Math]::Max($Requested, 1) + [Math]::Floor([Math]::Max($Lines, 0) * 3 / 60))
 }
 
+function Send-PSTermConfigCommit {
+    <#
+    .SYNOPSIS
+        Send-PSTermConfig for devices that work with a candidate configuration (Junos, VyOS, EOS sessions).
+    .DESCRIPTION
+        The lines go into the candidate. Only when all of them were accepted is it committed, and with -Safe it is
+        committed with a timer: unless it is confirmed in time the device takes the change back by itself. A refused
+        line therefore leaves the device exactly as it was (the candidate is thrown away), which is stricter than on
+        IOS, where the lines before the refused one are already in force.
+    #>
+    [CmdletBinding()]
+    param($Session, [string[]]$Clean, $Result, [switch]$Safe, [int]$RollbackMinutes, [scriptblock]$Verify, [switch]$Save)
+
+    $driver = $Session.Driver
+    $enter = ([string]$driver.ConfigureCommand) -replace '\{id\}', ([guid]::NewGuid().ToString('N').Substring(0, 6))
+    $r = $Session.Invoke($enter, 10000)
+    if (-not $r.Succeeded -or $Session.Mode -notmatch 'Config') {
+        throw "The device did not enter configuration mode: $(if ($r.TimedOut) { 'it did not answer' } else { $r.Error })"
+    }
+
+    foreach ($text in $Clean) {
+        $r = $Session.Invoke($text, 20000, $true)
+        if (-not $r.Succeeded) {
+            $Result.Failed = $text
+            $Result.Error = if ($r.TimedOut) { 'The device did not answer.' } else { $r.Error }
+            break
+        }
+        $Result.Applied++
+        $Result.Sent += $text
+    }
+
+    $leave = {
+        if ($Session.Mode -match 'Config') {
+            $x = $Session.Invoke($driver.EndConfigCommand, 10000, $true)
+            if (-not $x.Succeeded -or $Session.Mode -match 'Config') { $null = $Session.Invoke($driver.EndConfigCommand, 10000, $true) }
+        }
+        if ($Session.Mode -match 'Config') {
+            $Result.StillInConfigMode = $true
+            if (-not $Result.Error) { $Result.Error = 'The device is still in configuration mode.' }
+        }
+    }
+
+    if ($null -ne $Result.Failed) {
+        # Nothing was committed: the candidate is dropped and the device is as it was.
+        $null = $Session.Invoke($driver.DiscardCommand, 15000, $true)
+        if ($Session.Mode -match 'Config' -and [string]$driver.ExitDiscardCommand) { $null = $Session.Invoke($driver.ExitDiscardCommand, 15000, $true) }
+        & $leave
+        $Result.Discarded = $true
+        return $Result
+    }
+
+    $minutes = $RollbackMinutes
+    if ($Safe) {
+        $minutes = Get-PSTermRollbackMinutes -Lines $Clean.Count -Requested $RollbackMinutes
+        $Result.RollbackMinutes = $minutes
+        $cmd = ([string]$driver.CommitConfirmedCommand) -replace '\{minutes\}', $minutes -replace '\{hhmmss\}', ('{0:00}:{1:00}:00' -f [Math]::Floor($minutes / 60), ($minutes % 60))
+    }
+    else { $cmd = [string]$driver.CommitCommand }
+
+    # A question such as VyOS's "Proceed? [Y/n]" before a commit with a timer is answered yes: it is the command asked for.
+    $r = $Session.Invoke($cmd, 60000, $true, 'yes')
+    if (-not $r.Succeeded) {
+        $Result.Failed = $cmd
+        $Result.Error = if ($r.TimedOut) { 'The device did not answer the commit.' } else { $r.Error }
+        $null = $Session.Invoke($driver.DiscardCommand, 15000, $true)
+        & $leave
+        $Result.Discarded = $true
+        return $Result
+    }
+    $Result.Committed = $true
+
+    if ($Safe) {
+        $healthy = $true
+        if ($Verify) { try { $healthy = [bool](& $Verify) } catch { $healthy = $false } }
+        if ($healthy) {
+            $c = $Session.Invoke($driver.ConfirmCommitCommand, 30000, $true)
+            if (-not $c.Succeeded) {
+                $Result.TimerStillArmed = $true
+                $Result.Error = (@($Result.Error, "The change could NOT be confirmed and the device will take it back in $minutes minutes: $($c.Error)") | Where-Object { $_ }) -join ' '
+            }
+        }
+        else {
+            # Not confirmed on purpose: the timer runs out and the device returns to the configuration it had.
+            $Result.RolledBack = $true
+            return $Result
+        }
+    }
+
+    $saveHere = ($Save -and -not $Result.TimerStillArmed -and [string]$driver.SaveCommand -and $driver.SaveMode -eq 'config')
+    if ($saveHere) {
+        $r = $Session.Invoke($driver.SaveCommand, 60000, $true, 'yes')
+        $Result.Saved = $r.Succeeded
+        if (-not $r.Succeeded -and -not $Result.Error) { $Result.Error = "The configuration could not be saved: $(if ($r.TimedOut) { 'the device did not answer' } else { $r.Error })" }
+    }
+
+    & $leave
+
+    if ($Save -and -not $saveHere -and -not $Result.StillInConfigMode -and -not $Result.TimerStillArmed) {
+        if ([string]$driver.SaveCommand) {
+            $r = $Session.Invoke($driver.SaveCommand, 60000, $true, 'yes')
+            $Result.Saved = $r.Succeeded
+        }
+        else { $Result.Saved = $true }     # the commit is the save (Junos)
+    }
+    $Result
+}
+
 function Send-PSTermConfig {
     <#
     .SYNOPSIS
@@ -302,12 +409,19 @@ function Send-PSTermConfig {
     )
 
     $driver = $Session.Driver
-    $result = [pscustomobject]@{ Applied = 0; Failed = $null; Error = ''; RolledBack = $false; Saved = $false; Sent = @(); TimerStillArmed = $false; StillInConfigMode = $false; RollbackMinutes = 0 }
+    $result = [pscustomobject]@{ Applied = 0; Failed = $null; Error = ''; RolledBack = $false; Saved = $false; Sent = @(); TimerStillArmed = $false; StillInConfigMode = $false; RollbackMinutes = 0; Committed = $false; Discarded = $false }
 
     $clean = @($Line | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ -and -not $_.TrimStart().StartsWith('!') })
     if ($DryRun) { $result.Sent = $clean; return $result }
 
     if ($Session.Mode -eq 'User') { throw 'The session is not in privileged mode.' }
+
+    if ($Safe -and $driver.RollbackModel -eq 'none') {
+        throw "The driver '$($driver.Name)' has no rollback timer: this kind of device cannot undo a change by itself when the way in is lost. Turn the rollback timer off for it (the change is then recorded as unprotected), or use a device type that has one."
+    }
+    if ($driver.RollbackModel -eq 'commit') {
+        return (Send-PSTermConfigCommit -Session $Session -Clean $clean -Result $result -Safe:$Safe -RollbackMinutes $RollbackMinutes -Verify $Verify -Save:$Save)
+    }
 
     $armed = $false
     if ($Safe) {

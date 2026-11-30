@@ -119,7 +119,7 @@ try {
                 $second = $null
                 try {
                     $second = & $open $Ctx.VerifyLogin $false
-                    $r = $second.Invoke('show clock', 15000)
+                    $r = $second.Invoke([string]$second.Driver.VerifyCommand, 15000)
                     return [bool]$r.Succeeded
                 }
                 catch { return $false }

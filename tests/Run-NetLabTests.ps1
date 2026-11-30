@@ -28,6 +28,8 @@ param(
     [string]$IosPeer = '',
     # A Cisco ASAv in Cisco Modeling Labs (the file Fixtures NetLabAsa.ps1); without it the ASA section is skipped.
     [string]$AsaAddress = '',
+    # A VyOS rolling release (the live ISO will do; user vyos / password vyos, SSH on); the file Fixtures NetLabVyos.ps1.
+    [string]$VyosAddress = '',
     [string]$IosHostname = 'sw1',
     [string]$User = 'admin',
     [string]$Password = 'lab',
@@ -574,6 +576,7 @@ try {
     }
 
     if ($AsaAddress) { . (Join-Path $PSScriptRoot 'Fixtures' | Join-Path -ChildPath 'NetLabAsa.ps1') }
+    if ($VyosAddress) { . (Join-Path $PSScriptRoot 'Fixtures' | Join-Path -ChildPath 'NetLabVyos.ps1') }
     . (Join-Path $PSScriptRoot 'Fixtures' | Join-Path -ChildPath 'NetLabTransfer.ps1')
 
     if ($GnsAddress) {

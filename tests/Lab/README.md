@@ -121,6 +121,15 @@ Things to know about the lab switches:
   lrzsz refuses absolute paths as a "Security Violation"). The container's telnetd never agrees to binary mode on
   its output, so PSTerm removes the NUL of a CR NUL itself.
 - CML Free allows five nodes: `lan`, `sw1`, `sw2`, `r1` and `asa1` are exactly five.
+- A **VyOS** rolling release (a Junos-like CLI: a candidate configuration, `commit`, `commit-confirm N`, `confirm`, `save`) as a
+  Proxmox VM `psterm-vyos` (2 cores, 2 GB), booted from the live ISO `vyos-2026.11.26-0016-rolling-generic-amd64.iso`
+  (free, no account: github.com/vyos/vyos-nightly-build). The live image has no network configuration, so on the console
+  (login `vyos` / `vyos`): `configure`, `set interfaces ethernet eth0 address dhcp`, `set service ssh`, `commit`. It then takes
+  SSH with `vyos` / `vyos`. `Run-NetLabTests.ps1 -VyosAddress <ip>` tests the `vyos` driver (the file Fixtures NetLabVyos.ps1).
+  What the real device taught: `commit-confirm` asks `Proceed ? [Y/n]` first and, left unconfirmed, REBOOTS the device
+  to its saved configuration (a live ISO would lose its address, so the tests stop the timer with `confirm`); `save` and `confirm`
+  work only in configuration mode; `exit` refuses ("Cannot exit: configuration modified") after a failed `set` even when the
+  candidate was discarded, and `exit discard` is the way out; the device has no `show clock`.
 
 ## What it found
 

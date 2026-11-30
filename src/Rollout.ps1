@@ -39,6 +39,32 @@ $script:PSTermRolloutForbidden = @(
     @{ Rx = '^do\s'; Why = 'runs an EXEC command from configuration mode' }
 )
 
+# Devices with a candidate configuration (Junos, VyOS, EOS sessions): "delete" is an ordinary configuration line there, but
+# committing, confirming and rolling back belong to the rollout (the timer is part of its commit), and a command run from
+# configuration mode can do what the IOS list above forbids.
+$script:PSTermRolloutForbiddenCommit = @(
+    @{ Rx = '^(commit|commit-confirm|confirm|rollback|save)(\s|$)'; Why = 'commits, confirms, rolls back or saves, which the rollout does itself under its timer' }
+    @{ Rx = '^(run|request|start)(\s|$)'; Why = 'runs an operational command from configuration mode' }
+    @{ Rx = '^(reboot|poweroff|halt|shutdown|reload)(\s|$)'; Why = 'restarts or stops the device' }
+    @{ Rx = '^load\s+(factory-default|override)(\s|$)'; Why = 'replaces the whole configuration' }
+)
+
+function Get-PSTermRolloutRules {
+    <#
+    .SYNOPSIS
+        The lines that must never be part of a rollout for this connection, by the way its driver undoes a change.
+    #>
+    param($Profile, [string]$Root = '')
+    $model = 'reload'
+    try {
+        $name = Get-PSTermProfilePreset -Profile $Profile -Default 'cisco-ios'
+        $model = [string](Get-PSTermDriver -Name $name -Root $Root).RollbackModel
+    }
+    catch { $model = 'reload' }
+    if ($model -eq 'commit') { return $script:PSTermRolloutForbiddenCommit }
+    $script:PSTermRolloutForbidden
+}
+
 function ConvertFrom-PSTermRolloutTable {
     <#
     .SYNOPSIS
@@ -200,7 +226,8 @@ function New-PSTermRolloutPlan {
     param(
         [Parameter(Mandatory)][AllowEmptyString()][string]$Template,
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Row,
-        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Profile
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Profile,
+        [string]$Root = ''
     )
 
     $problems = New-Object System.Collections.Generic.List[string]
@@ -266,7 +293,7 @@ function New-PSTermRolloutPlan {
             }
 
             foreach ($l in $lines) {
-                foreach ($rule in $script:PSTermRolloutForbidden) {
+                foreach ($rule in (Get-PSTermRolloutRules -Profile $prof -Root $Root)) {
                     if ($l.Trim() -match $rule.Rx) { $itemProblems.Add("The line '$($l.Trim())' $($rule.Why). Do that by hand, not in a rollout."); break }
                 }
             }

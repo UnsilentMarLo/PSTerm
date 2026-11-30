@@ -146,10 +146,14 @@ at a prompt. Both the pacer and the device engine now look past such lines.
    plugin kind with `access: write`, a table of values cannot yet be given to a plugin, and the
    dry run says which lines are already there but does not yet show the configuration as it would
    look afterwards.
-2. ~~**Presets**~~ - done for Cisco IOS / IOS XE and Cisco ASA (the *Device* field of a connection). Not done:
-   a *Device* choice on a folder, and a suggestion when a banner or prompt matches. Another vendor is
-   added only after its quirks are confirmed on a real device (there is no NX-OS, Junos or EOS image in
-   the lab yet).
+2. ~~**Presets**~~ - done: Cisco IOS / IOS XE, Cisco ASA and VyOS were checked on real images; Junos, EOS and NX-OS are
+   written from the vendors' documentation and wait for a real device (EOS and NX-OS need an account at the vendor;
+   see `docs/research/2026-11-vendor-lab-images.md`). Drivers have a rollback model (`reload`, `commit` or `none`). Not
+   done: a *Device* choice on a folder, and a suggestion when a banner or prompt matches.
+   Research of November 2026, ranked: `docs/research/2026-11-improvements.md` (TextFSM and ntc-templates, an SSH
+   negotiation assistant, importers for SecureCRT, MobaXterm and NetBox, a block-aware config diff, a release pipeline
+   with winget). Running on macOS and Linux: `docs/research/2026-11-packaging-macos-linux.md` (split a portable core,
+   a console client on pwsh 7 first, a GUI only if there is demand).
 3. **Read-only configuration view** (blocks, interface table, diff against a saved copy),
    then editable forms for a short list of features. Everything that writes goes through safe
    apply and a dry run.

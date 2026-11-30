@@ -536,6 +536,8 @@ try {
     }}
 finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 
+. (Join-Path $PSScriptRoot 'Fixtures\CommitModelTests.ps1')
+
 Write-Host ""
 Write-Host ("-" * 60)
 $total = $script:Passed + $script:Failed

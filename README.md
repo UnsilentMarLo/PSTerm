@@ -182,14 +182,25 @@ approval of its exact files first). Every run leaves a log of what was sent to w
 
 **Device types**
 
-A connection has a *Device* setting (in the editor, under Type): *Cisco IOS / IOS XE* (the default) or
-*Cisco ASA*. It chooses the driver (`src\Drivers\*.json`) that says what the prompts look like, how to switch
+A connection has a *Device* setting (in the editor, under Type): *Cisco IOS / IOS XE* (the default),
+*Cisco ASA*, *VyOS*, *Juniper Junos*, *Arista EOS* or *Cisco NX-OS*. It chooses the driver (`src\Drivers\*.json`) that says what the prompts look like, how to switch
 the pager off, what an error looks like, and which commands save a configuration or undo a change. Plugins
 that read IOS output refuse a connection set up as something else, with the reason, instead of misreading it;
 *Run commands* and *Config backup* work with any device type. Rollouts use the driver of each device. A driver
 file in a `Drivers` folder next to `PSTerm.ps1` adds a type or replaces a built-in one. The ASA driver was
 written and checked against a real ASAv 9.24 in Cisco Modeling Labs: login with a user name, enable, the
 pager, errors, the "save the configuration?" question (always answered no), the rollback timer and backups.
+
+How a change is undone depends on the device, and the driver says which: IOS and the ASA are told to
+`reload in N` first; VyOS and Junos use a *commit with a timer* (`commit-confirm`, `commit confirmed`): the
+lines go into the candidate configuration, nothing is changed if a line is refused, and unless the
+commit is confirmed after the check the device takes it back by itself (VyOS reboots to its saved
+configuration). NX-OS and EOS have no such timer in their drivers yet: `-Safe` refuses with the reason,
+and a rollout needs its rollback timer switched off for them. The VyOS driver was checked against a real
+VyOS rolling release (login, a refused line, the timer left unconfirmed, a rollout with the check by a
+second login). The Junos, EOS and NX-OS drivers were written from the vendors' documentation and are
+not yet tried on a device; the NX-OS and EOS ones need an image from the vendor's site, which asks for an
+account.
 
 **Snippets that wait**
 

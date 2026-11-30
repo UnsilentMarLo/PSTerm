@@ -317,6 +317,8 @@ function Get-PSTermWorkerFunctions {
     foreach ($f in (Get-ChildItem Function:\ | Where-Object { $_.ScriptBlock -and $_.ScriptBlock.File })) {
         $file = $f.ScriptBlock.File
         if (-not $file.StartsWith($src, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        # A plain helper that sits in the store's file: Connect-PSTermDevice copies the profile with it (-AcceptHostKey).
+        if ($f.Name -eq 'Copy-PSTermObject') { $f; continue }
         if ($file -match '[\\/]Ui[\\/]' -or (Split-Path -Leaf $file) -in @('Plugins.ps1', 'RolloutRun.ps1', 'Secrets.ps1', 'Store.ps1', 'Settings.ps1')) { continue }
         # The host has already logged in; a plugin has no business with the stores either.
         if ($f.Name -match '^(Save|Import)-PSTermProfiles$|^Resolve-PSTerm(Device)?Login$') { continue }

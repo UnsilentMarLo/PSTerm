@@ -93,7 +93,7 @@ function New-PSTermRolloutDialog {
         $c.Margin = New-Object System.Windows.Forms.Padding(3, 4, 3, 4)
         $grid1.Controls.Add($c, 0, $r); $grid1.SetColumnSpan($c, 2)
     }
-    $tips.SetTip($safeCheck, 'Arms "reload in N" before anything is changed. If the way in is lost the device reloads to its saved configuration by itself. Turning it off is recorded in the audit log.')
+    $tips.SetTip($safeCheck, 'Before anything is changed the device is told to take the change back by itself unless it is confirmed: "reload in N" on a Cisco device, a commit with a timer on VyOS and Junos. A device with no such timer (NX-OS, EOS) needs this switched off. Turning it off is recorded in the audit log.')
     $tips.SetTip($verifyCheck, 'After the change, open a second session to the device. Only if that works is the rollback timer cancelled.')
     $tips.SetTip($saveCheck, 'Write the configuration to the device (write memory) once the change is confirmed good.')
     $grid1.ResumeLayout($true)
@@ -249,7 +249,7 @@ function New-PSTermRolloutDialog {
         try {
             $rows = @(ConvertFrom-PSTermRolloutTable -Text $valuesBox.Text)
             $profiles = @($State.Store.profiles | Where-Object { $_.type -ne 'Shell' })
-            $plan = New-PSTermRolloutPlan -Template $templateBox.Text -Row $rows -Profile $profiles
+            $plan = New-PSTermRolloutPlan -Template $templateBox.Text -Row $rows -Profile $profiles -Root $State.Root
         }
         catch { & $setStatus $_.Exception.Message 'Danger'; return $false }
         $st.Plan = $plan
