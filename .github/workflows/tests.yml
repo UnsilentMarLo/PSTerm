@@ -32,8 +32,14 @@ jobs:
           $code = $LASTEXITCODE
           $out | Select-Object -Last 60 | ForEach-Object { Write-Host $_ }
           if ($code -ne 0) {
-            $interesting = @($out | Where-Object { $_ -match 'FAIL|Exception|error|cannot|not ' } | Select-Object -First 8)
+            # a FAIL line and the line after it (the reason), then anything that looks like an exception
+            $interesting = @()
+            for ($i = 0; $i -lt $out.Count; $i++) {
+              if ($out[$i] -match '^\s*FAIL') { $interesting += $out[$i]; if ($i + 1 -lt $out.Count) { $interesting += $out[$i + 1] } }
+            }
+            if (-not $interesting) { $interesting = @($out | Where-Object { $_ -match 'Exception|cannot' } | Select-Object -First 8) }
             if (-not $interesting) { $interesting = @($out | Select-Object -Last 8) }
+            $interesting = @($interesting | Select-Object -First 12)
             foreach ($l in $interesting) { Write-Host ("::error::" + ($l -replace '[\r\n%]', ' ')) }
             exit $code
           }
