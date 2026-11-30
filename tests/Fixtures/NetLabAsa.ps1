@@ -2,7 +2,7 @@
 # Cisco Modeling Labs (user labadmin / password psterm-lab-1, enable psterm-lab-1, Telnet on its management interface).
 Write-Host "`nReal Cisco ASA: the cisco-asa driver" -ForegroundColor Yellow
 
-foreach ($f in 'DeviceParsers', 'DeviceParsersNet', 'Compliance', 'PasteGuard', 'Snippets', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path (Join-Path $root 'src') "$f.ps1") }
+foreach ($f in 'DeviceParsers', 'DeviceParsersNet', 'TextFsm', 'Compliance', 'PasteGuard', 'Snippets', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path (Join-Path $root 'src') "$f.ps1") }
 [void](Set-PSTermCredential -Store $store -Root $sandbox -Name 'asa login' -Username 'labadmin' -Secret 'psterm-lab-1')
 [void](Set-PSTermCredential -Store $store -Root $sandbox -Name 'asa enable' -Secret 'psterm-lab-1')
 function Open-AsaDevice {

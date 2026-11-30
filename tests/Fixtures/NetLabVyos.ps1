@@ -3,7 +3,7 @@
 # timer (commit-confirm), which is the model of Junos and of EOS sessions too.
 Write-Host "`nReal VyOS: the vyos driver (candidate configuration, commit-confirm)" -ForegroundColor Yellow
 
-foreach ($f in 'DeviceParsers', 'DeviceParsersNet', 'Compliance', 'PasteGuard', 'Snippets', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path (Join-Path $root 'src') "$f.ps1") }
+foreach ($f in 'DeviceParsers', 'DeviceParsersNet', 'TextFsm', 'Compliance', 'PasteGuard', 'Snippets', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path (Join-Path $root 'src') "$f.ps1") }
 [void](Set-PSTermCredential -Store $store -Root $sandbox -Name 'vyos login' -Username 'vyos' -Secret 'vyos')
 function Open-VyosDevice {
     $p = New-PSTermProfile -Name 'vyos' -Type 'SSH'; $p.ssh.host = $VyosAddress; $p.devicePreset = 'vyos'

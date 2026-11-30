@@ -1,5 +1,6 @@
 {
   "name": "juniper-junos",
+  "platform": "juniper_junos",
   "description": "Juniper Junos (commit confirmed). Written from Juniper's documentation; not yet tried on a device",
   "promptPattern": "^[\\w.\\-/()+@:~ ]*[>#]\\s*$",
   "userPromptPattern": "(?!)",

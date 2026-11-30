@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'Compliance', 'Topology', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'TextFsm', 'Compliance', 'Topology', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
 [void](Test-PSTermDpapiAvailable)
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
@@ -386,6 +386,16 @@ $t = $t -replace '(?s)(GigabitEthernet0/1 is up.*?)0 input errors, 0 CRC', '${1}
 
     $pair = New-Targets 'lab-core', 'lab-edge'
 
+    Test-Case 'run commands: "split into columns" makes one row per record with a template, and keeps the lines where none is known' {
+        $r = Invoke-PSTermPlugin -Plugin (Get-Builtin 'run-commands') -Target $pair[0] -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -Parameter @{ Commands = "show interfaces status`nshow memory statistics"; Parse = $true }
+        Assert-Equal 'OK' $r.Hosts[0].Status "host: $($r.Hosts[0].Error)"
+        $ports = @($r.Rows | Where-Object { $_.Command -eq 'show interfaces status' })
+        Assert-True ($ports.Count -ge 3) "ports: $($ports.Count)"
+        Assert-True ($ports[0].PSObject.Properties['port'] -and $ports[0].PSObject.Properties['status']) "columns: $($ports[0].PSObject.Properties.Name -join ',')"
+        Assert-True (@($ports | Where-Object { $_.status -eq 'connected' }).Count -eq 2) 'two connected ports'
+        $memory = @($r.Rows | Where-Object { $_.Command -eq 'show memory statistics' })
+        Assert-True ($memory.Count -ge 1 -and $memory[0].PSObject.Properties['Line']) 'a command without a template lost its lines'
+    }
     Test-Case 'run commands: every output line becomes a row, a filter narrows it, a refused command is a row of its own' {
         $r = Invoke-PSTermPlugin -Plugin (Get-Builtin 'run-commands') -Target $pair -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -Parameter @{ Commands = "show interfaces status`nshow version"; Filter = 'connected|uptime' }
         Assert-Equal 0 @($r.Hosts | Where-Object { $_.Status -ne 'OK' }).Count "hosts: $($r.Hosts | Out-String)"

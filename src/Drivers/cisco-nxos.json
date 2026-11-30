@@ -1,5 +1,6 @@
 {
   "name": "cisco-nxos",
+  "platform": "cisco_nxos",
   "description": "Cisco NX-OS (Nexus). No rollback timer on the device; written from Cisco's documentation, not yet tried on a device",
   "promptPattern": "^[\\w.\\-/()+@:~ ]*[>#]\\s*$",
   "userPromptPattern": "(?!)",

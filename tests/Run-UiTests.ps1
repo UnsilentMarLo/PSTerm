@@ -28,7 +28,7 @@ Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'TextFsm', 'SshNegotiation', 'Version', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
 foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'RolloutDialog', 'TransferUi', 'SnippetRun', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location

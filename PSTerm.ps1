@@ -112,6 +112,9 @@ catch {
 . (Join-Path $Root 'src\Device.ps1')
 . (Join-Path $Root 'src\DeviceParsers.ps1')
 . (Join-Path $Root 'src\DeviceParsersNet.ps1')
+. (Join-Path $Root 'src\TextFsm.ps1')
+. (Join-Path $Root 'src\SshNegotiation.ps1')
+. (Join-Path $Root 'src\Version.ps1')
 . (Join-Path $Root 'src\Compliance.ps1')
 . (Join-Path $Root 'src\Topology.ps1')
 . (Join-Path $Root 'src\Highlights.ps1')
@@ -143,6 +146,7 @@ catch {
 if ($NoWindow) {
     Write-Host "PSTerm installation check" -ForegroundColor Cyan
     Write-Host ("-" * 40)
+    Write-Host "PSTerm          : $(Get-PSTermVersion)"
     Write-Host "Install folder  : $Root"
     Write-Host "PowerShell      : $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
     Write-Host "Native core     : loaded"
@@ -154,7 +158,7 @@ if ($NoWindow) {
         -ForegroundColor $(if ($pty) { 'Green' } else { 'Yellow' })
 
     $ssh = [PSTerm.Backends.ConPtyCommands]::FindSsh()
-    Write-Host "OpenSSH client  : $(if ($ssh) { $ssh } else { 'NOT found - install the OpenSSH Client optional feature' })" `
+    Write-Host "OpenSSH client  : $(if ($ssh) { $ssh + ' (' + (Get-PSTermSshVersion -SshPath $ssh) + ')' } else { 'NOT found - install the OpenSSH Client optional feature' })" `
         -ForegroundColor $(if ($ssh) { 'Green' } else { 'Yellow' })
 
     $ports = @([PSTerm.Backends.SerialBackend]::GetPortNames())

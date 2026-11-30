@@ -48,6 +48,16 @@ function Complete-PSTermTab {
             elseif ($null -ne $ExitCode -and $ExitCode -ne 0) { "Session ended (exit code $ExitCode)" }
             else { 'Session ended.' }
 
+    # ssh that found no algorithm in common with the device: offer exactly what the device speaks, and try again.
+    # (ssh runs in a pseudo-console, which counts as connected as soon as ssh has started: it exits with 255 when it fails)
+    if (($neverConnected -or $ExitCode -eq 255) -and (Invoke-PSTermSshNegotiationHelp -State $State -Tab $Tab)) {
+        try { $Tab.Control.Feed("`r`n`r`n  --- $note Trying again with the algorithms you allowed. ---`r`n") } catch { }
+        $State.TabStrip.Invalidate()
+        Update-PSTermStatus -State $State
+        Start-PSTermAutoReconnect -State $State -Tab $Tab -Attempt 1 -DelaySeconds 1
+        return
+    }
+
     $uptime = $(if ($Tab.ConnectedAt) { ([DateTime]::UtcNow - $Tab.ConnectedAt).TotalSeconds } else { 0 })
     $decision = Get-PSTermReconnectDecision -Profile $Tab.Profile -Attempt $Tab.ReconnectAttempt -UptimeSeconds $uptime -NeverConnected $neverConnected `
         -ExitCode $ExitCode -AuthFailed $Tab.AuthFailed -LastCommand $Tab.LastCommand

@@ -1110,9 +1110,11 @@ function Show-PSTermAbout {
     $ptyState = if ([PSTerm.Backends.ConPtyBackend]::IsSupported) { 'available' } else { 'NOT available (Windows 10 1809 or later required)' }
     $ssh = [PSTerm.Backends.ConPtyCommands]::FindSsh()
     $sshState = if ($ssh) { $ssh } else { 'not installed (Settings > Optional features > OpenSSH Client)' }
+    $sshVersion = $(if ($ssh) { Get-PSTermSshVersion -SshPath $ssh } else { '' })
+    if ($sshVersion) { $sshState = "$sshState`r`n                 $sshVersion" }
 
     $message = @"
-PSTerm - a native PowerShell terminal
+PSTerm $(Get-PSTermVersion) - a native PowerShell terminal
 
 PowerShell : $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))
 Pseudo-console : $ptyState

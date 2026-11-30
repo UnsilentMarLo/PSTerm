@@ -537,6 +537,9 @@ try {
 finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 
 . (Join-Path $PSScriptRoot 'Fixtures\CommitModelTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\TextFsmTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\SshNegotiationTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\ConfigDiffTests.ps1')
 
 Write-Host ""
 Write-Host ("-" * 60)

@@ -1,5 +1,6 @@
 {
   "name": "cisco-asa",
+  "platform": "cisco_asa",
   "description": "Cisco ASA and ASAv firewalls",
   "promptPattern": "^[\\w.\\-/()+@:~ ]*[>#]\\s*$",
   "userPromptPattern": ">\\s*$",

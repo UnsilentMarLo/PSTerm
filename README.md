@@ -32,7 +32,7 @@ put on a share or a USB stick.
 
 | | |
 |---|---|
-| **SSH** | Runs the OpenSSH client that ships with Windows inside a pseudo-console. Public key and agent authentication, certificates, `ProxyJump` bastions, `~/.ssh/config`, and every cipher OpenSSH supports. Legacy key exchange and ciphers for older equipment are a per-profile switch. |
+| **SSH** | Runs the OpenSSH client that ships with Windows inside a pseudo-console. Public key and agent authentication, certificates, `ProxyJump` bastions, `~/.ssh/config`, and every cipher OpenSSH supports. Legacy key exchange and ciphers for older equipment are a per-profile switch. When ssh finds nothing in common with a device ("no matching key exchange method / host key type / cipher / MAC found"), PSTerm shows what the device offers and which of those this ssh can still speak, and on your yes adds exactly those (and nothing else) to that connection and tries again. |
 | **Serial** | Any baud rate, data bits, parity, stop bits and flow control. DTR/RTS control, break signal, modem status lines, and automatic recovery when a USB console adapter is unplugged and put back. |
 | **Telnet** | Proper RFC 854/856/857/858/1073/1091 negotiation: SGA, ECHO, binary mode, terminal type and window size. |
 | **Local** | `cmd`, PowerShell, WSL or any console program in a tab. |
@@ -142,6 +142,13 @@ dealt with; a line the device refuses is reported in the device's own words. `-S
 change that cuts the way in undoes itself (every 20 lines add a minute to N, so a long change
 is not cut off by its own timer). `Backups` keeps dated copies and says which lines
 changed. Devices are described by a driver file (`src\Drivers\cisco-ios.json`).
+A show command can also come back as a table: `Invoke-PSTermCommand $s 'show ip interface brief' -Parse` adds
+`Rows` (one object per interface, with the columns of the template) and `Template` to the result. PSTerm reads the
+TextFSM templates of the [ntc-templates](https://github.com/networktocode/ntc-templates) project (Apache 2.0,
+shipped unchanged in `src\Templates\ntc`, see the NOTICE there, never downloaded), the same ones Netmiko and Ansible use. The
+driver says which platform it is (`"platform": "cisco_ios"`); a command no template knows gives no rows, never a
+guess. `ConvertFrom-PSTermTextFsm -TemplatePath <file> -Text <text>` parses any text with any template of your own.
+
 Pasting several lines can be fed to the device a few at a time, waiting for its prompt each
 time (Settings, *Paced paste*: Off, Serial or All; and *Paste in blocks of*: line by line, 5, 10,
 20 or 50 lines). Off by default; turn it on for a console that drops characters when a block
@@ -161,8 +168,8 @@ all read-only:
 | Transceiver levels | light levels, temperature and voltage of optical modules, with alarm marks and a low-light check |
 | Inventory | model, serial number, software version (or one row per part) |
 | Neighbours and topology | CDP and LLDP neighbours; with several devices selected, a diagram of the links, saved as SVG or PNG |
-| Run commands | any look-only commands (`show ...`, `ping ...`) on every device; every output line is a row you can filter, sort and save |
-| Config backup | the running configuration of each device as a dated file, with what changed since the last copy; secrets can be masked |
+| Run commands | any look-only commands (`show ...`, `ping ...`) on every device; every output line is a row you can filter, sort and save; with *Split into columns* a command that has a template (about 980 for Cisco, Juniper, Arista, HP, Fortinet, Palo Alto ...) gives one row per interface, neighbor or route with a column for each field |
+| Config backup | the running configuration of each device as a dated file, with what changed since the last copy (compared by block: a `no shutdown` is named after the interface it is under, noise like clock stamps is ignored); secrets can be masked |
 | Find an endpoint | where a MAC address, an IP address or a port description is, from the MAC and ARP tables, with uplinks told apart |
 | Compliance check | the running configuration against a list of rules (HTTP server off, no default SNMP communities, ...) that you can extend |
 
@@ -447,4 +454,5 @@ the packager's own profiles or credentials. It works entirely offline.
 
 ## Licence
 
-GPLv3. See [LICENSE](LICENSE).
+GPLv3. See [LICENSE](LICENSE). The TextFSM templates in `src\Templates\ntc` are the
+ntc-templates project's, under the Apache License 2.0 (see the LICENSE and NOTICE there).

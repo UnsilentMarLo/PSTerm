@@ -1,5 +1,6 @@
 {
   "name": "arista-eos",
+  "platform": "arista_eos",
   "description": "Arista EOS. No rollback timer yet; written from Arista's documentation, not yet tried on a device",
   "promptPattern": "^[\\w.\\-/()+@:~ ]*[>#]\\s*$",
   "userPromptPattern": ">\\s*$",

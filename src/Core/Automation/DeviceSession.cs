@@ -34,6 +34,12 @@ namespace PSTerm.Automation
     {
         public string Name = "generic";
 
+        /// <summary>
+        /// The platform name the ntc-templates collection uses for this kind of device (cisco_ios, juniper_junos, ...),
+        /// which is how the output of a show command finds its TextFSM template. Empty when there is none.
+        /// </summary>
+        public string Platform = "";
+
         /// <summary>The unfinished last line is a prompt when this matches it.</summary>
         public string PromptPattern = @"^[\w.\-/()+@:~ ]*[>#$]\s*$";
         public string UserPromptPattern = @">\s*$";

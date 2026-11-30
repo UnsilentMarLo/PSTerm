@@ -7,6 +7,7 @@
   "parameters": {
     "Commands": { "label": "Commands", "tip": "One command per line, for example: show ip interface brief" },
     "Filter": { "label": "Only lines matching", "tip": "A regular expression. Empty keeps every line." },
-    "MaxLines": { "label": "Most lines per command" }
+    "MaxLines": { "label": "Most lines per command" },
+    "Parse": { "label": "Split into columns", "tip": "Where a template is known for the command on this kind of device (the ntc-templates collection: Cisco, Juniper, Arista, HP, Fortinet and many more), the output becomes one row per record with a column for each field, so you can sort and filter it. Other commands keep their lines." }
   }
 }

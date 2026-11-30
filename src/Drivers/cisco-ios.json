@@ -1,5 +1,6 @@
 {
   "name": "cisco-ios",
+  "platform": "cisco_ios",
   "description": "Cisco IOS and IOS XE (Catalyst switches and routers)",
   "promptPattern": "^[\\w.\\-/()+@:~ ]*[>#]\\s*$",
   "userPromptPattern": ">\\s*$",

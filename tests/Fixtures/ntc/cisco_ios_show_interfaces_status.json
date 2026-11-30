@@ -1,0 +1,252 @@
+[
+ {
+  "port": "Gi1/0/1",
+  "name": "",
+  "status": "notconnect",
+  "vlan_id": "1",
+  "duplex": "auto",
+  "speed": "auto",
+  "type": "10/100/1000BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/2",
+  "name": "AccessPoint",
+  "status": "connected",
+  "vlan_id": "8",
+  "duplex": "a-full",
+  "speed": "a-1000",
+  "type": "10/100/1000BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/3",
+  "name": "John's Office",
+  "status": "notconnect",
+  "vlan_id": "1",
+  "duplex": "auto",
+  "speed": "auto",
+  "type": "10/100/1000BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/4",
+  "name": "SingleName",
+  "status": "connected",
+  "vlan_id": "1",
+  "duplex": "a-full",
+  "speed": "a-100",
+  "type": "10/100/1000BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/5",
+  "name": "Dashed-Name",
+  "status": "connected",
+  "vlan_id": "1000",
+  "duplex": "a-full",
+  "speed": "a-1000",
+  "type": "10/100/1000BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/6",
+  "name": "Spaced Example",
+  "status": "connected",
+  "vlan_id": "8",
+  "duplex": "a-full",
+  "speed": "a-100",
+  "type": "10/100/1000BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/7",
+  "name": "Trunk Example",
+  "status": "suspended",
+  "vlan_id": "trunk",
+  "duplex": "a-full",
+  "speed": "a-1000",
+  "type": "1000BaseSX SFP",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/8",
+  "name": "SFP Not Present",
+  "status": "notconnect",
+  "vlan_id": "1",
+  "duplex": "auto",
+  "speed": "auto",
+  "type": "Not Present",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/9",
+  "name": "SFP Not Present",
+  "status": "notconnect",
+  "vlan_id": "1",
+  "duplex": "auto",
+  "speed": "auto",
+  "type": "Not Present",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/10",
+  "name": "Management",
+  "status": "notconnect",
+  "vlan_id": "routed",
+  "duplex": "auto",
+  "speed": "auto",
+  "type": "10/100BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/11",
+  "name": "2960S Port",
+  "status": "notconnect",
+  "vlan_id": "16",
+  "duplex": "a-half",
+  "speed": "auto",
+  "type": "10/100BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/12",
+  "name": "Half Duplex 2950",
+  "status": "notconnect",
+  "vlan_id": "16",
+  "duplex": "a-half",
+  "speed": "auto",
+  "type": "10/100BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/13",
+  "name": "Half Duplex 2950-S",
+  "status": "notconnect",
+  "vlan_id": "16",
+  "duplex": "a-half",
+  "speed": "auto",
+  "type": "10/100BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/14",
+  "name": "Half Duplex 2950-S",
+  "status": "notconnect",
+  "vlan_id": "16",
+  "duplex": "a-half",
+  "speed": "auto",
+  "type": "Not Present",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/15",
+  "name": "Multi Space to the",
+  "status": "notconnect",
+  "vlan_id": "16",
+  "duplex": "a-half",
+  "speed": "auto",
+  "type": "10/100BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/16",
+  "name": "Multi Space to the",
+  "status": "err-disabled",
+  "vlan_id": "16",
+  "duplex": "a-half",
+  "speed": "auto",
+  "type": "10/100BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/17",
+  "name": "Multi Space",
+  "status": "disabled",
+  "vlan_id": "16",
+  "duplex": "a-half",
+  "speed": "auto",
+  "type": "10/100BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/18",
+  "name": "Monitoring Port",
+  "status": "monitoring",
+  "vlan_id": "routed",
+  "duplex": "a-full",
+  "speed": "auto",
+  "type": "10/100/1000BaseT",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/19",
+  "name": "No Description",
+  "status": "notconnect",
+  "vlan_id": "1",
+  "duplex": "a-full",
+  "speed": "a-100",
+  "type": "10/100/1000BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/20",
+  "name": "No Description",
+  "status": "connected",
+  "vlan_id": "1",
+  "duplex": "a-full",
+  "speed": "a-100",
+  "type": "10/100/1000BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/21",
+  "name": "Monitoring Port",
+  "status": "monitoring",
+  "vlan_id": "unassigned",
+  "duplex": "a-full",
+  "speed": "auto",
+  "type": "10/100/1000BaseT",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/22",
+  "name": "addl status text",
+  "status": "notconnect",
+  "vlan_id": "1",
+  "duplex": "a-full",
+  "speed": "a-100",
+  "type": "10/100/1000BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Gi1/0/23",
+  "name": "addl status text",
+  "status": "connected",
+  "vlan_id": "1",
+  "duplex": "a-full",
+  "speed": "a-100",
+  "type": "10/100/1000BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Fa1/6",
+  "name": "test",
+  "status": "notconnect",
+  "vlan_id": "1",
+  "duplex": "auto",
+  "speed": "auto",
+  "type": "10/100BaseTX",
+  "fc_mode": ""
+ },
+ {
+  "port": "Po1",
+  "name": "ethchl",
+  "status": "connected",
+  "vlan_id": "trunk",
+  "duplex": "a-full",
+  "speed": "a-1000",
+  "type": "",
+  "fc_mode": ""
+ }
+]

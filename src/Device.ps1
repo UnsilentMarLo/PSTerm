@@ -14,6 +14,9 @@
 
 Set-StrictMode -Version Latest
 
+# Comparing two copies of a configuration (by block) is used by the backup below.
+. (Join-Path $PSScriptRoot 'ConfigDiff.ps1')
+
 function Get-PSTermDriver {
     <#
     .SYNOPSIS
@@ -240,7 +243,12 @@ function Invoke-PSTermCommand {
         [switch]$Confirm,
         # What to answer a "[yes/no]" question with, when -Confirm is given.
         [ValidateSet('no', 'yes')][string]$YesNo = 'no',
-        [switch]$ThrowOnError
+        [switch]$ThrowOnError,
+        # Also parse the output into a table with the bundled TextFSM templates (ntc-templates), for the platform of the
+        # session's driver. The result then has Rows (one object per record) and Template (its file name); Rows is empty
+        # and Template is empty when no template knows the command.
+        [switch]$Parse,
+        [string]$Root = ''
     )
     process {
         foreach ($c in $Command) {
@@ -248,6 +256,20 @@ function Invoke-PSTermCommand {
             if ($ThrowOnError -and -not $result.Succeeded) {
                 $why = if ($result.TimedOut) { 'it did not finish' } else { $result.Error }
                 throw "'$c' failed: $why"
+            }
+            if ($Parse) {
+                $rows = @()
+                $templateName = ''
+                $platform = [string]$Session.Driver.Platform
+                if ($result.Succeeded -and $platform) {
+                    $template = Find-PSTermTextFsmTemplate -Platform $platform -Command $c -Root $Root
+                    if ($template) {
+                        $templateName = (@($template) | ForEach-Object { Split-Path -Leaf $_ }) -join ':'
+                        $rows = @(ConvertFrom-PSTermTextFsmSet -TemplatePath @($template) -Text $result.Text)
+                    }
+                }
+                $result = $result | Add-Member -NotePropertyName Rows -NotePropertyValue $rows -PassThru |
+                    Add-Member -NotePropertyName Template -NotePropertyValue $templateName -PassThru -Force
             }
             $result
         }
@@ -519,7 +541,8 @@ function Save-PSTermConfigBackup {
         Write the running configuration to a dated file and say how it differs from the
         previous copy.
     .OUTPUTS
-        Path, Changed, Added, Removed, Previous.
+        Path, Changed, Added, Removed, Changes, DiffText, Previous. A line counts as the same only in its own block, and noise that changes on
+        every look (clock stamps, byte counts) is ignored (see ConfigDiff.ps1).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Name)
@@ -535,18 +558,21 @@ function Save-PSTermConfigBackup {
     $path = Join-Path $dir ("{0}-{1}.cfg" -f $safeName, ((Get-Date).ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture)))
     [System.IO.File]::WriteAllLines($path, $config, (New-Object System.Text.UTF8Encoding($false)))
 
-    $added = @(); $removed = @()
+    $changes = @()
     if ($previous) {
         $old = @(Get-Content -LiteralPath $previous.FullName -Encoding UTF8)
-        foreach ($d in (Compare-Object -ReferenceObject $old -DifferenceObject $config)) {
-            if ($d.SideIndicator -eq '=>') { $added += $d.InputObject } else { $removed += $d.InputObject }
-        }
+        $changes = @(Compare-PSTermConfig -Old $old -New $config)
     }
+    $added = @($changes | Where-Object { $_.Change -eq 'Added' } | ForEach-Object { $_.Line })
+    $removed = @($changes | Where-Object { $_.Change -eq 'Removed' } | ForEach-Object { $_.Line })
     [pscustomobject]@{
         Path     = $path
         Changed  = ($added.Count + $removed.Count) -gt 0
         Added    = $added
         Removed  = $removed
+        # The same changes with the block each one is in (Path), and as text to read.
+        Changes  = $changes
+        DiffText = (Format-PSTermConfigDiff -Change $changes)
         Previous = if ($previous) { $previous.FullName } else { $null }
     }
 }

@@ -1,0 +1,72 @@
+[
+ {
+  "vlan_id": "1",
+  "interface": "Gi0/2",
+  "role": "Desg",
+  "status": "FWD",
+  "cost": "4",
+  "port_priority": "128",
+  "port_id": "3",
+  "type": "Shr"
+ },
+ {
+  "vlan_id": "1",
+  "interface": "Gi0/3",
+  "role": "Root",
+  "status": "FWD",
+  "cost": "4",
+  "port_priority": "128",
+  "port_id": "4",
+  "type": "Shr"
+ },
+ {
+  "vlan_id": "1",
+  "interface": "Gi1/0",
+  "role": "Altn",
+  "status": "BLK",
+  "cost": "4",
+  "port_priority": "128",
+  "port_id": "5",
+  "type": "Shr"
+ },
+ {
+  "vlan_id": "2",
+  "interface": "Gi0/3",
+  "role": "Root",
+  "status": "FWD",
+  "cost": "4",
+  "port_priority": "128",
+  "port_id": "4",
+  "type": "Shr"
+ },
+ {
+  "vlan_id": "2",
+  "interface": "Gi1/0",
+  "role": "Altn",
+  "status": "BLK",
+  "cost": "4",
+  "port_priority": "128",
+  "port_id": "5",
+  "type": "Shr"
+ },
+ {
+  "vlan_id": "3",
+  "interface": "Gi0/3",
+  "role": "Root",
+  "status": "FWD",
+  "cost": "4",
+  "port_priority": "128",
+  "port_id": "4",
+  "type": "Shr"
+ },
+ {
+  "vlan_id": "3",
+  "interface": "Gi1/0",
+  "role": "Altn",
+  "status": "BLK",
+  "cost": "4",
+  "port_priority": "128",
+  "port_id": "5",
+  "type": "Shr"
+ }
+]

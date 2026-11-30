@@ -101,6 +101,9 @@ function New-PSTermSessionTab {
         User        = ''
         Password    = $null
         Probe       = $null
+        # How often the "no matching algorithm" help was said yes to for this tab: the device can lack a key exchange,
+        # then a host key type, a cipher and a MAC one after the other, and ssh reports only the first. At most four.
+        NegotiationHelps = 0
     }
     $State.Tabs.Add($tab)
     $item.Tag = $tab
@@ -387,6 +390,66 @@ function Complete-PSTermConnection {
     }
 
     Update-PSTermStatus -State $State
+}
+
+function Get-PSTermTabScreenText {
+    <#
+    .SYNOPSIS
+        The text of the last lines of a terminal (a line that was wrapped is joined again), or an empty string.
+    #>
+    param([Parameter(Mandatory)]$Control, [int]$Lines = 40)
+    try {
+        $t = $Control.Terminal; $s = $t.Screen
+        $last = [int]$s.HistoryCount + [int]$t.CursorY
+        $first = [Math]::Max(0, $last - $Lines)
+        return [string]$s.GetText($first, 0, $last, [int]$s.Cols, $false)
+    }
+    catch { '' }
+}
+
+function Invoke-PSTermSshNegotiationHelp {
+    <#
+    .SYNOPSIS
+        When ssh gave up because the device offers nothing it will speak, say what the device offers and offer to allow
+        exactly that for this connection.
+    .DESCRIPTION
+        Returns $true when a reconnect has been started. Nothing is changed without the user's yes, and only the
+        algorithms the device itself offers (and this ssh still has) are allowed: not a blanket list of old ones.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    if ($Tab.Profile.type -ne 'SSH' -or $Tab.NegotiationHelps -ge 4) { return $false }
+    $info = ConvertFrom-PSTermSshNegotiationError -Text (Get-PSTermTabScreenText -Control $Tab.Control)
+    if (-not $info) { return $false }
+
+    $thing = switch ($info.Kind) { 'kex' { 'key exchange method' } 'hostkey' { 'host key type' } 'cipher' { 'cipher' } default { 'MAC (integrity check)' } }
+    $kind = $(if ($info.Kind -eq 'hostkey') { 'key' } else { [string]$info.Kind })
+    $supported = @(Get-PSTermSshSupportedAlgorithms -Kind $kind)
+    $fix = Get-PSTermSshNegotiationFix -ErrorInfo $info -Supported $supported
+    $version = Get-PSTermSshVersion
+    $versionText = $(if ($version) { " ($version)" } else { '' })
+
+    if (-not $fix.Fixable) {
+        [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title "No common $thing" -Level Warning `
+            -Message ("The device at $($info.Address) offers only: $($info.Offer -join ', ').`r`n`r`n" +
+                "The installed ssh$versionText does not have any of them, and no setting can bring them back. " +
+                "Update the device, or install an older OpenSSH client that still has them."))
+        return $false
+    }
+
+    $weakText = $(if ($fix.Weak.Count -gt 0) { "`r`n`r`nWeak (old, breakable): $($fix.Weak -join ', '). Allow this only for a device you cannot update, on a network you control." } else { '' })
+    $missingText = $(if ($fix.Missing.Count -gt 0) { "`r`n`r`nThis ssh has no longer got: $($fix.Missing -join ', ')." } else { '' })
+    $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title "No common $thing" -Buttons YesNo -Level Warning `
+        -Message ("ssh could not agree a $thing with $($info.Address): the device offers only $($info.Offer -join ', ').`r`n`r`n" +
+            "Allow $($fix.Allowed -join ', ') for this connection and try again?$weakText$missingText`r`n`r`n" +
+            "This adds  $($fix.Option)  to the connection's extra SSH options and changes nothing else.")
+    if ($answer -ne 'Yes') { return $false }
+    $Tab.NegotiationHelps++
+
+    if (Add-PSTermSshOption -Profile $Tab.Profile -Option $fix.Option) {
+        if (-not $Tab.Temp) { try { Save-PSTermProfiles -Root $State.Root -Store $State.Store } catch { Set-PSTermStatusMessage -State $State -Message "The setting could not be saved: $($_.Exception.Message)" -Level Warning } }
+    }
+    $true
 }
 
 function Add-PSTermAutomation {

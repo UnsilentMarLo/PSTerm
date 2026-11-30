@@ -29,9 +29,9 @@ $status = 'new'
 $path = if ($previous) { $previous.FullName } else { '' }
 if ($previous) {
     $old = @(Get-Content -LiteralPath $previous.FullName -Encoding UTF8)
-    foreach ($d in (Compare-Object -ReferenceObject $old -DifferenceObject $config)) {
-        if ($d.SideIndicator -eq '=>') { $added += $d.InputObject.Trim() } else { $removed += $d.InputObject.Trim() }
-    }
+    $found = @(Compare-PSTermConfig -Old $old -New $config)
+    $added = @($found | Where-Object { $_.Change -eq 'Added' })
+    $removed = @($found | Where-Object { $_.Change -eq 'Removed' })
     $status = $(if ($added.Count + $removed.Count -gt 0) { 'changed' } else { 'unchanged' })
 }
 if ($status -ne 'unchanged') {
@@ -49,6 +49,8 @@ if ($status -ne 'unchanged') {
     Lines   = $config.Count
     Added   = $added.Count
     Removed = $removed.Count
-    Changes = ((@($added | Select-Object -First 3 | ForEach-Object { "+ $_" }) + @($removed | Select-Object -First 3 | ForEach-Object { "- $_" })) -join '  |  ')
+    # each line with the block it is in: "+ no shutdown [interface Gi1/0/2]"
+    Changes = ((@($added | Select-Object -First 3 | ForEach-Object { "+ $($_.Line)" + $(if ($_.Path.Count) { " [$($_.Path -join ' > ')]" } else { '' }) }) +
+            @($removed | Select-Object -First 3 | ForEach-Object { "- $($_.Line)" + $(if ($_.Path.Count) { " [$($_.Path -join ' > ')]" } else { '' }) })) -join '  |  ')
     File    = $path
 }
