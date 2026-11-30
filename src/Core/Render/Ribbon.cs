@@ -542,16 +542,17 @@ namespace PSTerm.Render
                                     TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
             if (item.DropDown)
             {
-                // Caption with a small chevron after it.
+                // The caption stays centred under the icon, like every other button; the small chevron sits after it,
+                // in the room the button reserves for it.
                 Size text = TextRenderer.MeasureText(item.Text, Font, new Size(int.MaxValue, int.MaxValue),
-                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
                 int arrow = (int)(Font.Height * 0.75);
-                int total = text.Width + arrow;
-                int left = label.Left + (label.Width - total) / 2;
+                int left = label.Left + (label.Width - text.Width) / 2;
                 TextRenderer.DrawText(g, item.Text, Font, new Point(left, label.Top), ink,
-                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-                IconFont.Draw(g, "", "v", new Rectangle(left + text.Width + 1, label.Top, arrow, Font.Height),
-                    ink, Font.Height * 0.62f);
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                int chevron = (int)(Font.Height * 0.62);
+                IconFont.Draw(g, "", "v", new Rectangle(left + text.Width + (arrow - chevron) / 4, label.Top, chevron, Font.Height),
+                    ink, chevron);
             }
             else
             {
