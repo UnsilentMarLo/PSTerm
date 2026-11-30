@@ -26,6 +26,9 @@ function Test-PSTermTransferPossible {
     $type = [string]$Tab.Profile.type
     if ($type -eq 'SSH') { return 'XMODEM and YMODEM need a connection that passes every byte unchanged: a serial port or Telnet. An SSH connection runs through a pseudo-console that changes control bytes. Use scp or sftp for files over SSH.' }
     if ($type -eq 'Shell') { return 'A local shell is not a device to send files to.' }
+    # With software flow control the serial driver takes the bytes 0x11 and 0x13 out of the data as stop and go signals,
+    # so a binary file arrives damaged (or the line stops for good).
+    if ($type -eq 'Serial' -and [string]$Tab.Profile.serial.handshake -match 'XOn') { return 'This serial connection uses software flow control (XON/XOFF): the driver would swallow bytes of the file. Set Flow control to None or RequestToSend in the connection and connect again.' }
     if ($Tab.Session.TransferActive) { return 'A file transfer is already running on this connection.' }
     ''
 }

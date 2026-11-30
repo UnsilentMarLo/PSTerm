@@ -107,3 +107,10 @@ Test-Case 'a transfer is refused for an SSH tab and for no tab at all, with the 
     Assert-True ((Test-PSTermTransferPossible -Tab $ssh) -match 'pseudo-console') 'SSH was accepted'
     Assert-True ((Test-PSTermTransferPossible -Tab $null) -match 'no open connection') 'no tab was accepted'
 }
+Test-Case 'a serial connection with software flow control is refused (the driver would eat 0x11 and 0x13), one without is allowed' {
+    . (Join-Path (Join-Path (Join-Path $root 'src') 'Ui') 'TransferUi.ps1')
+    $mk = { param($flow) [pscustomobject]@{ Session = [pscustomobject]@{ TransferActive = $false }; Closed = $false; Profile = [pscustomobject]@{ type = 'Serial'; serial = [pscustomobject]@{ handshake = $flow } } } }
+    Assert-True ((Test-PSTermTransferPossible -Tab (& $mk 'XOnXOff')) -match 'XON/XOFF') 'software flow control was accepted'
+    Assert-Equal '' (Test-PSTermTransferPossible -Tab (& $mk 'None'))
+    Assert-Equal '' (Test-PSTermTransferPossible -Tab (& $mk 'RequestToSend'))
+}
