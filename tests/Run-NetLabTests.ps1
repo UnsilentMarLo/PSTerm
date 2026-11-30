@@ -467,6 +467,11 @@ try {
             try { (Invoke-PSTermCommand $s "show running-config interface $Name").Text } finally { Disconnect-PSTermDevice $s }
         }
         Test-Case 'rollout: dry run, then apply with a canary, on two real IOS XE switches: lines arrive, the timer is cancelled, the audit log has them' {
+            # Whatever an earlier, interrupted run left behind would make the dry run say "already there".
+            foreach ($a in @($IosAddress, $IosPeer)) {
+                $s = Open-IosDevice 'Telnet' -Enter -Address $a
+                try { $null = Send-PSTermConfig -Session $s -Line @('no interface Loopback88', 'no interface Loopback89') } finally { Disconnect-PSTermDevice $s }
+            }
             $csvText = "Host,descr,ip`nroll1,rollout-one,10.88.0.1`nroll2,rollout-two,10.88.0.2"
             $plan = New-PSTermRolloutPlan -Template "interface Loopback88`n description {{descr}}`n ip address {{ip}} 255.255.255.255" -Row @(ConvertFrom-PSTermRolloutTable -Text $csvText) -Profile $rollTargets
             Assert-True $plan.CanBeApplied "plan: $(@($plan.Problems) -join '; ') $(@($plan.Items | ForEach-Object { $_.Problems }) -join '; ')"
