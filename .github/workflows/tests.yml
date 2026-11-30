@@ -25,4 +25,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Window suite
         shell: pwsh
-        run: ./tests/Run-AllTests.ps1 -BothEditions -Only Window
+        run: |
+          # Run the suite directly and turn what it printed into annotations: the job log needs a login to read,
+          # annotations do not, so a failure on the hosted runner can be diagnosed from outside.
+          $out = & pwsh -NoProfile -STA -ExecutionPolicy Bypass -File ./tests/Run-UiTests.ps1 2>&1 | ForEach-Object { "$_" }
+          $code = $LASTEXITCODE
+          $out | Select-Object -Last 60 | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $interesting = @($out | Where-Object { $_ -match 'FAIL|Exception|error|cannot|not ' } | Select-Object -First 8)
+            if (-not $interesting) { $interesting = @($out | Select-Object -Last 8) }
+            foreach ($l in $interesting) { Write-Host ("::error::" + ($l -replace '[\r\n%]', ' ')) }
+            exit $code
+          }

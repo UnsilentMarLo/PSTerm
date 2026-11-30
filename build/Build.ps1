@@ -48,10 +48,14 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $PSScriptRoot
+$versionFile = Join-Path (Join-Path $Root 'src') 'version.txt'
+$Version = $(if (Test-Path -LiteralPath $versionFile) { (Get-Content -Raw -LiteralPath $versionFile).Trim() } else { '' })
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "src\version.txt does not hold a version like 2.0.0 (it has '$Version')." }
 if (-not $Output) { $Output = Join-Path $Root 'dist\PSTerm' }
 
 Write-Host "PSTerm build" -ForegroundColor Cyan
 Write-Host ("-" * 50)
+Write-Host "Version: $Version"
 Write-Host "Source : $Root"
 Write-Host "Output : $Output"
 
@@ -158,7 +162,7 @@ and run offline. The folder package works without an .exe.
             description = 'A native PowerShell serial, SSH and Telnet terminal'
             company     = ''
             product     = 'PSTerm'
-            version     = '2.0.0.0'
+            version     = "$Version.0"
             noConsole   = $true       # it is a GUI application
             STA         = $true       # WinForms requires a single-threaded apartment
             DPIAware    = $true
