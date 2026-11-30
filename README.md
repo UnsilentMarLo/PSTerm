@@ -347,9 +347,9 @@ deliberately are not: DPAPI ties them to the Windows account that created them, 
 copying the folder to another machine carries the connections but not the
 passwords.
 
-PSTerm does not store or send passwords today: `ssh` and the device ask in the
-terminal, and the credential store exists for a later release. Do not put a password
-in a profile's auto-input lines - that file is plain text. Use an SSH key.
+A saved password lives only in the DPAPI store (`Profiles\credentials.dat`), never in
+`profiles.json`. Do not put a password in a profile's auto-input lines - that file is
+plain text. Use an SSH key where the device allows it.
 
 `Profiles\profiles.json` is not tracked by git, since it holds your real hostnames.
 PSTerm creates a starter file on first run.
@@ -415,7 +415,7 @@ rollouts, file transfer over a faulty link, the window (including what a screen 
 multiplied with `PSTERM_UI_SCALE`) and reports captions that do not fit and windows larger than the
 screen. `tests\Run-NetLabTests.ps1` runs against the lab in `tests\Lab` (real Cisco IOS XE and ASA in
 Cisco Modeling Labs, a Linux container that speaks lrzsz). On GitHub the suites run on every push
-(`.github\workflows	ests.yml`; the window suite there is allowed to fail because a hosted runner may
+(`.github\workflows\tests.yml`; the window suite there is allowed to fail because a hosted runner may
 not give it a desktop). The core is recompiled automatically whenever a `.cs` file changes.
 
 Serial is the one area the tests cannot reach without hardware. Verifying it needs

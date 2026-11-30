@@ -15,10 +15,9 @@
     Nothing here ever returns a secret as a plain string unless explicitly asked
     for at the point of use, and profiles store only a key into this file.
 
-    Status: the store works and is tested, but nothing in the connection path uses
-    it yet - there is no UI to save a password and no step that sends one. It is
-    here so that feature can be added without a design change, not as a place to
-    put passwords today.
+    Used by the connection editor (a saved password), by the quick credentials on the
+    toolbar and by rollouts. The DPAPI call has no extra entropy, so any process of
+    the same Windows account can read the file.
 #>
 
 Set-StrictMode -Version Latest
