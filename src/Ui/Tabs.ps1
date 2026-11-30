@@ -58,6 +58,15 @@ function Complete-PSTermTab {
         return
     }
 
+    # The device's key is not the remembered one (replaced, reset): show both and offer to forget the old one.
+    if (($neverConnected -or $ExitCode -eq 255) -and (Invoke-PSTermHostKeyChangedHelp -State $State -Tab $Tab)) {
+        try { $Tab.Control.Feed("`r`n`r`n  --- $note The old host key was forgotten; connecting again. ---`r`n") } catch { }
+        $State.TabStrip.Invalidate()
+        Update-PSTermStatus -State $State
+        Start-PSTermAutoReconnect -State $State -Tab $Tab -Attempt 1 -DelaySeconds 1
+        return
+    }
+
     $uptime = $(if ($Tab.ConnectedAt) { ([DateTime]::UtcNow - $Tab.ConnectedAt).TotalSeconds } else { 0 })
     $decision = Get-PSTermReconnectDecision -Profile $Tab.Profile -Attempt $Tab.ReconnectAttempt -UptimeSeconds $uptime -NeverConnected $neverConnected `
         -ExitCode $ExitCode -AuthFailed $Tab.AuthFailed -LastCommand $Tab.LastCommand

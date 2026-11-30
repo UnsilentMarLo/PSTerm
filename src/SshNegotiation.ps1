@@ -129,3 +129,86 @@ function Add-PSTermSshOption {
     $Profile.ssh.extraOptions = @($result)
     $changed
 }
+
+# =============================================================================
+# The Advanced SSH page of the connection editor: algorithms and the other ssh options
+# =============================================================================
+
+function Get-PSTermSshAlgorithmKeys {
+    # The options with a list of algorithms; they get a field of their own in the editor.
+    'KexAlgorithms', 'HostKeyAlgorithms', 'PubkeyAcceptedAlgorithms', 'Ciphers', 'MACs'
+}
+
+function Test-PSTermSshAlgorithmList {
+    <#
+    .SYNOPSIS
+        True for what ssh accepts after "Ciphers=" and the like: names separated by commas, optionally starting with
+        + (add to the defaults), - (remove from them) or ^ (put first), with * as a wildcard. An empty list is fine (not set).
+    #>
+    [CmdletBinding()]
+    param([AllowEmptyString()][string]$Value)
+    if (-not $Value.Trim()) { return $true }
+    [bool]($Value.Trim() -match '^[+\-^]?[A-Za-z0-9@.*_-]+(,[A-Za-z0-9@.*_-]+)*$')
+}
+
+function Test-PSTermSshOptionLine {
+    <#
+    .SYNOPSIS
+        What is wrong with one line of "extra SSH options", or an empty string when it is fine.
+    .DESCRIPTION
+        A line is  Key=value  or  Key value  as in ssh_config. The options that make ssh run a program on this computer are
+        refused, as the connection code refuses them (a connection is a file that gets shared and imported).
+    #>
+    [CmdletBinding()]
+    param([AllowEmptyString()][string]$Line)
+    $text = $Line.Trim()
+    if (-not $text) { return '' }
+    if ($text -notmatch '^(?<key>[A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+)(?<value>\S.*)$') { return "'$text' is not an option: write it as Key=value." }
+    $key = $Matches['key']
+    if ($key -in @('ProxyCommand', 'LocalCommand', 'PermitLocalCommand', 'KnownHostsCommand', 'SecurityKeyProvider', 'PKCS11Provider')) {
+        return "$key can run a program on this computer and is not allowed in a connection."
+    }
+    if ($key -in (Get-PSTermSshAlgorithmKeys) -and -not (Test-PSTermSshAlgorithmList -Value $Matches['value'])) {
+        return "$key takes a list of algorithm names separated by commas, e.g. +aes128-cbc,3des-cbc."
+    }
+    ''
+}
+
+function Split-PSTermSshOptions {
+    <#
+    .SYNOPSIS
+        A connection's extra ssh options, split into the algorithm settings (one field each in the editor) and the rest.
+    .OUTPUTS
+        Algorithms (a hashtable: option name to value) and Other (the remaining lines, in order). A second line for an
+        algorithm option that is already set goes to Other, so no line is lost.
+    #>
+    [CmdletBinding()]
+    param([AllowNull()][AllowEmptyCollection()]$Options)
+    $algorithms = @{}
+    $other = New-Object System.Collections.ArrayList
+    foreach ($line in @($Options | Where-Object { $_ })) {
+        $text = ([string]$line).Trim()
+        $m = [regex]::Match($text, '^(?<key>[A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+)(?<value>\S.*)$')
+        $found = @($(if ($m.Success) { Get-PSTermSshAlgorithmKeys | Where-Object { $_ -ieq $m.Groups['key'].Value } }))
+        $canonical = $(if ($found.Count -gt 0) { $found[0] } else { $null })
+        if ($canonical -and -not $algorithms.ContainsKey($canonical)) { $algorithms[$canonical] = $m.Groups['value'].Value.Trim() }
+        else { [void]$other.Add($text) }
+    }
+    [pscustomobject]@{ Algorithms = $algorithms; Other = @($other) }
+}
+
+function Join-PSTermSshOptions {
+    <#
+    .SYNOPSIS
+        The extra ssh options of a connection from the algorithm fields and the free lines (the opposite of Split-PSTermSshOptions).
+    #>
+    [CmdletBinding()]
+    param([hashtable]$Algorithms = @{}, [AllowEmptyCollection()][string[]]$Other = @())
+    $result = New-Object System.Collections.ArrayList
+    foreach ($key in (Get-PSTermSshAlgorithmKeys)) {
+        $value = [string]$Algorithms[$key]
+        if ($value.Trim()) { [void]$result.Add("$key=$($value.Trim())") }
+    }
+    foreach ($line in @($Other)) { if ([string]$line -and ([string]$line).Trim()) { [void]$result.Add(([string]$line).Trim()) } }
+    @($result)
+}

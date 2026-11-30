@@ -104,6 +104,7 @@ function New-PSTermSessionTab {
         # How often the "no matching algorithm" help was said yes to for this tab: the device can lack a key exchange,
         # then a host key type, a cipher and a MAC one after the other, and ssh reports only the first. At most four.
         NegotiationHelps = 0
+        HostKeyHelps = 0
     }
     $State.Tabs.Add($tab)
     $item.Tag = $tab
@@ -449,6 +450,58 @@ function Invoke-PSTermSshNegotiationHelp {
     if (Add-PSTermSshOption -Profile $Tab.Profile -Option $fix.Option) {
         if (-not $Tab.Temp) { try { Save-PSTermProfiles -Root $State.Root -Store $State.Store } catch { Set-PSTermStatusMessage -State $State -Message "The setting could not be saved: $($_.Exception.Message)" -Level Warning } }
     }
+    $true
+}
+
+function Invoke-PSTermHostKeyChangedHelp {
+    <#
+    .SYNOPSIS
+        When ssh refused a host because its key is not the remembered one, show both fingerprints and offer to forget
+        the old key, so the next connection asks about the new one like about a new device.
+    .DESCRIPTION
+        Returns $true when the old key was removed and a reconnect should start. Nothing is removed without the user's
+        yes, and the new key is not trusted here: the normal unknown-key dialog asks about it afterwards.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    if ($Tab.Profile.type -ne 'SSH' -or $Tab.HostKeyHelps -ge 2) { return $false }
+    $info = ConvertFrom-PSTermHostKeyChangedError -Text (Get-PSTermTabScreenText -Control $Tab.Control -Lines 60)
+    if (-not $info) { return $false }
+
+    $pattern = [string]$info.Pattern
+    if (-not $pattern) { $pattern = Get-PSTermKnownHostsPattern -HostName ([string]$Tab.Profile.ssh.host) -Port ([int]$Tab.Profile.ssh.port) }
+    $default = Get-PSTermDefaultKnownHostsFile
+    $file = [string]$info.File
+    $sameFile = $true
+    if ($file) { try { $sameFile = ([System.IO.Path]::GetFullPath($file) -ieq [System.IO.Path]::GetFullPath($default)) } catch { $sameFile = $false } }
+
+    if (-not $sameFile -or -not (Test-PSTermKnownHostsPattern -Pattern $pattern)) {
+        [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Host key changed' -Level Danger -Message (
+            "The host key of $pattern is not the one remembered, and ssh stopped.`r`n`r`n" +
+            "The old key is in $(if ($file) { "$file (line $($info.Line))" } else { 'a known_hosts file' }), which is not PSTerm's own list ($default), so PSTerm will not change it. " +
+            "If you know the device was replaced, remove that line yourself."))
+        return $false
+    }
+
+    $old = @(Get-PSTermKnownHostKey -Pattern $pattern -File $default)
+    $oldText = $(if ($old.Count -gt 0) { (@($old | ForEach-Object { "  $($_.KeyType)  $($_.Fingerprint)" }) -join "`r`n") } else { '  (could not be read)' })
+    $newText = $(if ($info.NewFingerprint) { "  $($info.KeyType)  $($info.NewFingerprint)" } else { '  (ssh did not show it)' })
+
+    $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Host key changed' -Buttons YesNo -Level Danger -Message (
+        "The key of $pattern is not the one PSTerm remembered.`r`n`r`n" +
+        "Remembered:`r`n$oldText`r`n`r`nOffered now:`r`n$newText`r`n`r`n" +
+        "This is normal after the device was replaced, reset or given a new key. It is also what an attacker in the middle looks like. " +
+        "Compare the new fingerprint with the device itself (on a switch: show ssh, or crypto key) before you go on.`r`n`r`n" +
+        "Forget the old key and connect again? You are then asked about the new key as for a new device. The old list is kept as known_hosts.old.")
+    if ($answer -ne 'Yes') { return $false }
+    $Tab.HostKeyHelps++
+
+    $result = Remove-PSTermKnownHostKey -Pattern $pattern -File $default
+    if (-not $result.Removed) {
+        [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Host key changed' -Level Danger -Message "The old key could not be removed.`r`n`r`n$($result.Text)")
+        return $false
+    }
+    Set-PSTermStatusMessage -State $State -Message "Forgot the old host key of $pattern."
     $true
 }
 

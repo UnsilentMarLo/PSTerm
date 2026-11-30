@@ -951,6 +951,265 @@ function Invoke-PSTermImportCsv {
     Set-PSTermStatusMessage -State $State -Message "Imported $added connection(s) from $(Split-Path -Leaf $Path)$(if ($skipped -gt 0) { "; $skipped already existed" })."
 }
 
+function Complete-PSTermInventoryImport {
+    <#
+    .SYNOPSIS
+        Add what an importer read to the connections, save, and tell the user what happened and what was left out.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)]$Result, [string]$Note = '')
+
+    $profiles = @($Result.Profiles)
+    if ($profiles.Count -eq 0) {
+        [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title "Import from $Source" -Level Warning -Message (
+            "No connections were found.$(if (@($Result.Left).Count -gt 0) { "`r`n`r`nLeft out:`r`n" + ((@($Result.Left) | ForEach-Object { "  - $_" }) -join "`r`n") })"))
+        return
+    }
+    $added = Merge-PSTermImported -State $State -Profiles $profiles
+    $skipped = $profiles.Count - $added
+    Set-PSTermStatusMessage -State $State -Message "Imported $added connection(s) from $Source$(if ($skipped -gt 0) { "; $skipped already existed" })."
+    if (@($Result.Left).Count -gt 0 -or $Note) {
+        $text = ''
+        if (@($Result.Left).Count -gt 0) { $text += "Not imported:`r`n" + ((@($Result.Left) | ForEach-Object { "  - $_" }) -join "`r`n") }
+        if ($Note) { $text += $(if ($text) { "`r`n`r`n" } else { '' }) + $Note }
+        [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title "Import from $Source" -Level Info -Message "Imported $added connection(s)$(if ($skipped -gt 0) { " ($skipped already existed)" }).`r`n`r`n$text")
+    }
+}
+
+function Invoke-PSTermImportSecureCrt {
+    <#
+    .SYNOPSIS
+        Import SecureCRT's Sessions folder, keeping its folder tree.
+    #>
+    param([Parameter(Mandatory)]$State, [string]$Path = '')
+
+    if (-not $Path) {
+        $picker = New-Object System.Windows.Forms.FolderBrowserDialog
+        $picker.Description = 'Choose SecureCRT''s Sessions folder (usually %APPDATA%\VanDyke\Config\Sessions).'
+        $default = Join-Path $env:APPDATA 'VanDyke\Config\Sessions'
+        if (Test-Path -LiteralPath $default) { $picker.SelectedPath = $default }
+        if ($picker.ShowDialog($State.Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $Path = $picker.SelectedPath
+    }
+    try { $result = Import-PSTermSecureCrt -Path $Path }
+    catch { [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Import from SecureCRT' -Level Danger -Message $_.Exception.Message); return }
+    Complete-PSTermInventoryImport -State $State -Source 'SecureCRT' -Result $result -Note 'Passwords were not imported: SecureCRT keeps them encrypted with its own key. Set them again in each connection, or in a folder''s settings.'
+}
+
+function Invoke-PSTermImportMobaXterm {
+    <#
+    .SYNOPSIS
+        Import a MobaXterm sessions export (.mxtsessions), keeping its folders.
+    #>
+    param([Parameter(Mandatory)]$State, [string]$Path = '')
+
+    if (-not $Path) {
+        $picker = New-Object System.Windows.Forms.OpenFileDialog
+        $picker.Title = 'Import from MobaXterm (Sessions > Export)'
+        $picker.Filter = 'MobaXterm sessions (*.mxtsessions;*.ini)|*.mxtsessions;*.ini|All files (*.*)|*.*'
+        if ($picker.ShowDialog($State.Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $Path = $picker.FileName
+    }
+    try { $result = Import-PSTermMobaXterm -Path $Path }
+    catch { [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Import from MobaXterm' -Level Danger -Message $_.Exception.Message); return }
+    Complete-PSTermInventoryImport -State $State -Source 'MobaXterm' -Result $result -Note 'Passwords were not imported. Only SSH sessions are read.'
+}
+
+function Invoke-PSTermImportNetBox {
+    <#
+    .SYNOPSIS
+        Import the devices of a NetBox server (read-only API token), with a folder per site or role.
+    .DESCRIPTION
+        The token is kept, when asked, in the encrypted secret store of this Windows account; it is never
+        written to the connection file.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $theme = $State.Theme
+    $values = @{
+        Url    = [string](Get-PSTermSecret -Root $State.Root -Key 'netbox.url')
+        Token  = [string](Get-PSTermSecret -Root $State.Root -Key 'netbox.token')
+        Query  = ''
+        Group  = 'Site'
+        Folder = 'NetBox'
+    }
+    $remembered = [bool]$values.Token
+    $groups = [ordered]@{ 'Site' = 'Site'; 'Role' = 'Role'; 'Site, then role' = 'SiteRole'; 'None' = 'None' }
+
+    while ($true) {
+        $shell = New-PSTermDialogShell -State $State -Title 'Import from NetBox' -Width 640 -Height 320 -OkText 'Import'
+        $tips = $shell.Tips
+        $grid = New-PSTermFieldGrid
+        $grid.Dock = 'Top'
+        $urlBox = Add-PSTermField $grid 'NetBox address' (New-PSTermTextField $values.Url) $theme -Tip 'The address of your NetBox, for example https://netbox.example.com (without /api).' -Tips $tips
+        $tokenPanel = New-PSTermPasswordField -Value $values.Token
+        [void](Add-PSTermField $grid 'API token' $tokenPanel $theme -Tip 'A NetBox API token with read access to devices. It is sent only to the address above.' -Tips $tips)
+        $tokenBox = $tokenPanel.Tag
+        $queryBox = Add-PSTermField $grid 'Filter' (New-PSTermTextField $values.Query) $theme -Tip 'Optional, as NetBox writes it in a URL: site=ams1&role=switch&status=active. Empty reads every device.' -Tips $tips
+        $groupBox = Add-PSTermField $grid 'Subfolders by' (New-PSTermComboField -Items @($groups.Keys) -Value (@($groups.Keys | Where-Object { $groups[$_] -eq $values.Group })[0])) $theme -Tip 'Sort the devices into a folder per site, per role, or per site and then role.' -Tips $tips
+        $folderBox = Add-PSTermField $grid 'Into folder' (New-PSTermComboField -Items (Get-PSTermAllFolderPaths -Store $State.Store) -Value $values.Folder -Editable) $theme -Tip 'The folder the devices go into. A new name creates it.' -Tips $tips
+        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember the address and token (encrypted for this Windows account)' $remembered) $theme -Tip 'Keeps them in the same encrypted store as passwords, so the next import needs only a click. Untick to forget them.' -Tips $tips
+
+        $hint = New-Object System.Windows.Forms.Label
+        $hint.Dock = 'Fill'
+        $hint.ForeColor = $theme.TextMuted; $hint.Tag = 'muted'
+        $hint.Text = "Devices are connected to by their primary IP address (IPv4, then IPv6, then out-of-band); a device without one is skipped. SSH is assumed, and no passwords are imported."
+        $shell.Body.Controls.Add($hint)
+        $shell.Body.Controls.Add($grid)
+
+        $answer = Show-PSTermDialogShell -Shell $shell -State $State
+        if ($answer -ne [System.Windows.Forms.DialogResult]::OK) { return }
+
+        $values.Url = $urlBox.Text.Trim(); $values.Token = $tokenBox.Text.Trim(); $values.Query = $queryBox.Text.Trim()
+        $values.Group = $groups[[string]$groupBox.SelectedItem]; $values.Folder = $folderBox.Text.Trim()
+        $remembered = [bool]$rememberBox.Checked
+
+        $insecure = $false
+        if ($values.Url -match '^(?i)http://') {
+            $ask = Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Import from NetBox' -Buttons YesNo -Level Warning -Message (
+                "This address starts with http://, so the API token would travel over the network readable by anyone on the way.`r`n`r`nSend it anyway?")
+            if ($ask -ne 'Yes') { continue }
+            $insecure = $true
+        }
+
+        $devices = $null
+        $previous = $State.Form.Cursor
+        $State.Form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        try { $devices = @(Get-PSTermNetBoxDevices -Url $values.Url -Token $values.Token -Query $values.Query -AllowInsecure:$insecure) }
+        catch {
+            $State.Form.Cursor = $previous
+            [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Import from NetBox' -Level Danger -Message $_.Exception.Message)
+            continue
+        }
+        $State.Form.Cursor = $previous
+
+        if ($remembered) {
+            [void](Set-PSTermSecret -Root $State.Root -Key 'netbox.url' -Value $values.Url)
+            [void](Set-PSTermSecret -Root $State.Root -Key 'netbox.token' -Value $values.Token)
+        }
+        else {
+            Remove-PSTermSecret -Root $State.Root -Key 'netbox.url'
+            Remove-PSTermSecret -Root $State.Root -Key 'netbox.token'
+        }
+
+        $result = ConvertFrom-PSTermNetBoxDevices -Devices $devices -BaseFolder $values.Folder -GroupBy $values.Group
+        Complete-PSTermInventoryImport -State $State -Source 'NetBox' -Result $result -Note "NetBox sent $($devices.Count) device(s)."
+        return
+    }
+}
+
+function Show-PSTermBackupCompare {
+    <#
+    .SYNOPSIS
+        Compare two saved copies of a device's configuration (the ones the Config backup plugin writes) and show what
+        changed, block by block.
+    #>
+    param([Parameter(Mandatory)]$State, [string]$Folder = '')
+
+    $theme = $State.Theme
+    if (-not $Folder) { $Folder = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PSTerm Backups' }
+    $shell = New-PSTermDialogShell -State $State -Title 'Compare backups' -Width 800 -Height 640 -OkText 'Close' -NoCancel
+    $tips = $shell.Tips
+    $scale = $shell.Scale
+
+    # The folder with a Browse button beside it.
+    $folderPanel = New-Object System.Windows.Forms.TableLayoutPanel
+    $folderPanel.ColumnCount = 2; $folderPanel.RowCount = 1; $folderPanel.Margin = New-Object System.Windows.Forms.Padding(0)
+    $probe = New-Object System.Windows.Forms.TextBox; $probe.Font = New-PSTermFont; $folderPanel.Height = $probe.PreferredHeight; $probe.Dispose()
+    [void]$folderPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
+    [void]$folderPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+    [void]$folderPanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
+    $folderBox = New-Object System.Windows.Forms.TextBox
+    $folderBox.Text = $Folder; $folderBox.Dock = 'Fill'; $folderBox.AutoSize = $false; $folderBox.Margin = New-Object System.Windows.Forms.Padding(0, 0, 4, 0)
+    $browse = New-Object System.Windows.Forms.Button
+    $browse.Text = 'Browse...'; $browse.Dock = 'Fill'; $browse.Width = [int]((New-PSTermFont).Height * 6); $browse.Margin = New-Object System.Windows.Forms.Padding(0); $browse.TabStop = $false
+    $folderPanel.Controls.Add($folderBox, 0, 0); $folderPanel.Controls.Add($browse, 1, 0)
+    $folderPanel.Tag = $folderBox
+    $tips.SetTip($browse, 'Choose the folder the Config backup plugin saved its copies in.')
+
+    $grid = New-PSTermFieldGrid
+    $grid.Dock = 'Top'
+    [void](Add-PSTermField $grid 'Backups in' $folderPanel $theme -Tip 'The folder the copies are in: a sub-folder per device. The Config backup plugin writes them (by default to PSTerm Backups in your Documents folder).' -Tips $tips)
+    $deviceBox = Add-PSTermField $grid 'Device' (New-PSTermComboField -Items @() -Value '') $theme -Tip 'The device whose saved copies to compare.' -Tips $tips
+    $oldBox = Add-PSTermField $grid 'Older copy' (New-PSTermComboField -Items @() -Value '') $theme -Tip 'The copy to compare from.' -Tips $tips
+    $newBox = Add-PSTermField $grid 'Newer copy' (New-PSTermComboField -Items @() -Value '') $theme -Tip 'The copy to compare to. Lines only in this one are added (+), lines only in the older one are removed (-).' -Tips $tips
+
+    # A read-only box without scroll bars: a system scroll bar would be white in a dark dialog (the mouse wheel and the keys scroll it).
+    $view = New-Object System.Windows.Forms.TextBox
+    $view.Multiline = $true; $view.ReadOnly = $true; $view.WordWrap = $false; $view.ScrollBars = 'None'; $view.BorderStyle = 'None'
+    $view.Dock = 'Fill'; $view.Font = New-PSTermMonospaceFont -Family 'Consolas' -Size 9.5
+    $tips.SetTip($view, 'The differences, each with the block it is in. + was added, - was removed.')
+    $summary = New-Object System.Windows.Forms.Label
+    $summary.Dock = 'Bottom'; $summary.Height = [int]((New-PSTermFont).Height * 1.9); $summary.ForeColor = $theme.TextMuted; $summary.Tag = 'muted'
+
+    $copy = New-Object System.Windows.Forms.Button
+    $copy.Text = 'Copy'; $copy.Width = [int](96 * $scale); $copy.Height = $shell.RowHeight
+    $shell.Flow.Controls.Add($copy)
+    $tips.SetTip($copy, 'Copy the differences to the clipboard.')
+
+    $shell.Body.Controls.Add($view)
+    $shell.Body.Controls.Add($summary)
+    $shell.Body.Controls.Add($grid)
+
+    # The handlers share one table: a closure copies variables, not what they point at.
+    $ui = @{ Copies = @{}; Loading = $false }
+    $fill = {
+        param($combo, $items, $select)
+        $combo.Items.Clear(); foreach ($i in $items) { [void]$combo.Items.Add([string]$i) }
+        if ($combo.Items.Count -gt 0) { $combo.SelectedIndex = [Math]::Min([Math]::Max($select, 0), $combo.Items.Count - 1) }
+    }
+    $compare = {
+        if ($ui.Loading) { return }
+        $old = $ui.Copies[[string]$oldBox.SelectedItem]; $new = $ui.Copies[[string]$newBox.SelectedItem]
+        if (-not $old -or -not $new) { return }
+        if ($old -eq $new) { $view.Text = ''; $summary.Text = 'Choose two different copies.'; return }
+        try {
+            $r = Compare-PSTermBackupCopy -OldPath $old -NewPath $new
+            $view.Text = $(if ($r.DiffText) { $r.DiffText } else { 'No differences.' })
+            $summary.Text = $(if ($r.Added + $r.Removed -eq 0) { 'The two copies are the same (clock stamps and byte counts are ignored).' } else { "$($r.Added) line(s) added, $($r.Removed) removed, in $($r.Blocks) block(s)." })
+        }
+        catch { $view.Text = ''; $summary.Text = $_.Exception.Message }
+    }.GetNewClosure()
+    $loadCopies = {
+        $ui.Loading = $true
+        try {
+            $ui.Copies = @{}
+            $copies = @(Get-PSTermBackupCopy -Folder $folderBox.Text.Trim() -Device ([string]$deviceBox.SelectedItem))
+            foreach ($c in $copies) { $ui.Copies[$c.Label] = $c.Path }
+            & $fill $newBox @($copies | ForEach-Object { $_.Label }) 0
+            & $fill $oldBox @($copies | ForEach-Object { $_.Label }) 1
+        }
+        finally { $ui.Loading = $false }
+        & $compare
+    }.GetNewClosure()
+    $loadDevices = {
+        $devices = @(Get-PSTermBackupDevice -Folder $folderBox.Text.Trim())
+        $ui.Loading = $true
+        try {
+            & $fill $deviceBox @($devices | ForEach-Object { $_.Name }) 0
+            if ($devices.Count -eq 0) { $oldBox.Items.Clear(); $newBox.Items.Clear(); $ui.Copies = @{}; $view.Text = '' }
+        }
+        finally { $ui.Loading = $false }
+        if ($devices.Count -eq 0) { $summary.Text = 'There are no saved copies in this folder. The Config backup plugin makes them.'; return }
+        & $loadCopies
+    }.GetNewClosure()
+
+    $deviceBox.Add_SelectedIndexChanged({ if (-not $ui.Loading) { & $loadCopies } }.GetNewClosure())
+    $oldBox.Add_SelectedIndexChanged($compare)
+    $newBox.Add_SelectedIndexChanged($compare)
+    $folderBox.Add_Leave({ & $loadDevices }.GetNewClosure())
+    $folderBox.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; & $loadDevices } }.GetNewClosure())
+    $browse.Add_Click({
+        $picker = New-Object System.Windows.Forms.FolderBrowserDialog
+        $picker.Description = 'The folder with the saved configurations (a sub-folder per device).'
+        if (Test-Path -LiteralPath $folderBox.Text.Trim()) { $picker.SelectedPath = $folderBox.Text.Trim() }
+        if ($picker.ShowDialog($shell.Form) -eq [System.Windows.Forms.DialogResult]::OK) { $folderBox.Text = $picker.SelectedPath; & $loadDevices }
+    }.GetNewClosure())
+    $copy.Add_Click({ if ($view.Text) { try { [System.Windows.Forms.Clipboard]::SetText($view.Text) } catch { } } }.GetNewClosure())
+    $shell.Form.Add_Shown({ & $loadDevices }.GetNewClosure())
+
+    [void](Show-PSTermDialogShell -Shell $shell -State $State)
+}
+
 function Invoke-PSTermExportSessions {
     <#
     .SYNOPSIS

@@ -716,7 +716,10 @@ function Show-PSTermImportMenu {
         @('From CSV file...', { Invoke-PSTermImportCsv -State $State }, 'Create connections from a spreadsheet export, for example a NetBox IP address list.'),
         @('From PSTerm session file...', { Invoke-PSTermImportSessions -State $State }, 'Load a .psterm file exported from PSTerm.'),
         @('From PuTTY sessions', { Invoke-PSTermImportPutty -State $State }, 'Read the sessions saved by PuTTY on this PC.'),
-        @('From ssh_config hosts', { Invoke-PSTermImportSshConfig -State $State }, 'Read the hosts in ~/.ssh/config.')
+        @('From ssh_config hosts', { Invoke-PSTermImportSshConfig -State $State }, 'Read the hosts in ~/.ssh/config.'),
+        @('From SecureCRT sessions...', { Invoke-PSTermImportSecureCrt -State $State }, 'Read SecureCRT''s Sessions folder and keep its folders. Passwords are not imported.'),
+        @('From MobaXterm export...', { Invoke-PSTermImportMobaXterm -State $State }, 'Read a .mxtsessions file exported from MobaXterm (SSH sessions). Passwords are not imported.'),
+        @('From NetBox...', { Invoke-PSTermImportNetBox -State $State }, 'Read the devices of a NetBox server through its API, with a folder per site or role.')
     )
     foreach ($entry in $items) {
         $item = $menu.Items.Add($entry[0])

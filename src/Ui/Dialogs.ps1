@@ -231,7 +231,7 @@ function Invoke-PSTermEditProfile {
     $sshAccept   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Accept new host keys automatically' ([bool]$Profile.ssh.autoAcceptHostKey)) $theme -Tip "Trust a device's host key the first time without asking. A key that later CHANGES is still refused, because that is what a man-in-the-middle looks like."
     $sshAgent    = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Forward the SSH agent' ([bool]$Profile.ssh.forwardAgent)) $theme -Tip 'Let the device use your SSH agent for onward connections.'
     $sshCompress = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Enable compression' ([bool]$Profile.ssh.compression)) $theme -Tip 'Compress the connection. Helps on slow links, costs CPU on fast ones.'
-    $sshLegacy   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Allow legacy ciphers and key exchange (older equipment)' ([bool]$Profile.ssh.allowLegacyAlgorithms)) $theme -Tip 'Older switches only offer algorithms that current OpenSSH disables. Turn this on for such a device.'
+    $sshLegacy   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Allow legacy ciphers and key exchange (older equipment)' ([bool]$Profile.ssh.allowLegacyAlgorithms)) $theme -Tip 'Older switches only offer algorithms that current OpenSSH disables. Turn this on for such a device. The SSH advanced page allows exactly the algorithms one device needs, which is safer than this blanket list.'
 
     $sshReconnect = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, up to five times. It does not try again after a refused login or after you log out.'
 
@@ -262,6 +262,33 @@ function Invoke-PSTermEditProfile {
     $shellGrid = New-PSTermFieldGrid
     $shellCmd = Add-PSTermField $shellGrid 'Command line' (New-PSTermTextField $Profile.shell.commandLine) $theme -Tip 'The program to run, for example powershell.exe -NoLogo.'
     $shellDir = Add-PSTermField $shellGrid 'Start in' (New-PSTermTextField $Profile.shell.workingDirectory) $theme -Tip 'The folder to start in. Empty means your home folder.'
+
+    # ---- ssh advanced -------------------------------------------------------
+    $parts = Split-PSTermSshOptions -Options $Profile.ssh.extraOptions
+    $advGrid = New-PSTermFieldGrid
+    $advKex     = Add-PSTermField $advGrid 'Key exchange' (New-PSTermTextField ([string]$parts.Algorithms['KexAlgorithms'])) $theme -Tip 'KexAlgorithms. Start with + to add to what ssh offers by default, for example +diffie-hellman-group14-sha1. Leave empty for the defaults.'
+    $advHostKey = Add-PSTermField $advGrid 'Host key types' (New-PSTermTextField ([string]$parts.Algorithms['HostKeyAlgorithms'])) $theme -Tip 'HostKeyAlgorithms, the kinds of host key ssh will accept, for example +ssh-rsa. Leave empty for the defaults.'
+    $advPubkey  = Add-PSTermField $advGrid 'Login key types' (New-PSTermTextField ([string]$parts.Algorithms['PubkeyAcceptedAlgorithms'])) $theme -Tip 'PubkeyAcceptedAlgorithms, the kinds of key you may log in with, for example +ssh-rsa for a device that does not know SHA-2 signatures. Leave empty for the defaults.'
+    $advCiphers = Add-PSTermField $advGrid 'Ciphers' (New-PSTermTextField ([string]$parts.Algorithms['Ciphers'])) $theme -Tip 'Ciphers, for example +aes128-cbc. Leave empty for the defaults.'
+    $advMacs    = Add-PSTermField $advGrid 'MACs' (New-PSTermTextField ([string]$parts.Algorithms['MACs'])) $theme -Tip 'MACs, the integrity checks, for example +hmac-sha1. Leave empty for the defaults.'
+    $advOther = New-Object System.Windows.Forms.TextBox
+    $advOther.Multiline = $true
+    $advOther.ScrollBars = 'None'      # a system scroll bar would be white in a dark dialog
+    $advOther.AcceptsReturn = $true
+    $advOther.WordWrap = $false
+    $advOther.Height = [int](100 * $scale)
+    $advOther.Text = (@($parts.Other) -join "`r`n")
+    [void](Add-PSTermField $advGrid 'Other options' $advOther $theme -Tip 'More ssh options, one per line, as in ssh_config: Key=value. For example IdentityAgent=none. Options that run a program on this computer (ProxyCommand and the like) are refused.')
+    $advCommand = Add-PSTermField $advGrid 'Remote command' (New-PSTermTextField ([string]$Profile.ssh.remoteCommand)) $theme -Tip 'Run this on the device instead of opening a login shell. Normally empty.'
+    $sshExe = [PSTerm.Backends.ConPtyCommands]::FindSsh()
+    $sshExeVersion = $(if ($sshExe) { Get-PSTermSshVersion -SshPath $sshExe } else { '' })
+    $advHint = New-PSTermLabel -Text ("Allow only what the device needs, here, for this connection. Weak algorithms (CBC ciphers, SHA-1, 3DES, old group-1 key exchange) are for devices you cannot update, on a network you control." +
+        "`r`n`r`nssh in use: $(if ($sshExe) { "$sshExe`r`n$sshExeVersion" } else { 'not installed (Settings > Optional features > OpenSSH Client)' })") -Theme $theme
+    $advHint.ForeColor = $theme.TextMuted
+    $advHint.MaximumSize = New-Object System.Drawing.Size([int](500 * $scale), 0)
+    $advNotSsh = New-PSTermLabel -Text 'These settings are for SSH connections. Set the type to SSH on the Connection page to use them.' -Theme $theme
+    $advNotSsh.ForeColor = $theme.TextMuted
+    $advNotSsh.MaximumSize = New-Object System.Drawing.Size([int](500 * $scale), 0)
 
     # ---- terminal ------------------------------------------------------
     $termGrid = New-PSTermFieldGrid
@@ -366,6 +393,7 @@ function Invoke-PSTermEditProfile {
 
     $dialogPages = @(
         @{ Title = 'Connection'; Page = (New-PSTermDialogPage @($general, $sshGrid, $telnetGrid, $serialGrid, $shellGrid)) }
+        @{ Title = 'SSH advanced'; Page = (New-PSTermDialogPage @($advNotSsh, $advGrid, $advHint)) }
         @{ Title = 'Terminal';   Page = (New-PSTermDialogPage @($termGrid, $backspaceHint)) }
         @{ Title = 'Logging';    Page = (New-PSTermDialogPage @($logGrid, $logHint)) }
         @{ Title = 'Automation'; Page = (New-PSTermDialogPage @($autoGrid, $autoHint, $enableGrid)) }
@@ -423,7 +451,7 @@ function Invoke-PSTermEditProfile {
     $dialog.Controls.Add($pageHost)
     $dialog.Controls.Add($buttonRow)
 
-    foreach ($grid in @($general, $sshGrid, $telnetGrid, $serialGrid, $shellGrid, $termGrid, $logGrid, $autoGrid, $enableGrid)) {
+    foreach ($grid in @($general, $sshGrid, $telnetGrid, $serialGrid, $shellGrid, $advGrid, $termGrid, $logGrid, $autoGrid, $enableGrid)) {
         $grid.ResumeLayout($false)
     }
 
@@ -443,11 +471,39 @@ function Invoke-PSTermEditProfile {
         $telnetGrid.Visible = ($selected -eq 'Telnet')
         $serialGrid.Visible = ($selected -eq 'Serial')
         $shellGrid.Visible  = ($selected -eq 'Shell')
+        $advGrid.Visible    = ($selected -eq 'SSH')
+        $advHint.Visible    = ($selected -eq 'SSH')
+        $advNotSsh.Visible  = ($selected -ne 'SSH')
     }.GetNewClosure()
     $typeBox.Add_SelectedIndexChanged($updateVisibility)
     & $updateVisibility
 
     Set-PSTermFormTheme -Control $dialog -Theme $theme
+
+    # An option line that ssh would refuse (or that would run a program) keeps the dialog open, with the reason.
+    $dialog.Add_FormClosing({
+        param($sender, $e)
+        if ($sender.DialogResult -ne [System.Windows.Forms.DialogResult]::OK -or [string]$typeBox.SelectedItem -ne 'SSH') { return }
+        $problem = ''
+        foreach ($pair in @(@('KexAlgorithms', $advKex), @('HostKeyAlgorithms', $advHostKey), @('PubkeyAcceptedAlgorithms', $advPubkey), @('Ciphers', $advCiphers), @('MACs', $advMacs))) {
+            $text = $pair[1].Text.Trim()
+            if ($text -and -not (Test-PSTermSshAlgorithmList -Value $text)) { $problem = "$($pair[0]) must be algorithm names separated by commas, for example +aes128-cbc,3des-cbc." ; break }
+        }
+        if (-not $problem) {
+            $n = 0
+            foreach ($line in @($advOther.Text -split "`r?`n")) {
+                $n++
+                $why = Test-PSTermSshOptionLine -Line $line
+                if ($why) { $problem = "Other options, line ${n}: $why"; break }
+            }
+        }
+        if ($problem) {
+            $e.Cancel = $true
+            $sender.DialogResult = [System.Windows.Forms.DialogResult]::None
+            $pageStrip.SelectedIndex = 1
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'SSH advanced' -Level Warning -Message $problem)
+        }
+    }.GetNewClosure())
 
     $result = $dialog.ShowDialog($State.Form)
     $script:DialogTips = $null
@@ -473,6 +529,9 @@ function Invoke-PSTermEditProfile {
     $Profile.ssh.forwardAgent = $sshAgent.Checked
     $Profile.ssh.compression = $sshCompress.Checked
     $Profile.ssh.allowLegacyAlgorithms = $sshLegacy.Checked
+    $Profile.ssh.remoteCommand = $advCommand.Text.Trim()
+    $Profile.ssh.extraOptions = @(Join-PSTermSshOptions -Other @($advOther.Text -split "`r?`n") -Algorithms @{
+        KexAlgorithms = $advKex.Text; HostKeyAlgorithms = $advHostKey.Text; PubkeyAcceptedAlgorithms = $advPubkey.Text; Ciphers = $advCiphers.Text; MACs = $advMacs.Text })
 
     $Profile.telnet.host = $telnetHost.Text.Trim()
     $Profile.telnet.port = ConvertTo-PSTermInt $telnetPort.Text 23
@@ -654,8 +713,12 @@ function Show-PSTermCommandPalette {
     Add-Command 'Send a file (YMODEM)...'     'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Send -Protocol ymodem }.GetNewClosure()
     Add-Command 'Receive a file (XMODEM)...'  'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Receive -Protocol xmodem }.GetNewClosure()
     Add-Command 'Receive files (YMODEM)...'   'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Receive -Protocol ymodem }.GetNewClosure()
+    Add-Command 'Compare backups'        'Two saved configurations'     { Show-PSTermBackupCompare -State $State }.GetNewClosure()
     Add-Command 'Import PuTTY sessions'  'From the registry'           { Invoke-PSTermImportPutty -State $State }.GetNewClosure()
     Add-Command 'Import ssh_config hosts' 'From ~/.ssh/config'         { Invoke-PSTermImportSshConfig -State $State }.GetNewClosure()
+    Add-Command 'Import SecureCRT sessions' 'Keeps the folders'           { Invoke-PSTermImportSecureCrt -State $State }.GetNewClosure()
+    Add-Command 'Import MobaXterm sessions' 'From an export file'          { Invoke-PSTermImportMobaXterm -State $State }.GetNewClosure()
+    Add-Command 'Import from NetBox'     'Devices through the API'     { Invoke-PSTermImportNetBox -State $State }.GetNewClosure()
     Add-Command 'Toggle theme'           'Dark and light'              { Invoke-PSTermToggleTheme -State $State }.GetNewClosure()
     Add-Command 'Open the PSTerm folder' 'Profiles, logs and settings' { Start-Process explorer.exe $State.Root }.GetNewClosure()
 
@@ -974,11 +1037,15 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'New folder...' { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure())
     [void](Add-MenuItem 'Quick credentials...' { Show-PSTermCredentialManager -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Plugins...' { Show-PSTermPluginDialog -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Compare backups...' { Show-PSTermBackupCompare -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'Import from CSV...' { Invoke-PSTermImportCsv -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Import PSTerm session file...' { Invoke-PSTermImportSessions -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Import PuTTY sessions' { Invoke-PSTermImportPutty -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Import ssh_config hosts' { Invoke-PSTermImportSshConfig -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Import SecureCRT sessions...' { Invoke-PSTermImportSecureCrt -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Import MobaXterm export...' { Invoke-PSTermImportMobaXterm -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Import from NetBox...' { Invoke-PSTermImportNetBox -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Export all connections...' { Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'Settings...' { Show-PSTermSettings -State $State }.GetNewClosure())

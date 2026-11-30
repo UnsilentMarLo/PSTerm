@@ -88,6 +88,21 @@ put on a share or a USB stick.
   included), from a PSTerm `.psterm` session file, from the PuTTY registry and from
   `~/.ssh/config`. Export a connection, a folder or everything to a `.psterm` file to
   back it up or share it - passwords are never included.
+- Import your **inventory** from the tools you are leaving, with the folders kept
+  (*Import*, on the toolbar):
+  - **SecureCRT**: point it at the `Sessions` folder (`%APPDATA%\VanDyke\Config\Sessions`). SSH, Telnet and serial
+    sessions come across with host, port and user; a session that goes through another one (a SecureCRT
+    "firewall") becomes a jump host. Its stored passwords are encrypted with SecureCRT's own key and are not read.
+  - **MobaXterm**: the `.mxtsessions` file of *Sessions > Export*. SSH sessions come across, with the user, the
+    port, the comment and the SSH gateways. MobaXterm does not document the file, so only what could be checked
+    is read, and every other kind of session (RDP, VNC, SFTP, Telnet, serial, ...) is counted and reported, not guessed at.
+  - **NetBox**: the devices of a NetBox server through its REST API, one folder per site, per role or both, each
+    reached at its primary IP address. The token needs read access to devices; it goes only to the server you named,
+    over https (plain http needs an explicit yes), and can be remembered in the encrypted store, never in the
+    connection file. A device with no address is skipped and counted.
+
+  Every import says what was left out, and nothing is overwritten: a connection that already exists in the same
+  folder is skipped.
 - Dark and light themes, with matching title bars; DPI-aware at any display scaling.
 
 **Logging in**
@@ -102,7 +117,18 @@ put on a share or a USB stick.
 - **Host keys** are asked about in a dialog with the fingerprints, before the session
   starts, not at a `yes/no` prompt inside the terminal. *Accept new host keys
   automatically* (per connection or per folder) skips the question; a key that later
-  *changes* is still refused.
+  *changes* is still refused. When that happens (a replaced, reset or re-keyed device, or an attacker
+  in the middle) PSTerm shows the key it remembers next to the one the device offers now and, only if you say so,
+  forgets the old one (`ssh-keygen -R`; the old list is kept as `known_hosts.old`). The new key is then asked about like
+  any new device's, never trusted on the way.
+- **No common algorithm**: when ssh and an old device share no key exchange method, host key type, cipher or MAC, PSTerm
+  says what the device offers, which of those this ssh still has, and offers to allow exactly those for this
+  connection (`KexAlgorithms=+...`), warning about weak ones. Nothing changes without your yes, and it is far
+  narrower than the *legacy algorithms* checkbox.
+- **SSH advanced** (the connection editor): the algorithm lists (key exchange, host key types, login key types,
+  ciphers, MACs), other `ssh_config` options one per line, and a remote command, for one connection or a whole
+  folder. Options that run a program on this PC (`ProxyCommand` and the like) are refused, and so is a list
+  ssh would not understand. The page also shows which `ssh.exe` is in use and its version.
 - **Quick credentials** (toolbar): named secrets, with an optional user name, that
   you can send into the terminal with one click - an enable password, say.
 - **Reconnect automatically** (SSH and Telnet, per connection): when the connection
@@ -142,6 +168,11 @@ dealt with; a line the device refuses is reported in the device's own words. `-S
 change that cuts the way in undoes itself (every 20 lines add a minute to N, so a long change
 is not cut off by its own timer). `Backups` keeps dated copies and says which lines
 changed. Devices are described by a driver file (`src\Drivers\cisco-ios.json`).
+The same functions are a module for scripts and scheduled tasks, with no window:
+`Import-Module .\PSTerm.psd1` (from the install folder) loads the core and the engine, and exports `Connect-PSTermDevice`,
+`Invoke-PSTermCommand`, `Send-PSTermConfig`, `Save-PSTermConfigBackup`, the parsers (`ConvertFrom-PSTermTextFsm`,
+`ConvertFrom-PSTermCommandOutput`, the IOS ones), `Compare-PSTermConfig`, the importers and the profile store;
+`Get-Command -Module PSTerm` lists them. The window is started with `PSTerm.ps1` as before.
 A show command can also come back as a table: `Invoke-PSTermCommand $s 'show ip interface brief' -Parse` adds
 `Rows` (one object per interface, with the columns of the template) and `Template` to the result. PSTerm reads the
 TextFSM templates of the [ntc-templates](https://github.com/networktocode/ntc-templates) project (Apache 2.0,
@@ -169,7 +200,7 @@ all read-only:
 | Inventory | model, serial number, software version (or one row per part) |
 | Neighbours and topology | CDP and LLDP neighbours; with several devices selected, a diagram of the links, saved as SVG or PNG |
 | Run commands | any look-only commands (`show ...`, `ping ...`) on every device; every output line is a row you can filter, sort and save; with *Split into columns* a command that has a template (about 980 for Cisco, Juniper, Arista, HP, Fortinet, Palo Alto ...) gives one row per interface, neighbor or route with a column for each field |
-| Config backup | the running configuration of each device as a dated file, with what changed since the last copy (compared by block: a `no shutdown` is named after the interface it is under, noise like clock stamps is ignored); secrets can be masked |
+| Config backup | the running configuration of each device as a dated file, with what changed since the last copy (compared by block: a `no shutdown` is named after the interface it is under, noise like clock stamps is ignored); secrets can be masked. *Compare backups...* (main menu) shows what changed between any two saved copies of a device |
 | Find an endpoint | where a MAC address, an IP address or a port description is, from the MAC and ARP tables, with uplinks told apart |
 | Compliance check | the running configuration against a list of rules (HTTP server off, no default SNMP communities, ...) that you can extend |
 
@@ -393,6 +424,7 @@ original is kept as `profiles.json.v1-backup`.
 
 ```
 PSTerm.ps1          bootstrap: find the folder, load the core, show the window
+PSTerm.psd1/.psm1   the same engine as a module, no window (Import-Module .\PSTerm.psd1)
 src/Bootstrap.ps1   compile-or-load, cached on a hash of the sources
 src/Core/           C#, compiled at runtime - the entire data path
   Vt/               parser, screen buffer, character sets, key encoding

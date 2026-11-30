@@ -64,3 +64,27 @@ Test-Case 'ssh negotiation: the installed ssh can say what it supports and which
     Assert-True ($kex -contains 'curve25519-sha256') 'no curve25519'
     Assert-True ((Get-PSTermSshVersion) -match 'ssh') 'no version'
 }
+
+Test-Case 'advanced ssh: extra options split into the algorithm fields and the rest, and join back without losing a line' {
+    $options = @('KexAlgorithms=+diffie-hellman-group14-sha1', 'StrictHostKeyChecking=ask', 'ciphers +aes128-cbc', 'Ciphers=3des-cbc', 'IdentityAgent=none')
+    $s = Split-PSTermSshOptions -Options $options
+    Assert-Equal '+diffie-hellman-group14-sha1' $s.Algorithms['KexAlgorithms']
+    Assert-Equal '+aes128-cbc' $s.Algorithms['Ciphers'] 'the key is found whatever its case, and the "Key value" form is read'
+    Assert-Equal 3 @($s.Other).Count (@($s.Other) -join ' | ')
+    Assert-True (@($s.Other) -contains 'Ciphers=3des-cbc') 'a second Ciphers line was dropped'
+    $back = @(Join-PSTermSshOptions -Algorithms $s.Algorithms -Other $s.Other)
+    Assert-Equal 5 $back.Count
+    Assert-Equal 'KexAlgorithms=+diffie-hellman-group14-sha1' $back[0]
+    Assert-Equal 0 @(Join-PSTermSshOptions -Algorithms @{ Ciphers = '  ' } -Other @('', '  ')).Count 'empty fields make no option'
+    Assert-Equal 0 @((Split-PSTermSshOptions -Options $null).Other).Count
+}
+Test-Case 'advanced ssh: a line that would run a program, or is not an option, or has a bad algorithm list, is refused' {
+    foreach ($ok in 'KexAlgorithms=+diffie-hellman-group14-sha1', 'IdentityAgent none', 'Ciphers=-3des-cbc', 'HostKeyAlgorithms=^ssh-ed25519,ssh-rsa', 'MACs=hmac-sha2-*', '') {
+        Assert-Equal '' (Test-PSTermSshOptionLine -Line $ok) "refused: $ok"
+    }
+    foreach ($bad in 'ProxyCommand=calc.exe', 'localcommand calc', 'PermitLocalCommand=yes', 'KnownHostsCommand x', 'Compression', '=nothing', 'Ciphers=+aes 128', 'KexAlgorithms=;calc') {
+        Assert-True ((Test-PSTermSshOptionLine -Line $bad) -ne '') "accepted: $bad"
+    }
+    Assert-True (Test-PSTermSshAlgorithmList -Value '') 'empty is "not set"'
+    Assert-True (-not (Test-PSTermSshAlgorithmList -Value '+a,,b')) 'an empty name'
+}

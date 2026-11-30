@@ -65,3 +65,30 @@ Test-Case 'version: one number in version.txt, read by Get-PSTermVersion' {
     Assert-True ($file -match '^\d+\.\d+\.\d+$') "version.txt: '$file'"
     Assert-Equal $file (Get-PSTermVersion)
 }
+
+Test-Case 'backup copies: devices and dated copies are listed, newest first, and two copies compare by block' {
+    $folder = Join-Path ([System.IO.Path]::GetTempPath()) ('psterm-bk-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path (Join-Path $folder 'core-sw\sub'), (Join-Path $folder 'empty') -Force | Out-Null
+        $write = { param($name, $lines) [System.IO.File]::WriteAllLines((Join-Path $folder $name), $lines, (New-Object System.Text.UTF8Encoding($false))) }
+        & $write 'core-sw\core-sw-20261101-080000.cfg' @('hostname core-sw', 'interface Gi1', ' no shutdown', 'end')
+        & $write 'core-sw\core-sw-20261130-171500.cfg' @('hostname core-sw', 'interface Gi1', ' shutdown', 'interface Gi2', ' description new', 'end')
+        & $write 'core-sw\notes.txt' @('not a copy')
+        $devices = @(Get-PSTermBackupDevice -Folder $folder)
+        Assert-Equal 1 $devices.Count 'a folder without copies is not a device'
+        Assert-Equal 'core-sw' $devices[0].Name
+        Assert-Equal 2 $devices[0].Copies
+        $copies = @(Get-PSTermBackupCopy -Folder $folder -Device 'core-sw')
+        Assert-Equal 2 $copies.Count
+        Assert-Equal '2026-11-30 17:15:00' $copies[0].Label 'newest first, time from the file name'
+        Assert-Equal 0 @(Get-PSTermBackupCopy -Folder $folder -Device '..\core-sw').Count 'a device name cannot leave the folder'
+        $r = Compare-PSTermBackupCopy -OldPath $copies[1].Path -NewPath $copies[0].Path
+        Assert-Equal 3 $r.Added "added: $($r.DiffText)"      # shutdown, interface Gi2, description new
+        Assert-Equal 1 $r.Removed 'no shutdown'
+        Assert-Equal 2 $r.Blocks
+        Assert-True ($r.DiffText -match 'interface Gi2') $r.DiffText
+        $threw = $false; try { Compare-PSTermBackupCopy -OldPath (Join-Path $folder 'nope.cfg') -NewPath $copies[0].Path | Out-Null } catch { $threw = $true }
+        Assert-True $threw 'a missing copy was compared'
+    }
+    finally { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
+}

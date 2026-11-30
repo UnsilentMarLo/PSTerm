@@ -85,6 +85,8 @@ New-Item -ItemType Directory -Path $Output -Force | Out-Null
 $include = @(
     'PSTerm.ps1'
     'PSTerm.cmd'
+    'PSTerm.psd1'
+    'PSTerm.psm1'
     'LICENSE'
     'README.md'
 )

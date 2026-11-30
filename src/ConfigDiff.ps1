@@ -188,3 +188,67 @@ function Format-PSTermConfigDiff {
     }
     @($lines)
 }
+
+# =============================================================================
+# The saved copies (Save-PSTermConfigBackup writes <folder>\<device>\<device>-yyyyMMdd-HHmmss.cfg)
+# =============================================================================
+
+function Get-PSTermBackupDevice {
+    <#
+    .SYNOPSIS
+        The devices that have saved copies in a backup folder: Name, Copies and Latest (the time of the newest copy).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Folder)
+    if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { return @() }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $Folder -Directory | Sort-Object Name)) {
+        $copies = @(Get-ChildItem -LiteralPath $dir.FullName -Filter '*.cfg' -File)
+        if ($copies.Count -eq 0) { continue }
+        [pscustomobject]@{ Name = $dir.Name; Copies = $copies.Count; Latest = ($copies | Sort-Object Name | Select-Object -Last 1).LastWriteTime }
+    }
+}
+
+function Get-PSTermBackupCopy {
+    <#
+    .SYNOPSIS
+        The saved copies of one device, newest first: Label (date and time, to choose from), Path, Name and Time.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Device)
+    $dir = Join-Path $Folder $Device
+    # The device name is a folder name from the listing above: it never leaves the backup folder.
+    if ($Device -match '[\/]' -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return @() }
+    foreach ($file in @(Get-ChildItem -LiteralPath $dir -Filter '*.cfg' -File | Sort-Object Name -Descending)) {
+        $time = $file.LastWriteTime
+        if ($file.BaseName -match '-(?<stamp>\d{8}-\d{6})$') {
+            $parsed = [datetime]::MinValue
+            if ([datetime]::TryParseExact($Matches['stamp'], 'yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)) { $time = $parsed }
+        }
+        [pscustomobject]@{ Label = $time.ToString('yyyy-MM-dd HH:mm:ss'); Path = $file.FullName; Name = $file.Name; Time = $time }
+    }
+}
+
+function Compare-PSTermBackupCopy {
+    <#
+    .SYNOPSIS
+        How two saved copies differ: Changes (with the block of each), DiffText, Added, Removed and Blocks (how many blocks changed).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$OldPath, [Parameter(Mandatory)][string]$NewPath, [long]$MaxBytes = 8MB)
+    foreach ($p in $OldPath, $NewPath) {
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "'$p' does not exist." }
+        if ((Get-Item -LiteralPath $p).Length -gt $MaxBytes) { throw "'$p' is larger than $([int]($MaxBytes / 1MB)) MB; that is not a configuration." }
+    }
+    $old = @(Get-Content -LiteralPath $OldPath -Encoding UTF8)
+    $new = @(Get-Content -LiteralPath $NewPath -Encoding UTF8)
+    $changes = @(Compare-PSTermConfig -Old $old -New $new)
+    # The blocks that changed inside (a changed line of the top level is in no block).
+    $blocks = @($changes | ForEach-Object { if (@($_.Path).Count -gt 0) { [string]@($_.Path)[0] } } | Where-Object { $_ } | Select-Object -Unique)
+    [pscustomobject]@{
+        Changes  = $changes
+        DiffText = (@(Format-PSTermConfigDiff -Change $changes) -join "`r`n")
+        Added    = @($changes | Where-Object { $_.Change -eq 'Added' }).Count
+        Removed  = @($changes | Where-Object { $_.Change -eq 'Removed' }).Count
+        Blocks   = $blocks.Count
+    }
+}
