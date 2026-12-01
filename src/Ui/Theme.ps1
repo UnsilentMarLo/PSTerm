@@ -221,6 +221,11 @@ function Set-PSTermFormTheme {
     # through once it is complete.
     if ($Control -is [System.Windows.Forms.TableLayoutPanel]) { $Control.ResumeLayout($true) }
 
+    # A panel that scrolls by itself (a long options list) has scroll bars of its own, with the same problem.
+    if ($Control -is [System.Windows.Forms.ScrollableControl] -and $Control -isnot [System.Windows.Forms.Form] -and $Control.AutoScroll) {
+        Use-PSTermDarkScrollBars -Control $Control -Theme $Theme
+    }
+
     switch ($true) {
         ($Control -is [PSTerm.Render.FieldFrame]) {
             # The frame themes its own text box; only the placeholder colour is ours.
