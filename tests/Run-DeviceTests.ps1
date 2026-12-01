@@ -432,7 +432,9 @@ Test-Case 'a log message of the device''s own, in any of its usual forms, does n
         '000123: *Nov 18 2026 16:20:53.817 UTC: %SYS-5-CONFIG_I: Configured from console by console',
         'Nov 18 16:20:53 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface Vlan1, changed state to up',
         '*Mar  1 00:01:02.003: %SYS-5-RESTART: System restarted',
-        '%LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down'
+        '%LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down',
+        # Longer than the screen is wide, so the message wraps and its second row starts mid-sentence.
+        '*Dec  1 10:36:48.399 UTC: %AAAA-4-CLI_DEPRECATED: WARNING: Command has been added to the configuration using a type 0 password. However, recommended to migrate to strong type-6 encryption'
     )
     foreach ($form in $forms) {
         $t = New-PasteSession

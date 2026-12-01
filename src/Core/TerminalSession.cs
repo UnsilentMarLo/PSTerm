@@ -382,7 +382,7 @@ namespace PSTerm
                         if (k == 0) blankCursor = true;
                         continue;
                     }
-                    if (NoiseHit(line.TrimStart())) { sawMessage = true; continue; }
+                    if (IsMessageRow(screen, row, false)) { sawMessage = true; continue; }
                     if (blankCursor && !sawMessage) return false;
                     return EndsLikePrompt(line);
                 }
@@ -403,8 +403,7 @@ namespace PSTerm
                     if (row >= screen.TotalLines) continue;
                     string line = screen.GetLineText(row).TrimEnd();
                     if (line.Length == 0) continue;
-                    string t = line.TrimStart();
-                    if (NoiseHit(t) || t.StartsWith("%", StringComparison.Ordinal) || t.StartsWith("*", StringComparison.Ordinal)) continue;
+                    if (IsMessageRow(screen, row, true)) continue;
                     return EndsLikePrompt(line);
                 }
                 return false;
@@ -431,12 +430,26 @@ namespace PSTerm
                     if (row >= screen.TotalLines) continue;
                     string line = screen.GetLineText(row).Trim();
                     if (line.Length == 0) continue;
-                    if (NoiseHit(line) || line.StartsWith("%", StringComparison.Ordinal) || line.StartsWith("*", StringComparison.Ordinal)) continue;
+                    if (IsMessageRow(screen, row, true)) continue;
                     try { return NetworkPrompt.IsMatch(line); }
                     catch (RegexMatchTimeoutException) { return false; }
                 }
                 return false;
             }
+        }
+
+        /// <summary>
+        /// True when this screen row is part of a log message: the row the message starts on looks like
+        /// one. A long message wraps onto further rows, and those rows begin with whatever text was
+        /// left over ("ssword. However, ..."), so the row is followed back to where its line began.
+        /// </summary>
+        private static bool IsMessageRow(ScreenBuffer screen, int row, bool broad)
+        {
+            int start = row;
+            while (start > 0 && screen.GetAbsolute(start - 1).Wrapped) start--;
+            string t = screen.GetLineText(start).TrimStart();
+            if (NoiseHit(t)) return true;
+            return broad && (t.StartsWith("%", StringComparison.Ordinal) || t.StartsWith("*", StringComparison.Ordinal));
         }
 
         private static bool EndsLikePrompt(string line)
