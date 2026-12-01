@@ -141,12 +141,7 @@ function Set-PSTermListBoxTheme {
     $pad = [int](8 * $Scale)
     $List.DrawMode = 'OwnerDrawFixed'
     $List.ItemHeight = [int]($Font.Height * 1.6)
-    # The scroll bar belongs to the control's own window, which does not exist yet while the dialog is built: it
-    # takes the dark theme when it gets one (a light one would be a white strip in a dark window).
-    if ($Theme.Mode -eq 'Dark') {
-        try { [PSTerm.Render.NativeTheme]::UseDarkScrollBars($List) } catch { }
-        $List.Add_HandleCreated({ param($s, $e) try { [PSTerm.Render.NativeTheme]::UseDarkScrollBars($s) } catch { } })
-    }
+    Use-PSTermDarkScrollBars -Control $List -Theme $Theme
     $List.Add_DrawItem({
         param($sender, $e)
         if ($e.Index -lt 0) { return }

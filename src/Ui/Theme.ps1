@@ -180,6 +180,23 @@ function Set-PSTermTitleBarTheme {
     [PSTerm.Render.NativeTheme]::SetDarkTitleBar($Form, $Dark)
 }
 
+function Use-PSTermDarkScrollBars {
+    <#
+    .SYNOPSIS
+        Give a control the dark variant of the system scroll bars, now and whenever it gets its window.
+    .DESCRIPTION
+        A scroll bar belongs to the control's own window, and a dialog is themed while it is built, before
+        any of its controls has a window: asking only then is a no-op, and the scroll bar stays the light
+        system one (a white strip in a dark window). So the request is repeated when the window is created.
+        Only in dark mode; the light scroll bars are the system's own.
+    #>
+    param([Parameter(Mandatory)][System.Windows.Forms.Control]$Control, [Parameter(Mandatory)]$Theme)
+    if ($Theme.Mode -ne 'Dark') { return }
+    try { [PSTerm.Render.NativeTheme]::UseDarkScrollBars($Control) } catch { }
+    # The handler carries no outside variables: it runs long after this function has returned.
+    $Control.Add_HandleCreated({ param($s, $e) try { [PSTerm.Render.NativeTheme]::UseDarkScrollBars($s) } catch { } })
+}
+
 function Set-PSTermFormTheme {
     <#
     .SYNOPSIS
@@ -242,6 +259,7 @@ function Set-PSTermFormTheme {
                 $Control.ForeColor = $Theme.Text
             }
             $Control.BorderStyle = 'FixedSingle'
+            if ($Control.Multiline -and [string]$Control.ScrollBars -ne 'None') { Use-PSTermDarkScrollBars -Control $Control -Theme $Theme }
         }
         ($Control -is [System.Windows.Forms.TreeView]) {
             $Control.BackColor = $Theme.Surface
@@ -254,7 +272,7 @@ function Set-PSTermFormTheme {
             $Control.BackColor = $Theme.Surface
             $Control.ForeColor = $Theme.Text
             $Control.BorderStyle = 'None'
-            [PSTerm.Render.NativeTheme]::UseDarkScrollBars($Control)
+            Use-PSTermDarkScrollBars -Control $Control -Theme $Theme
         }
         ($Control -is [System.Windows.Forms.DataGridView]) {
             Set-PSTermGridTheme -Grid $Control -Theme $Theme
