@@ -430,6 +430,7 @@ namespace PSTerm.Vt
         {
             for (int n = 0; n < count; n++)
             {
+                if (_active.CursorX >= _active.Cols - 1) break;   // at the margin: the rest would do nothing (and CSI 999999999 I would take seconds)
                 int x = _active.CursorX + 1;
                 while (x < _active.Cols && !(x < _tabStops.Length && _tabStops[x])) x++;
                 _active.CursorX = Math.Min(x, _active.Cols - 1);
@@ -441,6 +442,7 @@ namespace PSTerm.Vt
         {
             for (int n = 0; n < count; n++)
             {
+                if (_active.CursorX <= 0) break;
                 int x = _active.CursorX - 1;
                 while (x > 0 && !(x < _tabStops.Length && _tabStops[x])) x--;
                 _active.CursorX = Math.Max(x, 0);
@@ -570,6 +572,11 @@ namespace PSTerm.Vt
 
         public void CsiDispatch(char prefix, int[] p, int count, string intermediates, char final)
         {
+            // The '>', '<' and '=' markers belong to other sequences (modifyOtherKeys CSI > 4;2 m, the kitty
+            // keyboard protocol CSI > 1 u, secondary device attributes): run as plain CSI they would set
+            // SGR attributes, move the cursor and answer with the wrong report, so they are ignored.
+            if (prefix != '\0' && prefix != '?') return;
+
             // Private (DEC) sequences.
             if (prefix == '?')
             {
@@ -1046,8 +1053,8 @@ namespace PSTerm.Vt
                         _currentLink = string.IsNullOrEmpty(uri) ? (ushort)0 : RegisterLink(uri);
                         break;
                     }
-                case 10: Send("\x1b]10;rgb:ffff/ffff/ffff\x1b\\"); break; // report fg
-                case 11: Send("\x1b]11;rgb:0000/0000/0000\x1b\\"); break; // report bg
+                case 10: if (payload == "?") Send("\x1b]10;rgb:ffff/ffff/ffff\x1b\\"); break; // report fg (only when asked)
+                case 11: if (payload == "?") Send("\x1b]11;rgb:0000/0000/0000\x1b\\"); break; // report bg
                 case 104: break; // reset palette
                 // 4 (set palette) and 52 (clipboard) are intentionally not honoured:
                 // a remote device should not be able to repaint the operator's theme or
@@ -1059,9 +1066,11 @@ namespace PSTerm.Vt
 
         private ushort RegisterLink(string uri)
         {
+            // A host cannot make this table big: short addresses only, and a few thousand of them.
+            if (uri.Length > 2048) return 0;
             int existing = _links.IndexOf(uri);
             if (existing >= 0) return (ushort)(existing + 1);
-            if (_links.Count >= ushort.MaxValue - 1) return 0;
+            if (_links.Count >= 4096) return 0;
             _links.Add(uri);
             return (ushort)_links.Count;
         }

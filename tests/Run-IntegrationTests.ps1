@@ -370,6 +370,87 @@ Test-Case 'typed passwords are masked after a password prompt' {
     Assert-True ($content -match '\*{7}') "expected masking asterisks. Got: '$content'"
 }
 
+Test-Case 'pass codes, tokens and one-time codes are masked like passwords' {
+    foreach ($prompt in @('Passcode: ', 'Enter your token: ', 'Verification code: ', 'PIN: ', 'Password (user at host): ', 'One-time code: ')) {
+        $path = Join-Path $logDir ('code-' + [guid]::NewGuid().ToString('N') + '.log')
+        $opts = New-Object PSTerm.Io.SessionLoggerOptions
+        $opts.PathTemplate = $path; $opts.IncludeInput = $true; $opts.MaskPasswords = $true
+        $logger = New-Object PSTerm.Io.SessionLogger($opts, (New-Tokens @{}))
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($prompt)
+        $logger.WriteFromHost($bytes, 0, $bytes.Length)
+        Start-Sleep -Milliseconds 200
+        $secret = [System.Text.Encoding]::UTF8.GetBytes("482913`r")
+        $logger.WriteFromUser($secret, 0, $secret.Length)
+        $logger.Close()
+        $content = Get-Content -Raw -LiteralPath $path
+        Assert-True ($content -notmatch '482913') "the code typed after '$prompt' was written to the log: '$content'"
+    }
+}
+
+Test-Case 'an ordinary prompt that ends in a colon does not hide what is typed' {
+    $path = Join-Path $logDir ('plain-' + [guid]::NewGuid().ToString('N') + '.log')
+    $opts = New-Object PSTerm.Io.SessionLoggerOptions
+    $opts.PathTemplate = $path; $opts.IncludeInput = $true; $opts.MaskPasswords = $true
+    $logger = New-Object PSTerm.Io.SessionLogger($opts, (New-Tokens @{}))
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes("Last login: Tue Nov 25`r`nsw1# ")
+    $logger.WriteFromHost($bytes, 0, $bytes.Length)
+    Start-Sleep -Milliseconds 200
+    $typed = [System.Text.Encoding]::UTF8.GetBytes("show version`r")
+    $logger.WriteFromUser($typed, 0, $typed.Length)
+    $logger.Close()
+    Assert-True ((Get-Content -Raw -LiteralPath $path) -match 'show version') 'normal commands must stay readable'
+}
+Test-Case 'a pseudo-console starts the next line with an absolute cursor move: with the screen height known that is a line break, without it nothing changes' {
+    $esc = [string][char]27
+    # What conhost sent for a refused command on real IOS XE over ssh.exe: the error, then a jump to the next row, then the prompt.
+    $stream = "sw1#show nonsense`r`n          ^`r`n% Invalid input detected at '^' marker.$esc[10;1Hsw1#"
+    $a = New-Object PSTerm.Io.LineAssembler; $a.ScreenRows = 60
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $a.Feed($stream, $lines)
+    Assert-True ($lines -contains "% Invalid input detected at '^' marker.") "the error line was overwritten by the prompt: $($lines -join '|')"
+    Assert-Equal 'sw1#' $a.Pending
+    # Moving to the same row only moves the column; moving up does not end anything.
+    $b = New-Object PSTerm.Io.LineAssembler; $b.ScreenRows = 60
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $b.Feed("one`r`nxxxx$esc[2;1Hyy$esc[1;1Hz", $lines)
+    Assert-Equal 1 $lines.Count "lines: $($lines -join '|')"
+    Assert-Equal 'zyxx' $b.Pending 'a move to the same row overwrites; a move up only moves the column'
+    # Cursor down and next line.
+    $c = New-Object PSTerm.Io.LineAssembler; $c.ScreenRows = 60
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $c.Feed("a$esc[Eb$esc[2Ec", $lines)
+    Assert-Equal 'a|b|' ($lines -join '|') "lines: $($lines -join '|')"     # a, b and one empty line; c is still being written
+    Assert-Equal 'c' $c.Pending
+    # Without the height, as before: the column moves and the text is overwritten.
+    $d = New-Object PSTerm.Io.LineAssembler
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $d.Feed("% Invalid input$esc[10;1Hsw1#", $lines)
+    Assert-Equal 0 $lines.Count
+    Assert-Equal 'sw1#valid input' $d.Pending
+    # Line feeds count as rows, and the row stops at the bottom of the screen (the screen scrolls there).
+    $e = New-Object PSTerm.Io.LineAssembler; $e.ScreenRows = 5
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $e.Feed("1`r`n2`r`n3`r`n4`r`n5`r`n6`r`n7`r`nlast$esc[5;1Hprompt", $lines)
+    Assert-Equal '1|2|3|4|5|6|7' ($lines -join '|') 'at the bottom row, a move to that row must not end the line again'
+    Assert-Equal 'prompt' $e.Pending 'the cursor was already on that row, so the text is written over'
+}
+
+Test-Case 'the last unfinished line (the prompt) is in the log however close to the end of the session it arrived' {
+    # Close() used to be able to set the stop flag between the writer's last flush and its exit check,
+    # which lost the final partial line about once in forty tries. Many short sessions, one pause length that hits the window.
+    foreach ($i in 1..60) {
+        $path = Join-Path $logDir "tail-$i.log"
+        $opts = New-Object PSTerm.Io.SessionLoggerOptions
+        $opts.PathTemplate = $path
+        $logger = New-Object PSTerm.Io.SessionLogger($opts, (New-Tokens @{}))
+        $b = [System.Text.Encoding]::UTF8.GetBytes("output`r`n"); $logger.WriteFromHost($b, 0, $b.Length)
+        Start-Sleep -Milliseconds (($i * 7) % 60)
+        $b = [System.Text.Encoding]::UTF8.GetBytes('Switch#'); $logger.WriteFromHost($b, 0, $b.Length)
+        $logger.Close()
+        Assert-True ((Get-Content -Raw -LiteralPath $path) -match 'Switch#') "run $i lost the prompt"
+    }
+}
+
 Test-Case 'backspace is applied so logs show the final command' {
     $path = Join-Path $logDir 'backspace.log'
     $opts = New-Object PSTerm.Io.SessionLoggerOptions

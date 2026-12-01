@@ -32,7 +32,7 @@ put on a share or a USB stick.
 
 | | |
 |---|---|
-| **SSH** | Runs the OpenSSH client that ships with Windows inside a pseudo-console. Public key and agent authentication, certificates, `ProxyJump` bastions, `~/.ssh/config`, and every cipher OpenSSH supports. Legacy key exchange and ciphers for older equipment are a per-profile switch. |
+| **SSH** | Runs the OpenSSH client that ships with Windows inside a pseudo-console. Public key and agent authentication, certificates, `ProxyJump` bastions, `~/.ssh/config`, and every cipher OpenSSH supports. Legacy key exchange and ciphers for older equipment are a per-profile switch. When ssh finds nothing in common with a device ("no matching key exchange method / host key type / cipher / MAC found"), PSTerm shows what the device offers and which of those this ssh can still speak, and on your yes adds exactly those (and nothing else) to that connection and tries again. |
 | **Serial** | Any baud rate, data bits, parity, stop bits and flow control. DTR/RTS control, break signal, modem status lines, and automatic recovery when a USB console adapter is unplugged and put back. |
 | **Telnet** | Proper RFC 854/856/857/858/1073/1091 negotiation: SGA, ECHO, binary mode, terminal type and window size. |
 | **Local** | `cmd`, PowerShell, WSL or any console program in a tab. |
@@ -51,6 +51,15 @@ put on a share or a USB stick.
 - One key map with the switches equipment actually disagrees about exposed as
   settings — including **Backspace sends BS or DEL**, the fix for the classic
   "my backspace prints `^H` on this box".
+- **Ctrl + mouse wheel** changes the text size of the tab (6 to 40 points), `Ctrl+0`
+  returns to the size it was opened with. Nothing is saved.
+- **Keyword highlighting** (Settings): `down`, `err-disabled`, `% Invalid input`,
+  syslog warnings and errors, non-zero error counters and half duplex are painted in
+  colour as they are drawn. The text is not changed, so copying, searching and logs are
+  the same. Your own rules go in `Profiles\highlights.json`:
+  `[ { "pattern": "core-\\d+", "fore": "#6bc7ff" }, { "pattern": "MAINTENANCE", "fore": "#000000", "back": "#ffd54a", "ignoreCase": false } ]`
+- A tab in the background whose title turns blue has printed something since you last
+  looked at it (a copy that finished, a switch that came back from a reload).
 
 **Interface**
 
@@ -79,6 +88,21 @@ put on a share or a USB stick.
   included), from a PSTerm `.psterm` session file, from the PuTTY registry and from
   `~/.ssh/config`. Export a connection, a folder or everything to a `.psterm` file to
   back it up or share it - passwords are never included.
+- Import your **inventory** from the tools you are leaving, with the folders kept
+  (*Import*, on the toolbar):
+  - **SecureCRT**: point it at the `Sessions` folder (`%APPDATA%\VanDyke\Config\Sessions`). SSH, Telnet and serial
+    sessions come across with host, port and user; a session that goes through another one (a SecureCRT
+    "firewall") becomes a jump host. Its stored passwords are encrypted with SecureCRT's own key and are not read.
+  - **MobaXterm**: the `.mxtsessions` file of *Sessions > Export*. SSH sessions come across, with the user, the
+    port, the comment and the SSH gateways. MobaXterm does not document the file, so only what could be checked
+    is read, and every other kind of session (RDP, VNC, SFTP, Telnet, serial, ...) is counted and reported, not guessed at.
+  - **NetBox**: the devices of a NetBox server through its REST API, one folder per site, per role or both, each
+    reached at its primary IP address. The token needs read access to devices; it goes only to the server you named,
+    over https (plain http needs an explicit yes), and can be remembered in the encrypted store, never in the
+    connection file. A device with no address is skipped and counted.
+
+  Every import says what was left out, and nothing is overwritten: a connection that already exists in the same
+  folder is skipped.
 - Dark and light themes, with matching title bars; DPI-aware at any display scaling.
 
 **Logging in**
@@ -93,9 +117,32 @@ put on a share or a USB stick.
 - **Host keys** are asked about in a dialog with the fingerprints, before the session
   starts, not at a `yes/no` prompt inside the terminal. *Accept new host keys
   automatically* (per connection or per folder) skips the question; a key that later
-  *changes* is still refused.
+  *changes* is still refused. When that happens (a replaced, reset or re-keyed device, or an attacker
+  in the middle) PSTerm shows the key it remembers next to the one the device offers now and, only if you say so,
+  forgets the old one (`ssh-keygen -R`; the old list is kept as `known_hosts.old`). The new key is then asked about like
+  any new device's, never trusted on the way.
+- **No common algorithm**: when ssh and an old device share no key exchange method, host key type, cipher or MAC, PSTerm
+  says what the device offers, which of those this ssh still has, and offers to allow exactly those for this
+  connection (`KexAlgorithms=+...`), warning about weak ones. Nothing changes without your yes, and it is far
+  narrower than the *legacy algorithms* checkbox.
+- **SSH advanced** (the connection editor): the algorithm lists (key exchange, host key types, login key types,
+  ciphers, MACs), other `ssh_config` options one per line, and a remote command, for one connection or a whole
+  folder. Options that run a program on this PC (`ProxyCommand` and the like) are refused, and so is a list
+  ssh would not understand. The page also shows which `ssh.exe` is in use and its version.
 - **Quick credentials** (toolbar): named secrets, with an optional user name, that
   you can send into the terminal with one click - an enable password, say.
+- **Reconnect automatically** (SSH and Telnet, per connection): when the connection
+  drops - a reload, a flapping link - it is opened again in the same tab after 10 s,
+  up to five times, with the scrollback kept. It never tries again after the device
+  refused the login (that is how an account gets locked), after you typed `exit` or
+  `logout`, after a normal end, or when the very first connection failed.
+- **Snippets** (toolbar): named blocks of commands with `{{variables}}` that you are
+  asked for - the host name and address of a switch fresh out of its box, say. You see
+  exactly what will be typed before it is sent; a value that holds a line break is
+  refused, so a value cannot add commands. `{{name}}` and `{{host}}` come from the tab.
+- **Broadcast** (toolbar): type one line and send it to the tabs you tick - for a stack
+  or a rack of consoles. Only whole lines, only ticked and connected tabs, a tab at a
+  password prompt is skipped, and you are asked first.
 - **Auto-enable**: when the device shows its `>` prompt, send `enable` (or any
   command) after a delay and answer the password prompt - and the user name prompt,
   if the device asks for one - from a quick credential.
@@ -118,8 +165,21 @@ Save-PSTermConfigBackup -Session $s -Folder .\Backups -Name 'core-sw1'
 A command ends when the device's prompt is showing and it has gone quiet; the pager is
 dealt with; a line the device refuses is reported in the device's own words. `-Safe` arms
 `reload in N` first and cancels it only if the change left the device reachable, so a
-change that cuts the way in undoes itself. `Backups` keeps dated copies and says which lines
+change that cuts the way in undoes itself (every 20 lines add a minute to N, so a long change
+is not cut off by its own timer). `Backups` keeps dated copies and says which lines
 changed. Devices are described by a driver file (`src\Drivers\cisco-ios.json`).
+The same functions are a module for scripts and scheduled tasks, with no window:
+`Import-Module .\PSTerm.psd1` (from the install folder) loads the core and the engine, and exports `Connect-PSTermDevice`,
+`Invoke-PSTermCommand`, `Send-PSTermConfig`, `Save-PSTermConfigBackup`, the parsers (`ConvertFrom-PSTermTextFsm`,
+`ConvertFrom-PSTermCommandOutput`, the IOS ones), `Compare-PSTermConfig`, the importers and the profile store;
+`Get-Command -Module PSTerm` lists them. The window is started with `PSTerm.ps1` as before.
+A show command can also come back as a table: `Invoke-PSTermCommand $s 'show ip interface brief' -Parse` adds
+`Rows` (one object per interface, with the columns of the template) and `Template` to the result. PSTerm reads the
+TextFSM templates of the [ntc-templates](https://github.com/networktocode/ntc-templates) project (Apache 2.0,
+shipped unchanged in `src\Templates\ntc`, see the NOTICE there, never downloaded), the same ones Netmiko and Ansible use. The
+driver says which platform it is (`"platform": "cisco_ios"`); a command no template knows gives no rows, never a
+guess. `ConvertFrom-PSTermTextFsm -TemplatePath <file> -Text <text>` parses any text with any template of your own.
+
 Pasting several lines can be fed to the device a few at a time, waiting for its prompt each
 time (Settings, *Paced paste*: Off, Serial or All; and *Paste in blocks of*: line by line, 5, 10,
 20 or 50 lines). Off by default; turn it on for a console that drops characters when a block
@@ -129,7 +189,7 @@ arrives at full speed.
 
 *Plugins...* in the menu opens a window that runs a small script against many devices at
 once and shows what comes back as a table you can sort and save as CSV. Pick a plugin, fill in
-its form, pick devices (or a whole folder with the filter), and Run. Five ship with PSTerm,
+its form, pick devices (or a whole folder with the filter), and Run. Nine ship with PSTerm,
 all read-only:
 
 | Plugin | What it gives you |
@@ -139,6 +199,11 @@ all read-only:
 | Transceiver levels | light levels, temperature and voltage of optical modules, with alarm marks and a low-light check |
 | Inventory | model, serial number, software version (or one row per part) |
 | Neighbours and topology | CDP and LLDP neighbours; with several devices selected, a diagram of the links, saved as SVG or PNG |
+| Run commands | any look-only commands (`show ...`, `ping ...`) on every device; every output line is a row you can filter, sort and save; with *Split into columns* a command that has a template (about 980 for Cisco, Juniper, Arista, HP, Fortinet, Palo Alto ...) gives one row per interface, neighbor or route with a column for each field |
+| Config backup | the running configuration of each device as a dated file, with what changed since the last copy (compared by block: a `no shutdown` is named after the interface it is under, noise like clock stamps is ignored); secrets can be masked. *Compare backups...* (main menu) shows what changed between any two saved copies of a device |
+| Find an endpoint | where a MAC address, an IP address or a port description is, from the MAC and ARP tables, with uplinks told apart |
+| Config drift | the running configuration of each device right now against its newest saved copy (the ones Config backup writes): *same* or *drifted*, with the lines added and removed and the block each is in, or *no backup*; secrets are masked on both sides, nothing is saved |
+| Compliance check | the running configuration against a list of rules (HTTP server off, no default SNMP communities, ...) that you can extend |
 
 The window is opened by the **Plugins** button on the toolbar (or the menu). Its device list holds
 your saved connections and the serial ports PSTerm has detected; a port that a tab already has
@@ -148,9 +213,106 @@ Up to ten devices are asked at once (a field in the window); a device that fails
 its time limit is reported and the others carry on. A plugin is read-only because the session
 it gets refuses anything that is not a look-only command (`show`, `ping`, ...) - that check is
 in the engine, not in the plugin, so a plugin cannot reconfigure a device whatever it contains.
-It never sees a password: PSTerm logs in with the quick credential you choose and hands the
-plugin an open session. Every run leaves a log of what was sent to which device
+A plugin is not handed a password: PSTerm logs in with the quick credential you choose and hands
+the plugin an open session. That is care, not a sandbox - a plugin is PowerShell and runs with
+your Windows rights, so run only plugins you trust (one that is not shipped with PSTerm asks for
+approval of its exact files first). Every run leaves a log of what was sent to which device
 (`Logs\plugins`). Write your own: [docs/PLUGINS.md](docs/PLUGINS.md).
+
+**Device types**
+
+A connection has a *Device* setting (in the editor, under Type): *Cisco IOS / IOS XE* (the default),
+*Cisco ASA*, *VyOS*, *Juniper Junos*, *Arista EOS* or *Cisco NX-OS*. It chooses the driver (`src\Drivers\*.json`) that says what the prompts look like, how to switch
+the pager off, what an error looks like, and which commands save a configuration or undo a change. Plugins
+that read IOS output refuse a connection set up as something else, with the reason, instead of misreading it;
+*Run commands* and *Config backup* work with any device type. Rollouts use the driver of each device. A driver
+file in a `Drivers` folder next to `PSTerm.ps1` adds a type or replaces a built-in one. The ASA driver was
+written and checked against a real ASAv 9.24 in Cisco Modeling Labs: login with a user name, enable, the
+pager, errors, the "save the configuration?" question (always answered no), the rollback timer and backups.
+
+How a change is undone depends on the device, and the driver says which: IOS and the ASA are told to
+`reload in N` first; VyOS and Junos use a *commit with a timer* (`commit-confirm`, `commit confirmed`): the
+lines go into the candidate configuration, nothing is changed if a line is refused, and unless the
+commit is confirmed after the check the device takes it back by itself (VyOS reboots to its saved
+configuration). NX-OS and EOS have no such timer in their drivers yet: `-Safe` refuses with the reason,
+and a rollout needs its rollback timer switched off for them. The VyOS driver was checked against a real
+VyOS rolling release (login, a refused line, the timer left unconfirmed, a rollout with the check by a
+second login). The Junos, EOS and NX-OS drivers were written from the vendors' documentation and are
+not yet tried on a device; the NX-OS and EOS ones need an image from the vendor's site, which asks for an
+account.
+
+**Snippets that wait**
+
+A line that starts with `@` in a snippet is not sent to the device; it says what to do between the
+commands, so a snippet can do what an expect script does:
+
+```
+enable
+@wait Password:
+@secret lab enable
+@wait #
+terminal length 0
+show version
+```
+
+`@wait <pattern>` (a regular expression, matched against new output), `@timeout <seconds>` (for the waits after
+it; the default is 30), `@sleep <seconds>`, `@secret <quick credential>` (types the saved secret, which is never
+shown) and `@type <text>` (no Enter). You see all of it before it starts; a directive that is not known is an
+error before anything is typed; a wait that runs out stops the snippet and says what it waited for. *Stop the
+running snippet* is in the command palette.
+
+**Rollouts**
+
+*Rollout* on the toolbar changes many devices from one template. You write the configuration
+lines for one device with `{{variables}}`, paste a table with one line per device (a spreadsheet
+saved as CSV; a column called `Host`, `Device`, `Target` or `Name` says which connection a row is
+for), and go through three steps, each of which only unlocks when the one before it is done:
+
+1. **Make plan** - the exact lines each device would get. Nothing is touched. A cell is plain
+   text (never evaluated), a value with a line break is refused, an unknown or repeated device, a
+   missing column or a `reload`, `erase`, `delete` or `copy ... startup-config` line is a problem
+   that blocks the plan; a risky line (a VLAN removed, a management interface shut down) is a warning.
+2. **Dry run** - logs in to every device read-only, reads its configuration and says, line by line,
+   whether it is already there. Nothing is changed. A plan that passes is stamped with its hash; if the
+   template, the table or the order changes afterwards, the stamp no longer fits and the dry run has to be
+   repeated.
+3. **Apply** - only after a current dry run and a question that names the canary devices, the timer
+   and the audit log. The canary devices (the first one by default) go alone; the others start only when
+   every canary came out clean, otherwise the rollout halts and says so. Each device gets a copy of its
+   configuration, a rollback timer (`reload in N`), the lines, a check by opening a **second** session
+   (only then is the timer cancelled; if the way in is gone the device reloads to its saved
+   configuration by itself), an optional `write memory`, and a copy afterwards - the difference
+   between the two copies is what changed.
+
+Every apply writes to `Logs\audit.log` (when, who, what plan, every line sent to every device, secrets
+masked) before anything is sent; if the log cannot be written the apply does not start. The audit log
+is not switched off by any setting. Tested against real Cisco IOS XE switches in Cisco Modeling Labs
+(`tests\Run-NetLabTests.ps1`).
+
+**File transfer**
+
+*Transfer* on the toolbar sends or receives a file over a serial or Telnet connection with
+**XMODEM** (128-byte blocks with a checksum, or 1024-byte blocks with a CRC) or **YMODEM** (the name
+and exact length travel with the file). It is what moves firmware or a configuration to a switch that
+has no address yet. Start the receiving side on the device first, then start the transfer in PSTerm: it
+waits up to a minute for the device to ask. While a file moves, the screen is not updated and the
+keyboard is not used. A name sent by the device is made safe (only the last part, no device names,
+nothing outside the folder you chose), an existing file is never overwritten by YMODEM, and a transfer
+that does not finish leaves no half file behind. SSH connections are refused with the reason: the
+pseudo-console they run in changes control bytes, so use `scp` there. Checked against lrzsz
+(`sx`, `sb`, `rx`, `rb`), an independent implementation, over Telnet. A serial connection with
+XON/XOFF flow control is refused, because the driver would swallow bytes of the file; serial
+transfers themselves have not been tried on a real cable yet.
+
+**Accessibility**
+
+The toolbar, the tab strip and the terminal are painted by PSTerm, so a screen reader would see
+nothing of them by default. They now present themselves to MSAA clients (Narrator, NVDA, JAWS):
+every toolbar button has a name, a role (push, drop-down or toggle button), a state and a place and can
+be pressed; every tab says its title and whether it is selected, disconnected or has new output;
+the terminal's text can be read as its value; and every field of the dialogs carries the name of its
+label. Output that arrives is not announced as it comes (the terminal is read when asked). The
+command palette (Ctrl+Shift+P) reaches the main commands from the keyboard.
 
 **Logging**
 
@@ -199,6 +361,7 @@ the above are present.
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+Shift+1`…`9` | Go to tab |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy and paste |
+| `Ctrl` + mouse wheel / `Ctrl+0` | Text size of the tab / back to the opening size |
 | `Shift+PgUp` / `Shift+PgDn` | Scroll back |
 | `Ctrl+B` | Show or hide the session list (outside a terminal) |
 | Right-click in a terminal | Copy the selection, or paste when nothing is selected |
@@ -211,7 +374,9 @@ Pasting several lines into a terminal that has not asked for bracketed paste ask
 for confirmation first, because each line break runs a command. Turn that off with
 `"confirmMultilinePaste": false` in `Profiles\settings.json`. Control characters,
 including the escape sequence that ends a bracketed paste, are stripped from pasted
-text.
+text. A paste that contains a command that can take the device out of service
+(`reload`, `write erase`, `delete`, `no vlan`, a `shutdown` on a management interface,
+...) asks, and says which lines, even with that setting off.
 
 ---
 
@@ -232,9 +397,9 @@ deliberately are not: DPAPI ties them to the Windows account that created them, 
 copying the folder to another machine carries the connections but not the
 passwords.
 
-PSTerm does not store or send passwords today: `ssh` and the device ask in the
-terminal, and the credential store exists for a later release. Do not put a password
-in a profile's auto-input lines - that file is plain text. Use an SSH key.
+A saved password lives only in the DPAPI store (`Profiles\credentials.dat`), never in
+`profiles.json`. Do not put a password in a profile's auto-input lines - that file is
+plain text. Use an SSH key where the device allows it.
 
 `Profiles\profiles.json` is not tracked by git, since it holds your real hostnames.
 PSTerm creates a starter file on first run.
@@ -260,6 +425,7 @@ original is kept as `profiles.json.v1-backup`.
 
 ```
 PSTerm.ps1          bootstrap: find the folder, load the core, show the window
+PSTerm.psd1/.psm1   the same engine as a module, no window (Import-Module .\PSTerm.psd1)
 src/Bootstrap.ps1   compile-or-load, cached on a hash of the sources
 src/Core/           C#, compiled at runtime - the entire data path
   Vt/               parser, screen buffer, character sets, key encoding
@@ -293,9 +459,15 @@ The core must stay within **C# 5**. Windows PowerShell 5.1 compiles it through t
 powershell -NoProfile -File tests\Run-AllTests.ps1 -BothEditions
 ```
 
-Three suites: the emulator in isolation, the profile and connection layer, and
-integration tests that drive real processes and pseudo-consoles. The core is
-recompiled automatically whenever a `.cs` file changes.
+Suites: the emulator in isolation, the profile and connection layer, integration tests that
+drive real processes and pseudo-consoles, the device layer against a simulated switch, plugins,
+rollouts, file transfer over a faulty link, the window (including what a screen reader sees), and
+`tests\Run-DpiTests.ps1`, which builds the windows at several display scalings (the text size is
+multiplied with `PSTERM_UI_SCALE`) and reports captions that do not fit and windows larger than the
+screen. `tests\Run-NetLabTests.ps1` runs against the lab in `tests\Lab` (real Cisco IOS XE and ASA in
+Cisco Modeling Labs, a Linux container that speaks lrzsz). On GitHub the suites run on every push
+(`.github\workflows\tests.yml`; the window suite there is allowed to fail because a hosted runner may
+not give it a desktop). The core is recompiled automatically whenever a `.cs` file changes.
 
 Serial is the one area the tests cannot reach without hardware. Verifying it needs
 a real adapter or a `com0com` virtual pair.
@@ -315,4 +487,5 @@ the packager's own profiles or credentials. It works entirely offline.
 
 ## Licence
 
-GPLv3. See [LICENSE](LICENSE).
+GPLv3. See [LICENSE](LICENSE). The TextFSM templates in `src\Templates\ntc` are the
+ntc-templates project's, under the Apache License 2.0 (see the LICENSE and NOTICE there).

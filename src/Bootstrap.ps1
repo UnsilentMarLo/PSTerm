@@ -59,6 +59,8 @@ function Get-PSTermReferences {
         'System.Core.dll'
         'System.Drawing.dll'
         'System.Windows.Forms.dll'
+        # AccessibleObject (Accessibility.cs) exposes the IAccessible interface from this assembly.
+        'Accessibility.dll'
     )
 
     if ($PSVersionTable.PSEdition -eq 'Core') {

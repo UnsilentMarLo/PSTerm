@@ -18,7 +18,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'Connect', 'Device') { . (Join-Path $root "src\$f.ps1") }
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
 Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeIosDevice.cs')
@@ -40,9 +40,10 @@ function Assert-True { param($Condition, [string]$Because = '') if (-not $Condit
 function Assert-Equal { param($Expected, $Actual, [string]$Because = '') if ($Expected -ne $Actual) { throw "expected '$Expected' but got '$Actual' $Because" } }
 
 function New-Device {
-    param([switch]$Login, [switch]$Open)
+    param([switch]$Login, [switch]$Open, [int]$StartDelayMs = 0)
     $device = New-Object FakeIosDevice
     if ($Login) { $device.RequireLoginPassword = $true }
+    $device.StartDelayMs = $StartDelayMs      # must be known before Connect: that is when the device starts talking
     $driver = Get-PSTermDriver -Name 'cisco-ios'
     $session = New-Object PSTerm.Automation.DeviceSession($device, $driver, [PSTerm.Vt.TerminalEncoding]::Utf8)
     $session.Connect()
@@ -67,6 +68,20 @@ Test-Case 'the Cisco driver loads and carries its patterns' {
     Assert-Equal 'terminal length 0' $d.DisablePagerCommand
 }
 
+Test-Case 'IOS lines that start with a percent sign are errors, except the plain information IOS prints that way' {
+    $d = Get-PSTermDriver -Name 'cisco-ios'
+    foreach ($err in "% Invalid input detected at '^' marker.", '% Incomplete command.', '% Ambiguous command:  "sh"', '% Access denied', '% Bad IP address', "% Please answer 'yes' or 'no'.") {
+        Assert-True ($err -match $d.ErrorPattern) "not seen as an error: $err"
+    }
+    # Real IOS XE output while generating a key, and the hints that follow a weak password.
+    foreach ($info in '% The key modulus size is 2048 bits', '% Generating 2048 bit RSA keys, keys will be non-exportable...', '% Warning: Password is same as username or username reversed', "% Use 'show aaa common-criteria policy name aaa_default_policy' to view the default policy criteria", '% Key pair was generated at: 15:10:11 UTC Nov 26 2026') {
+        Assert-True ($info -notmatch $d.ErrorPattern) "seen as an error: $info"
+    }
+    # The built-in default of the core says the same, for drivers that do not name a pattern.
+    $default = (New-Object PSTerm.Automation.DeviceDriver).ErrorPattern
+    Assert-True ('% The key modulus size is 2048 bits' -notmatch $default -and '% Invalid input' -match $default) 'the default pattern differs from the driver'
+}
+
 Test-Case 'an unknown driver is refused by name' {
     $failed = $false
     try { [void](Get-PSTermDriver -Name 'no-such-vendor') } catch { $failed = $_.Exception.Message -match 'no-such-vendor' }
@@ -88,6 +103,34 @@ Test-Case 'a refused password is reported and is not tried again' {
     $problem = $t.Session.Open($null, 'wrong', 'enablepw', $true, 8000)
     Assert-True ($problem -match 'refused') "problem: '$problem'"
     Assert-Equal 1 @($t.Device.Sent).Count 'the password was sent more than once'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a device that takes seconds to check a password is waited for, not reported as refusing it' {
+    # A RADIUS or TACACS+ server in the way: the password prompt stays on the screen until the answer comes.
+    $t = New-Device -Login
+    $t.Device.AuthDelayMs = 1800
+    $problem = $t.Session.Open($null, 'loginpw', 'enablepw', $true, 15000)
+    Assert-Equal '' $problem 'a slow login was reported as a failure'
+    Assert-Equal 'Privileged' $t.Session.Mode
+    Assert-Equal 'loginpw|enable|enablepw' ($t.Device.Sent -join '|') 'a password was sent more than once'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a network device that is slow to show its first prompt is not woken with an Enter that would become an empty user name' {
+    $t = New-Device -Login -StartDelayMs 1500
+    $t.Session.WakeAfterMs = 4000; $t.Session.WakeEveryMs = 4000     # what the connection code sets for SSH and Telnet
+    $problem = $t.Session.Open($null, 'loginpw', 'enablepw', $true, 15000)
+    Assert-Equal '' $problem
+    Assert-Equal 'loginpw|enable|enablepw' ($t.Device.Sent -join '|') 'an Enter was sent before the device had said anything'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a silent serial console is still woken with an Enter after a short silence' {
+    $t = New-Device -StartDelayMs 2500                               # says nothing for a while, as a console does
+    $problem = $t.Session.Open($null, $null, $null, $false, 15000)
+    Assert-Equal '' $problem
+    Assert-True (@($t.Device.Sent) -contains '') 'the console was never woken'
     $t.Session.Dispose()
 }
 
@@ -189,6 +232,34 @@ Test-Case 'the first refused line stops the run and later lines are not sent' {
     $t.Session.Dispose()
 }
 
+Test-Case 'a device that refuses to enter configuration mode is not sent the lines, and the timer is taken off' {
+    $t = New-Device -Open
+    $t.Device.Refuse = 'configure terminal'
+    $failed = ''
+    try { [void](Send-PSTermConfig -Session $t.Session -Line @('hostname x') -Safe -RollbackMinutes 2) } catch { $failed = $_.Exception.Message }
+    Assert-True ($failed -match 'configuration mode') "no error, or the wrong one: '$failed'"
+    Assert-True ($t.Device.Sent -notcontains 'hostname x') 'the line was sent in exec mode'
+    Assert-True (-not $t.Device.ReloadArmed) 'the timer was left running'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a device that does not leave configuration mode is reported, and nothing is saved' {
+    $t = New-Device -Open
+    $t.Device.Refuse = 'end'
+    $r = Send-PSTermConfig -Session $t.Session -Line @('description x') -Save
+    Assert-True $r.StillInConfigMode 'not noticed'
+    Assert-True (-not $r.Saved) 'saved while still in configuration mode'
+    Assert-True ($r.Error -match 'configuration mode') $r.Error
+    $t.Session.Dispose()
+}
+
+Test-Case 'a blank line in a pasted block is skipped instead of refusing the whole block' {
+    $t = New-Device -Open
+    $r = Send-PSTermConfig -Session $t.Session -Line @('interface gi0/1', '', 'description x')
+    Assert-Equal 2 $r.Applied
+    $t.Session.Dispose()
+}
+
 Test-Case 'safe apply: the timer is armed, answers "no" to saving, and is cancelled when the change is fine' {
     $t = New-Device -Open
     $t.Device.Dirty = $true                         # unsaved changes make IOS ask "Save?"
@@ -198,6 +269,19 @@ Test-Case 'safe apply: the timer is armed, answers "no" to saving, and is cancel
     Assert-True (-not $t.Device.ReloadArmed) 'the timer was left running'
     Assert-True ($t.Device.Sent -contains 'no') 'the save question was not answered no'
     Assert-True ($t.Device.Sent -notcontains 'yes') 'saved without being asked to'
+    $t.Session.Dispose()
+}
+
+Test-Case 'the rollback timer outlasts a long change: every 20 lines add a minute, up to an hour' {
+    Assert-Equal 5 (Get-PSTermRollbackMinutes -Lines 3 -Requested 5)
+    Assert-Equal 5 (Get-PSTermRollbackMinutes -Lines 19 -Requested 5)
+    Assert-Equal 6 (Get-PSTermRollbackMinutes -Lines 20 -Requested 5)
+    Assert-Equal 10 (Get-PSTermRollbackMinutes -Lines 100 -Requested 5)
+    Assert-Equal 60 (Get-PSTermRollbackMinutes -Lines 5000 -Requested 5)
+    $t = New-Device -Open
+    $lines = @(1..45 | ForEach-Object { "description line $_" })
+    $r = Send-PSTermConfig -Session $t.Session -Line (@('interface gi0/1') + $lines) -Safe -RollbackMinutes 3 -Verify { $true }
+    Assert-Equal 5 $r.RollbackMinutes 'the timer was not lengthened for 46 lines'
     $t.Session.Dispose()
 }
 
@@ -319,6 +403,32 @@ Test-Case 'a paced paste in blocks sends a block together and waits for the devi
     $t.Session.Dispose()
 }
 
+Test-Case 'a log message of the device''s own, in any of its usual forms, does not stall a paced paste' {
+    $forms = @(
+        '*Nov 18 16:20:53.817: %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to up',
+        '000123: *Nov 18 2026 16:20:53.817 UTC: %SYS-5-CONFIG_I: Configured from console by console',
+        'Nov 18 16:20:53 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface Vlan1, changed state to up',
+        '*Mar  1 00:01:02.003: %SYS-5-RESTART: System restarted',
+        '%LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down'
+    )
+    foreach ($form in $forms) {
+        $t = New-PasteSession
+        $t.Device.MessageText = $form
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $t.Session.SendPaced("show version`rmsg`rshow version`rshow version`r")
+        Wait-NotPacing $t.Session 30000
+        Assert-Equal 4 @($t.Device.Sent).Count "lines that arrived for: $form"
+        Assert-True ($sw.Elapsed.TotalSeconds -lt 12) "the paste waited $([int]$sw.Elapsed.TotalSeconds) s behind: $form"
+        $t.Session.Dispose()
+    }
+}
+
+Test-Case 'the noise pattern recognises the forms of a log line, and not ordinary output' {
+    $rx = New-Object System.Text.RegularExpressions.Regex((New-Object PSTerm.Automation.DeviceDriver).NoisePattern)
+    foreach ($yes in '*Nov 18 16:20:53.817: %SYS-5-X: y', '000123: *Nov 18 2026 16:20:53.817 UTC: %SYS-5-X: y', 'Nov 18 16:20:53 CET: %LINK-3-UPDOWN: x', '*.Nov 18 16:20:53.817: %X-1-Y: z', '%LINK-3-UPDOWN: x', '*** shutdown ***') { Assert-True $rx.IsMatch($yes) "not recognised: $yes" }
+    foreach ($no in 'sw1#show version', 'Cisco IOS Software, Version 15.2(7)E3', 'Nov 18 is a date', '% Invalid input detected at marker.', 'GigabitEthernet0/1 is up') { Assert-True (-not $rx.IsMatch($no)) "taken for noise: $no" }
+}
+
 Test-Case 'a block size of zero or less means line by line' {
     $t = New-PasteSession
     $t.Session.SendPaced("show version`rslow`rshow version`r", 0)
@@ -385,6 +495,19 @@ try {
         Assert-True $raw 'SendRaw worked'
         $t.Session.Dispose()
     }
+    Test-Case 'read-only is decided by what is allowed, so abbreviations and control characters do not get through' {
+        $t = New-Device -Open
+        $s = $t.Session
+        foreach ($bad in 'show version | redi flash:x', 'show version | red flash:x', 'show version | t flash:x', 'show version | a flash:x',
+                         'show run | include x | redirect flash:y', 'show run |redirect flash:y', "show version$([char]8)$([char]8)reload",
+                         "show version$([char]127)x", "show$([char]9)version", "show version$([char]0x0430)", 'show version |', 'show run | format flash:x') {
+            Assert-True (-not $s.CommandIsReadOnly($bad)) "'$bad' counted as read-only"
+        }
+        foreach ($good in 'show version', 'sh run | i hostname', 'show run | section interface', 'show run | exclude !', 'show run | begin line', 'show run | count', 'show run | inc a | exc b', 'ping 10.1.1.1', 'traceroute 10.1.1.1', 'terminal length 0', 'dir flash:') {
+            Assert-True ($s.CommandIsReadOnly($good)) "'$good' was not accepted"
+        }
+        $s.Dispose()
+    }
     Test-Case 'a session that is not read-only still sends everything' {
         $t = New-Device -Open
         Assert-True (-not $t.Session.ReadOnly) 'it was read-only'
@@ -412,6 +535,14 @@ try {
         $t.Session.Dispose()
     }}
 finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+
+. (Join-Path $PSScriptRoot 'Fixtures\CommitModelTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\TextFsmTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\SshNegotiationTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\ConfigDiffTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\ImportTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\HostKeyChangeTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\ModuleTests.ps1')
 
 Write-Host ""
 Write-Host ("-" * 60)

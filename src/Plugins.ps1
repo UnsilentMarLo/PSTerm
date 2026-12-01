@@ -17,12 +17,15 @@
             [int]$MinErrors = 1
         )
 
-    What keeps a plugin honest:
-      * The session is read-only. The engine itself refuses any command that is not a
-        look-only command (show, ping, traceroute, ...), so a script cannot reconfigure a
-        device whatever it contains.
-      * The script never sees a password. The host resolves the quick credentials, logs in,
-        and hands the script an open session.
+    What the host does for a plugin (and what it does not):
+      * The session is read-only. The engine itself refuses any command that is not on its
+        list of look-only commands (show, ping, traceroute, ...), so a script cannot
+        reconfigure a device whatever it contains.
+      * The script is not handed a password: the host resolves the quick credentials, logs in
+        and gives the script an open session, and the secret store is not loaded into the
+        plugin's runspace. That keeps a careless script from touching a password. It is NOT a
+        sandbox: a plugin is PowerShell and runs with your Windows rights, so it could still read
+        your files or reach the network. Run only plugins you have read or that you trust.
       * A plugin that is not shipped with PSTerm runs only after the user has approved that
         exact version of it (a hash of its files); a change asks again.
       * Every run writes a log of what was sent to which device.
@@ -164,7 +167,10 @@ function Get-PSTermPlugin {
                 if ($m.PSObject.Properties['enter']) { $p.Enter = [bool]$m.enter }
                 if ($m.PSObject.Properties['timeoutSec'] -and $m.timeoutSec) { $p.TimeoutSec = [int]$m.timeoutSec }
                 if ($m.PSObject.Properties['topology']) { $p.Topology = [bool]$m.topology }
-                if ($m.PSObject.Properties['driver'] -and $m.driver) { $p.Driver = [string]$m.driver }
+                if ($m.PSObject.Properties['driver'] -and $m.driver) {
+                    $p.Driver = [string]$m.driver
+                    if ($p.Driver -notmatch '^[A-Za-z0-9_-]+$') { throw "The driver name '$($p.Driver)' may only hold letters, digits, - and _." }
+                }
                 $scriptName = $(if ($m.PSObject.Properties['script'] -and $m.script) { [string]$m.script } else { 'main.ps1' })
                 if ($scriptName -match '[\\/]|\.\.') { throw "The script name '$scriptName' must be a file in the plugin's own folder." }
                 $p.ScriptPath = Join-Path $dir.FullName $scriptName
@@ -227,7 +233,7 @@ function Approve-PSTermPlugin {
     $dir = Split-Path -Parent $path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $json = [pscustomobject]@{ approved = [pscustomobject]$approved } | ConvertTo-Json -Depth 4
-    [System.IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding($false)))
+    Write-PSTermFileAtomic -Path $path -Text $json
 }
 
 # =============================================================================
@@ -241,7 +247,9 @@ param($Ctx)
 $ErrorActionPreference = 'Stop'
 $session = $null
 try {
-    $Ctx.StartTick = [Environment]::TickCount
+    # Stop was pressed while this device was still waiting for a free worker: it never starts.
+    if ($Ctx.Cancelled) { $Ctx.Status = 'Cancelled'; return }
+    $Ctx.StartTick = [long]([System.Diagnostics.Stopwatch]::GetTimestamp() / ([System.Diagnostics.Stopwatch]::Frequency / 1000.0))
     $Ctx.Status = 'Running'
 
     if ($Ctx.Factory) { $session = & ([scriptblock]::Create($Ctx.Factory)) $Ctx.Profile $Ctx.Login $Ctx.Driver }
@@ -252,7 +260,11 @@ try {
     # Whatever opened it: from here on it only looks.
     $session.MakeReadOnly()
     $Ctx.Session = $session
+    # The login (and its password) has done its job; the script has no use for it.
+    $Ctx.Login = $null
 
+    # The plugin's own folder, for a script that ships a data file next to itself (rules, templates).
+    $PSTermPluginFolder = $Ctx.PluginFolder
     $script = [scriptblock]::Create($Ctx.ScriptText)
     $splat = @{}
     foreach ($k in @($Ctx.Parameter.Keys)) { $splat[$k] = $Ctx.Parameter[$k] }
@@ -262,7 +274,10 @@ try {
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($o in @(& $script @splat)) {
         if ($null -eq $o) { continue }
-        $flat = [ordered]@{}
+        # The device's name goes in front of every row here, on the worker's own thread, so that the
+        # window's thread only has to join the lists when the run ends. A row that has a Target
+        # column of its own replaces this one, as it always did.
+        $flat = [ordered]@{ Target = [string]$Ctx.TargetInfo.Name }
         if ($o -is [string] -or $o -is [ValueType]) { $flat['Value'] = $o }
         else {
             foreach ($prop in $o.PSObject.Properties) {
@@ -286,7 +301,7 @@ finally {
         try { $Ctx.Commands = $session.SentCommands } catch { }
         try { $session.Dispose() } catch { }
     }
-    $Ctx.EndTick = [Environment]::TickCount
+    $Ctx.EndTick = [long]([System.Diagnostics.Stopwatch]::GetTimestamp() / ([System.Diagnostics.Stopwatch]::Frequency / 1000.0))
     $Ctx.Finished = $true
 }
 '@
@@ -295,13 +310,18 @@ function Get-PSTermWorkerFunctions {
     <#
     .SYNOPSIS
         The functions the worker threads need: everything PSTerm loaded from its src folder
-        except the window code and the plugin host itself.
+        except the window code, the plugin host itself, and the code that reads or writes the
+        secret store, the settings and the connection file.
     #>
     $src = $PSScriptRoot
     foreach ($f in (Get-ChildItem Function:\ | Where-Object { $_.ScriptBlock -and $_.ScriptBlock.File })) {
         $file = $f.ScriptBlock.File
         if (-not $file.StartsWith($src, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-        if ($file -match '[\\/]Ui[\\/]' -or (Split-Path -Leaf $file) -eq 'Plugins.ps1') { continue }
+        # A plain helper that sits in the store's file: Connect-PSTermDevice copies the profile with it (-AcceptHostKey).
+        if ($f.Name -eq 'Copy-PSTermObject') { $f; continue }
+        if ($file -match '[\\/]Ui[\\/]' -or (Split-Path -Leaf $file) -in @('Plugins.ps1', 'RolloutRun.ps1', 'Secrets.ps1', 'Store.ps1', 'Importers.ps1', 'Settings.ps1')) { continue }
+        # The host has already logged in; a plugin has no business with the stores either.
+        if ($f.Name -match '^(Save|Import)-PSTermProfiles$|^Resolve-PSTerm(Device)?Login$') { continue }
         $f
     }
 }
@@ -309,10 +329,15 @@ function Get-PSTermWorkerFunctions {
 function ConvertTo-PSTermPluginValue {
     param($Spec, $Value)
     switch ($Spec.Kind) {
-        'check' { return [bool]$Value }
+        'check' {
+            # The word "false" is a string, and a non-empty string is $true to [bool]: read it as a word.
+            if ($Value -is [string]) { return ($Value.Trim() -notmatch '^(|0|false|no|off)$') }
+            return [bool]$Value
+        }
         'number' {
             if ($null -eq $Value -or "$Value" -eq '') { return $Spec.Default }
-            return $(if ($Spec.Type -in @([double], [single], [decimal])) { [double]$Value } else { [int]$Value })
+            if ($Spec.Type -in @([double], [single], [decimal])) { return [double]$Value }
+            return $(if ($Spec.Type -eq [long]) { [long]$Value } else { [int]$Value })
         }
         'lines' {
             if ($Value -is [array]) { return @($Value | ForEach-Object { [string]$_ }) }
@@ -354,12 +379,22 @@ function Start-PSTermPluginRun {
     if ($Plugin.Problem) { throw "The plugin '$($Plugin.Title)' cannot run: $($Plugin.Problem)" }
     if ($Plugin.Access -ne 'read') { throw "The plugin '$($Plugin.Title)' wants '$($Plugin.Access)' access; only read-only plugins can run." }
     if (-not (Test-PSTermPluginApproved -Plugin $Plugin -Root $Root)) { throw "The plugin '$($Plugin.Title)' has not been approved." }
+    # What was approved is what is on disk right now, not what was there when the list was built.
+    if (-not $Plugin.Builtin -and (Get-PSTermPluginHash -Folder $Plugin.Folder) -ne $Plugin.Hash) {
+        throw "The files of the plugin '$($Plugin.Title)' changed after it was loaded. Open the plugin window again and approve it again."
+    }
     if (@($Target).Count -eq 0) { throw 'No devices were chosen.' }
 
     # Parameters: the script's defaults, then what the caller gave, coerced to the declared types.
     $values = @{}
     foreach ($spec in ($Plugin.Parameters | Where-Object { -not $_.Reserved })) {
-        if ($Parameter.ContainsKey($spec.Name)) { $values[$spec.Name] = ConvertTo-PSTermPluginValue -Spec $spec -Value $Parameter[$spec.Name] }
+        if ($Parameter.ContainsKey($spec.Name)) {
+            $values[$spec.Name] = ConvertTo-PSTermPluginValue -Spec $spec -Value $Parameter[$spec.Name]
+            # A text box left empty arrives as '' - which is an answer to the binder, but not to the user.
+            if ($spec.Mandatory -and $spec.Kind -in @('text', 'lines', 'choice') -and -not (@($values[$spec.Name]) -join '').Trim()) {
+                throw "The parameter '$($spec.Label)' is required."
+            }
+        }
         elseif ($spec.Mandatory -and $null -eq $spec.Default) { throw "The parameter '$($spec.Label)' is required." }
     }
     foreach ($key in $Parameter.Keys) {
@@ -367,7 +402,10 @@ function Start-PSTermPluginRun {
     }
 
     $timeout = $(if ($TimeoutSec -gt 0) { $TimeoutSec } else { $Plugin.TimeoutSec })
-    $driver = Get-PSTermDriver -Name $Plugin.Driver -Root $Root
+    # A plugin names the driver it was written for ('any' = it works with whatever the device is); a device set up as
+    # something else is refused, because the parsers would read another family's output as if it were IOS.
+    $drivers = @{}
+    $getDriver = { param($n) if (-not $drivers.ContainsKey($n)) { $drivers[$n] = Get-PSTermDriver -Name $n -Root $Root }; $drivers[$n] }.GetNewClosure()
     $scriptText = [System.IO.File]::ReadAllText($Plugin.ScriptPath)
     $wantsTarget = [bool]($Plugin.Parameters | Where-Object { $_.Name -eq 'Target' })
 
@@ -375,6 +413,8 @@ function Start-PSTermPluginRun {
     foreach ($fn in (Get-PSTermWorkerFunctions)) {
         $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fn.Name, $fn.ScriptBlock.ToString())))
     }
+    # The functions are made again from their text, so they cannot find the src folder (the templates are there) by themselves.
+    $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry('PSTermSourceRoot', $PSScriptRoot, 'The src folder of PSTerm')))
     $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Min($ThrottleLimit, [Math]::Max(1, @($Target).Count)), $iss, $Host)
     $pool.Open()
 
@@ -391,12 +431,19 @@ function Start-PSTermPluginRun {
         catch { $job.Status = 'Failed'; $job.Error = $_.Exception.Message; $job.Done = $true; continue }
 
         $address = Get-PSTermProfileTarget -Profile $profile
+        $preset = Get-PSTermProfilePreset -Profile $profile
+        if ($Plugin.Driver -ne 'any' -and $preset -ne $Plugin.Driver) {
+            $job.Status = 'Failed'; $job.Done = $true
+            $job.Error = "The plugin '$($Plugin.Title)' is written for '$($Plugin.Driver)' devices, but this connection is set up as '$preset'. Change the device type of the connection, or use a plugin made for it."
+            continue
+        }
+        $driver = & $getDriver $(if ($Plugin.Driver -eq 'any') { $preset } else { $Plugin.Driver })
         $ctx = [hashtable]::Synchronized(@{
             Profile = $profile; Login = $login; Driver = $driver; Enter = [bool]$Plugin.Enter
             AcceptHostKey = [bool]$AcceptHostKey; ConnectTimeoutSec = [Math]::Min(60, $timeout)
-            Factory = $SessionFactory; ScriptText = $scriptText; Parameter = $values; WantsTarget = $wantsTarget
+            Factory = $SessionFactory; ScriptText = $scriptText; PluginFolder = [string]$Plugin.Folder; Parameter = $values; WantsTarget = $wantsTarget
             TargetInfo = [pscustomobject]@{ Name = [string]$profile.name; Address = [string]$address; Type = [string]$profile.type }
-            Status = 'Queued'; StartTick = 0; EndTick = 0; Finished = $false; Error = ''
+            Status = 'Queued'; StartTick = 0; EndTick = 0; Finished = $false; Error = ''; Cancelled = $false
             Rows = @(); Commands = @(); Session = $null
         })
         $ps = [powershell]::Create()
@@ -424,19 +471,26 @@ function Update-PSTermPluginRun {
     param([Parameter(Mandatory)]$Run)
 
     if ($Run.Done) { return $Run }
-    $now = [Environment]::TickCount
+    $now = [long]([System.Diagnostics.Stopwatch]::GetTimestamp() / ([System.Diagnostics.Stopwatch]::Frequency / 1000.0))
 
     foreach ($job in $Run.Jobs) {
         if ($job.Done) { continue }
         $ctx = $job.Ctx
 
+        # A device that finished before it was stopped has finished: its rows are kept.
+        $finished = ($job.Handle.IsCompleted -or $ctx.Finished)
         $stopIt = $null
-        if ($Run.Cancelled) { $stopIt = 'Cancelled' }
-        elseif ($ctx.Status -eq 'Running' -and -not $ctx.Finished -and ($now - $ctx.StartTick) -gt ($Run.TimeoutSec * 1000)) { $stopIt = 'TimedOut' }
+        if ($finished) { }
+        elseif ($Run.Cancelled) { $stopIt = 'Cancelled' }
+        elseif ($ctx.Status -eq 'Running' -and ($now - $ctx.StartTick) -gt ($Run.TimeoutSec * 1000)) { $stopIt = 'TimedOut' }
 
         if ($stopIt) {
-            # Letting go of the session wakes a script that is blocked waiting for the device.
+            # A device still queued behind the busy workers must not start after all.
+            $ctx.Cancelled = $true
+            # What was sent is read before the session is let go of (the worker's own list comes too late).
+            # Letting go wakes a script that is blocked waiting for the device.
             # Nothing here may wait: this runs on the window's thread.
+            try { $s = $ctx.Session; if ($s) { $ctx.Commands = $s.SentCommands } } catch { }
             try { $s = $ctx.Session; if ($s) { $s.Abandon() } } catch { }
             $job.Status = $stopIt
             $job.Error = $(if ($stopIt -eq 'TimedOut') { "It took longer than $($Run.TimeoutSec) seconds." } else { 'Stopped.' })
@@ -446,9 +500,9 @@ function Update-PSTermPluginRun {
             continue
         }
 
-        if ($job.Handle.IsCompleted -or $ctx.Finished) {
+        if ($finished) {
             try { [void]$job.PS.EndInvoke($job.Handle) } catch { if (-not $ctx.Error) { $ctx.Error = $_.Exception.Message; $ctx.Status = 'Failed' } }
-            $job.Status = $(if ($ctx.Status -eq 'OK') { 'OK' } else { 'Failed' })
+            $job.Status = $(if ($ctx.Status -eq 'OK') { 'OK' } elseif ($ctx.Status -eq 'Cancelled') { 'Cancelled' } else { 'Failed' })
             $job.Error = [string]$ctx.Error
             $job.Rows = @($ctx.Rows)
             $job.Commands = @($ctx.Commands)
@@ -459,15 +513,9 @@ function Update-PSTermPluginRun {
 
     if (@($Run.Jobs | Where-Object { -not $_.Done }).Count -gt 0) { return $Run }
 
-    # Everything is finished: put the rows together and write the log.
+    # Everything is finished: join the lists (the rows were finished by the workers) and write the log.
     $rows = New-Object System.Collections.Generic.List[object]
-    foreach ($job in $Run.Jobs) {
-        foreach ($row in $job.Rows) {
-            $flat = [ordered]@{ Target = $job.Target }
-            foreach ($prop in $row.PSObject.Properties) { $flat[$prop.Name] = $prop.Value }
-            $rows.Add([pscustomobject]$flat)
-        }
-    }
+    foreach ($job in $Run.Jobs) { if (@($job.Rows).Count -gt 0) { $rows.AddRange([object[]]@($job.Rows)) } }
     $Run.Rows = $rows.ToArray()
     $Run.Hosts = @($Run.Jobs | ForEach-Object {
         [pscustomobject][ordered]@{ Target = $_.Target; Status = $_.Status; Rows = @($_.Rows).Count; Seconds = $_.Seconds; Error = $_.Error }
@@ -477,7 +525,8 @@ function Update-PSTermPluginRun {
 
     Close-PSTermPluginRunPool -Run $Run
 
-    try { $Run.LogPath = Write-PSTermPluginLog -Run $Run } catch { }
+    try { $Run.LogPath = Write-PSTermPluginLog -Run $Run }
+    catch { $Run | Add-Member -NotePropertyName LogError -NotePropertyValue $_.Exception.Message -Force }
     $Run
 }
 
@@ -570,14 +619,17 @@ function Write-PSTermPluginLog {
 
     $dir = $Run.LogFolder
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    $path = Join-Path $dir ("{0}-{1}.log" -f $Run.Started.ToString('yyyyMMdd-HHmmss'), ($Run.Plugin.Id -replace '[^\w\-]', '_'))
+    $path = Join-Path $dir ("{0}-{1}.log" -f $Run.Started.ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture), ($Run.Plugin.Id -replace '[^\w\-]', '_'))
 
+    # A rollout sends configuration, and a secret in it must not land in a log file in the clear.
+    $mask = [bool]($Run.Plugin.PSObject.Properties['MaskLog'] -and $Run.Plugin.MaskLog)
     $out = New-Object System.Collections.Generic.List[string]
     $out.Add("Plugin    : $($Run.Plugin.Title) ($($Run.Plugin.Id)) version $($Run.Plugin.Version)")
     $out.Add("Files     : sha256 $($Run.Plugin.Hash)")
-    $out.Add("Access    : $($Run.Plugin.Access) (the session refuses anything that is not a look-only command)")
-    $out.Add("Started   : $($Run.Started.ToString('yyyy-MM-dd HH:mm:ss'))   by $($env:USERNAME) on $($env:COMPUTERNAME)")
-    $out.Add("Finished  : $($Run.Finished.ToString('yyyy-MM-dd HH:mm:ss'))")
+    $accessNote = $(if ($Run.Plugin.PSObject.Properties['AccessNote']) { [string]$Run.Plugin.AccessNote } else { 'the session refuses anything that is not a look-only command' })
+    $out.Add("Access    : $($Run.Plugin.Access) ($accessNote)")
+    $out.Add("Started   : $($Run.Started.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))   by $($env:USERNAME) on $($env:COMPUTERNAME)")
+    $out.Add("Finished  : $($Run.Finished.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))")
     $pairs = @()
     foreach ($key in @($Run.Parameter.Keys | Sort-Object)) { $pairs += ('{0}={1}' -f $key, $Run.Parameter[$key]) }
     $out.Add('Parameters: ' + ($pairs -join '; '))
@@ -585,8 +637,8 @@ function Write-PSTermPluginLog {
     $out.Add('')
     foreach ($job in $Run.Jobs) {
         $out.Add("[$($job.Status)] $($job.Target)   $($job.Seconds) s   $(@($job.Rows).Count) rows")
-        if ($job.Error) { $out.Add("    error: $($job.Error)") }
-        foreach ($c in $job.Commands) { $out.Add("    > $c") }
+        if ($job.Error) { $out.Add("    error: $(if ($mask) { (@(Protect-PSTermConfigText -Line @([string]$job.Error)))[0] } else { $job.Error })") }
+        foreach ($c in $job.Commands) { $out.Add("    > $(if ($mask) { (@(Protect-PSTermConfigText -Line @([string]$c)))[0] } else { $c })") }
     }
     [System.IO.File]::WriteAllLines($path, $out, (New-Object System.Text.UTF8Encoding($false)))
     $path

@@ -201,8 +201,11 @@ namespace PSTerm.Render
         private bool _selecting;
         private bool _hasSelection;
         private bool _rectangularSelection;
-        private int _selAnchorAbs, _selAnchorCol;
-        private int _selEndAbs, _selEndCol;
+        // The selection's rows are "keys": a buffer row plus the number of lines the buffer has dropped from the
+        // top so far. A row's key stays the same while the buffer scrolls and evicts old lines (a plain row
+        // index would move by one for every line that scrolls off, and the selection with it).
+        private long _selAnchorKey; private int _selAnchorCol;
+        private long _selEndKey; private int _selEndCol;
 
         // ---- cursor ---------------------------------------------------------
         private bool _cursorOn = true;
@@ -367,6 +370,8 @@ namespace PSTerm.Render
         }
         public TerminalEmulator Terminal { get { return _term; } }
 
+        protected override AccessibleObject CreateAccessibilityInstance() { return new TerminalAccessible(this); }
+
         /// <summary>Lock this around any access to the emulator from another thread.</summary>
         public object SyncRoot { get { return _sync; } }
 
@@ -418,8 +423,14 @@ namespace PSTerm.Render
         public bool HasSelection { get { return _hasSelection; } }
 
         /// <summary>Feed decoded characters from the transport. Safe to call from any thread.</summary>
+        private long _bytesFed;
+
+        /// <summary>How much text has been fed in so far. A tab in the background is "active" when this has moved.</summary>
+        public long BytesFed { get { return System.Threading.Interlocked.Read(ref _bytesFed); } }
+
         public void Feed(char[] buffer, int offset, int count)
         {
+            System.Threading.Interlocked.Add(ref _bytesFed, count);
             lock (_sync)
             {
                 long before = _term.Primary.ScrolledLines;
@@ -431,6 +442,7 @@ namespace PSTerm.Render
 
         public void Feed(string text)
         {
+            System.Threading.Interlocked.Add(ref _bytesFed, text.Length);
             lock (_sync)
             {
                 long before = _term.Primary.ScrolledLines;
@@ -468,6 +480,7 @@ namespace PSTerm.Render
         {
             if (font == null) return;
 
+            if (!_zooming) _baseSize = font.Size;
             DisposeFonts();
             _font = font;
             _metricsValid = false;
@@ -478,6 +491,68 @@ namespace PSTerm.Render
             MeasureCell();
             RecalculateGrid();
             InvalidateAll();
+        }
+
+        // ---- zoom (Ctrl + mouse wheel, Ctrl+0) ---------------------------------------------------------
+        // Per tab and not saved: the connection's own size comes back with Ctrl+0. Making a new font and
+        // measuring the grid is not cheap on a high-DPI display, so a burst of wheel clicks is one change.
+
+        public const float MinFontSize = 6f;
+        public const float MaxFontSize = 40f;
+
+        public static float ClampFontSize(float size)
+        {
+            if (size < MinFontSize) return MinFontSize;
+            if (size > MaxFontSize) return MaxFontSize;
+            return size;
+        }
+
+        private float _baseSize;          // the size SetFont was last given from outside: what Ctrl+0 returns to
+        private float _wantedSize;        // the size waiting for the timer
+        private bool _zooming;
+        private System.Windows.Forms.Timer _zoomTimer;
+
+        public float FontSize { get { return _font == null ? 0f : _font.Size; } }
+
+        /// <summary>Make the text larger or smaller by points (applied a moment later, once per burst).</summary>
+        public void ZoomFont(float points)
+        {
+            if (_font == null) return;
+            if (_wantedSize <= 0f) _wantedSize = _font.Size;
+            _wantedSize = ClampFontSize(_wantedSize + points);
+            StartZoomTimer();
+        }
+
+        /// <summary>Back to the size the connection was opened with.</summary>
+        public void ResetZoom()
+        {
+            if (_font == null || _baseSize <= 0f) return;
+            _wantedSize = _baseSize;
+            StartZoomTimer();
+        }
+
+        private void StartZoomTimer()
+        {
+            if (_zoomTimer == null)
+            {
+                _zoomTimer = new System.Windows.Forms.Timer();
+                _zoomTimer.Interval = 120;
+                _zoomTimer.Tick += delegate { _zoomTimer.Stop(); ApplyZoom(); };
+            }
+            _zoomTimer.Stop();
+            _zoomTimer.Start();
+        }
+
+        /// <summary>Apply a pending zoom now (the timer does this; tests call it instead of waiting).</summary>
+        public void ApplyZoom()
+        {
+            float size = _wantedSize;
+            _wantedSize = 0f;
+            if (_font == null || size <= 0f || Math.Abs(size - _font.Size) < 0.01f) return;
+            Font bigger = new Font(_font.FontFamily, size, _font.Style, _font.Unit);
+            _zooming = true;
+            try { SetFont(bigger); }
+            finally { _zooming = false; }
         }
 
         public Font TerminalFont { get { return _font; } }
@@ -544,6 +619,12 @@ namespace PSTerm.Render
             }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
+        }
+
+        /// <summary>Input the terminal makes up itself (mouse and focus reports): not typing.</summary>
+        private void RaiseReport(string text)
+        {
+            RaiseInput(text, false, true);
         }
 
         private void RaiseInput(string text)
@@ -674,7 +755,7 @@ namespace PSTerm.Render
             lock (_sync)
             {
                 changed = (cols != _term.Cols || rows != _term.Rows);
-                if (changed) _term.Resize(cols, rows);
+                if (changed) { _term.Resize(cols, rows); _hasSelection = false; }   // resizing moves lines in and out of the history
             }
 
             if (changed)
@@ -782,6 +863,13 @@ namespace PSTerm.Render
         {
             base.OnMouseWheel(e);
 
+            // Ctrl + wheel changes the text size, whatever the program in the terminal has asked for.
+            if ((Control.ModifierKeys & System.Windows.Forms.Keys.Control) != 0 && e.Delta != 0)
+            {
+                ZoomFont(e.Delta > 0 ? 1f : -1f);
+                return;
+            }
+
             bool mouseReported;
             lock (_sync) { mouseReported = _term.Mouse != MouseMode.Off; }
 
@@ -809,7 +897,7 @@ namespace PSTerm.Render
             if (!TryHitTest(e.Location, out col, out row)) return;
             string seq = KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, button, true,
                                                 col, row, CurrentModifiers());
-            RaiseInput(seq);
+            RaiseInput(seq, false, true);
         }
 
         // =====================================================================
@@ -1025,6 +1113,41 @@ namespace PSTerm.Render
             }
         }
 
+        // ---- keyword highlighting -------------------------------------------------------------------
+
+        private Highlighter _highlighter;
+        private int[] _rowMap = new int[0];
+        private bool _rowHasHits;
+        private char[] _rowChars = new char[0];
+
+        /// <summary>The highlight rules in use (null or empty for none). Painted over the text, never stored in it.</summary>
+        public void SetHighlights(System.Collections.Generic.IList<HighlightRule> rules)
+        {
+            Highlighter h = (rules == null || rules.Count == 0) ? null : new Highlighter(rules);
+            if (h != null && h.Count == 0) h = null;
+            _highlighter = h;
+            _rowHasHits = false;
+            InvalidateAll();
+        }
+
+        /// <summary>Patterns that could not be used, from the last SetHighlights.</summary>
+        public string[] HighlightErrors { get { Highlighter h = _highlighter; return h == null ? new string[0] : h.Errors; } }
+
+        private void MapHighlights(Line line, int cols)
+        {
+            _rowHasHits = false;
+            Highlighter h = _highlighter;
+            // A full-screen program (vi, a pager, top) draws its own colours.
+            if (h == null || _term.IsAlternateScreen) return;
+            if (_rowMap.Length < cols) { _rowMap = new int[cols]; _rowChars = new char[cols]; }
+            for (int i = 0; i < cols; i++)
+            {
+                char ch = line.Cells[i].Ch;
+                _rowChars[i] = (ch == '\0' || (line.Cells[i].Flags & CellFlags.WideTrail) != 0) ? ' ' : ch;
+            }
+            _rowHasHits = h.Map(new string(_rowChars, 0, cols), _rowMap);
+        }
+
         private void RenderRow(Graphics g, int row, int abs, Line line, int cols, bool reversed)
         {
             int y = row * _cellHeight;
@@ -1034,6 +1157,8 @@ namespace PSTerm.Render
                 g.FillRectangle(GetBrush(_palette.Background), 0, y, ClientSize.Width, _cellHeight);
                 return;
             }
+
+            MapHighlights(line, cols);
 
             // Pass 1: backgrounds, merged into runs.
             int c = 0;
@@ -1176,6 +1301,13 @@ namespace PSTerm.Render
             Cell cell = line.Cells[col];
             _palette.Resolve(cell, reversed, out fore, out back);
 
+            if (_rowHasHits && col < _rowMap.Length && _rowMap[col] >= 0)
+            {
+                HighlightRule rule = _highlighter.Rule(_rowMap[col]);
+                if (!rule.Fore.IsEmpty) fore = rule.Fore;
+                if (!rule.Back.IsEmpty) back = rule.Back;
+            }
+
             if (_hasSelection && IsSelected(abs, col))
             {
                 back = _palette.SelectionBackground;
@@ -1207,7 +1339,16 @@ namespace PSTerm.Render
             {
                 // Unfocused terminals show a hollow box, the xterm convention, so it
                 // is obvious at a glance which pane has the keyboard.
-                g.DrawRectangle(GetPen(_palette.CursorColor), x, y, _cellWidth - 1, _cellHeight - 1);
+                // Four strips strictly inside the cell. A GDI+ pen centres its line on the edge it
+                // is given, so an outline drawn as a rectangle spills a pixel row into the line
+                // above and the column to the left, and what spills is never repainted when the
+                // cursor moves away: it was left behind as a short line at the start of the row.
+                Brush edge = GetBrush(_palette.CursorColor);
+                int w = Math.Max(1, _cellHeight / 18);
+                g.FillRectangle(edge, x, y, _cellWidth, w);
+                g.FillRectangle(edge, x, y + _cellHeight - w, _cellWidth, w);
+                g.FillRectangle(edge, x, y, w, _cellHeight);
+                g.FillRectangle(edge, x + _cellWidth - w, y, w, _cellHeight);
                 return;
             }
 
@@ -1240,7 +1381,7 @@ namespace PSTerm.Render
             _cursorOn = true;
             bool report;
             lock (_sync) { report = _term.FocusReporting; }
-            if (report) RaiseInput("\x1b[I");
+            if (report) RaiseInput("\x1b[I", false, true);
             InvalidateCursorRow();
         }
 
@@ -1250,7 +1391,7 @@ namespace PSTerm.Render
             _hostFocused = false;
             bool report;
             lock (_sync) { report = _term.FocusReporting; }
-            if (report) RaiseInput("\x1b[O");
+            if (report) RaiseInput("\x1b[O", false, true);
             InvalidateCursorRow();
         }
 
@@ -1287,6 +1428,12 @@ namespace PSTerm.Render
 
             TermModifiers mods = CurrentModifiers();
 
+            // Ctrl+0: the text size the connection was opened with (nothing useful would reach the device).
+            if (mods == TermModifiers.Control && (e.KeyCode == System.Windows.Forms.Keys.D0 || e.KeyCode == System.Windows.Forms.Keys.NumPad0))
+            {
+                ResetZoom(); e.Handled = true; e.SuppressKeyPress = true; return;
+            }
+
             // Local editing shortcuts, claimed before the device sees them.
             if ((mods & TermModifiers.Control) != 0 && (mods & TermModifiers.Shift) != 0)
             {
@@ -1313,6 +1460,18 @@ namespace PSTerm.Render
                 }
             }
 
+            // The Cisco abort key is Ctrl+Shift+6, which sends Ctrl+^ (0x1E). On a keyboard where
+            // ^ is not Shift+6 (German, French...) Windows never produces that character, so the
+            // key is recognised by its position: Ctrl plus the 6 key, shifted or not.
+            if ((mods & TermModifiers.Control) != 0 && (mods & TermModifiers.Alt) == 0 && e.KeyCode == System.Windows.Forms.Keys.D6)
+            {
+                ScrollToBottom();
+                RaiseInput("\x1e");
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            }
+
             TermKey key = MapKey(e.KeyCode);
             char ch = '\0';
             if (key == TermKey.None)
@@ -1333,12 +1492,38 @@ namespace PSTerm.Render
             }
 
             string seq = _keys.Encode(key, ch, mods, appCursor, appKeypad);
+
+            // Ctrl+C does not stop a ping or a traceroute on a Cisco device: the abort key there is
+            // Ctrl+Shift+6. While a command is still printing, send that as well, so Ctrl+C does
+            // what people expect. At a prompt, or on a full-screen program, it stays a plain ^C.
+            if (seq == "\x03" && CtrlCAbort && CommandLooksRunning()) seq += "\x1e";
+
             if (seq != null)
             {
                 ScrollToBottom();
                 RaiseInput(seq);
                 e.Handled = true;
                 e.SuppressKeyPress = true;
+            }
+        }
+
+        /// <summary>
+        /// Ctrl+C also sends the break key of network equipment (Ctrl+Shift+6) while the
+        /// cursor is not at a prompt. Set from the connection's settings.
+        /// </summary>
+        public bool CtrlCAbort = true;
+
+        /// <summary>True when the last line is not a prompt: something is still printing.</summary>
+        private bool CommandLooksRunning()
+        {
+            lock (_sync)
+            {
+                if (_term.IsAlternateScreen) return false;
+                ScreenBuffer screen = _term.Screen;
+                string line = screen.GetLineText(screen.HistoryCount + _term.CursorY).TrimEnd();
+                if (line.Length == 0) return true;
+                char last = line[line.Length - 1];
+                return !(last == '>' || last == '#' || last == '$' || last == '%' || last == ']' || last == ')');
             }
         }
 
@@ -1500,6 +1685,18 @@ namespace PSTerm.Render
             return true;
         }
 
+        /// <summary>Lines dropped from the top of the active buffer so far. Call with _sync held.</summary>
+        private long EvictedLines()
+        {
+            ScreenBuffer screen = _term.Screen;
+            return screen.ScrolledLines - screen.HistoryCount;
+        }
+
+        private long KeyForScreenRow(int screenRow)
+        {
+            lock (_sync) { return AbsRowFor(screenRow) + EvictedLines(); }
+        }
+
         private int AbsRowFor(int screenRow)
         {
             int history;
@@ -1525,7 +1722,7 @@ namespace PSTerm.Render
             if (mouseReported && !forceLocal)
             {
                 int button = e.Button == MouseButtons.Left ? 0 : e.Button == MouseButtons.Middle ? 1 : 2;
-                RaiseInput(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, button, true,
+                RaiseReport(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, button, true,
                                                   col, row, CurrentModifiers()));
                 return;
             }
@@ -1557,9 +1754,9 @@ namespace PSTerm.Render
             {
                 _selecting = true;
                 _rectangularSelection = (Control.ModifierKeys & System.Windows.Forms.Keys.Alt) != 0;
-                _selAnchorAbs = AbsRowFor(row);
+                _selAnchorKey = KeyForScreenRow(row);
                 _selAnchorCol = col;
-                _selEndAbs = _selAnchorAbs;
+                _selEndKey = _selAnchorKey;
                 _selEndCol = col;
                 _hasSelection = false;
                 InvalidateAll();
@@ -1578,7 +1775,7 @@ namespace PSTerm.Render
                 {
                     int c2, r2;
                     TryHitTest(e.Location, out c2, out r2);
-                    RaiseInput(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, 32, true,
+                    RaiseReport(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, 32, true,
                                                       c2, r2, CurrentModifiers()));
                 }
                 return;
@@ -1591,9 +1788,9 @@ namespace PSTerm.Render
             if (e.Y < 0) ScrollLines(1);
             else if (e.Y > ClientSize.Height) ScrollLines(-1);
 
-            _selEndAbs = AbsRowFor(row);
+            _selEndKey = KeyForScreenRow(row);
             _selEndCol = col;
-            _hasSelection = (_selEndAbs != _selAnchorAbs || _selEndCol != _selAnchorCol);
+            _hasSelection = (_selEndKey != _selAnchorKey || _selEndCol != _selAnchorCol);
             InvalidateAll();
         }
 
@@ -1610,7 +1807,7 @@ namespace PSTerm.Render
                 int col, row;
                 TryHitTest(e.Location, out col, out row);
                 int button = e.Button == MouseButtons.Left ? 0 : e.Button == MouseButtons.Middle ? 1 : 2;
-                RaiseInput(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, button, false,
+                RaiseReport(KeyEncoder.EncodeMouse(_term.Mouse, _term.MouseEncode, button, false,
                                                   col, row, CurrentModifiers()));
                 return;
             }
@@ -1659,8 +1856,9 @@ namespace PSTerm.Render
                 while (start > 0 && IsWordChar(line.Cells[start - 1].Ch)) start--;
                 while (end + 1 < line.Cells.Length && IsWordChar(line.Cells[end + 1].Ch)) end++;
 
-                _selAnchorAbs = abs; _selAnchorCol = start;
-                _selEndAbs = abs; _selEndCol = end + 1;
+                long evicted = EvictedLines();
+                _selAnchorKey = abs + evicted; _selAnchorCol = start;
+                _selEndKey = abs + evicted; _selEndCol = end + 1;
                 _rectangularSelection = false;
                 _hasSelection = true;
             }
@@ -1670,13 +1868,14 @@ namespace PSTerm.Render
 
         private bool IsSelected(int abs, int col)
         {
-            int startAbs = _selAnchorAbs, startCol = _selAnchorCol;
-            int endAbs = _selEndAbs, endCol = _selEndCol;
+            long evicted = EvictedLines();
+            long startAbs = _selAnchorKey - evicted, endAbs = _selEndKey - evicted;
+            int startCol = _selAnchorCol, endCol = _selEndCol;
 
             if (startAbs > endAbs || (startAbs == endAbs && startCol > endCol))
             {
-                int t = startAbs; startAbs = endAbs; endAbs = t;
-                t = startCol; startCol = endCol; endCol = t;
+                long t = startAbs; startAbs = endAbs; endAbs = t;
+                int c = startCol; startCol = endCol; endCol = c;
             }
 
             if (abs < startAbs || abs > endAbs) return false;
@@ -1706,8 +1905,9 @@ namespace PSTerm.Render
             lock (_sync)
             {
                 ScreenBuffer screen = _term.Screen;
-                _selAnchorAbs = 0; _selAnchorCol = 0;
-                _selEndAbs = screen.TotalLines - 1;
+                long evicted = EvictedLines();
+                _selAnchorKey = evicted; _selAnchorCol = 0;
+                _selEndKey = screen.TotalLines - 1 + evicted;
                 _selEndCol = screen.Cols;
                 _rectangularSelection = false;
                 _hasSelection = true;
@@ -1720,8 +1920,17 @@ namespace PSTerm.Render
             if (!_hasSelection) return string.Empty;
             lock (_sync)
             {
-                return _term.Screen.GetText(_selAnchorAbs, _selAnchorCol,
-                                            _selEndAbs, _selEndCol, _rectangularSelection);
+                // Rows that have since been dropped from the buffer are no longer there to copy.
+                long evicted = EvictedLines();
+                long last = _term.Screen.TotalLines - 1;
+                long a = _selAnchorKey - evicted, b = _selEndKey - evicted;
+                if ((a < 0 && b < 0) || (a > last && b > last)) return string.Empty;
+                int aCol = _selAnchorCol, bCol = _selEndCol;
+                if (a < 0) { a = 0; aCol = 0; }
+                if (b < 0) { b = 0; bCol = 0; }
+                if (a > last) { a = last; aCol = _term.Cols; }
+                if (b > last) { b = last; bCol = _term.Cols; }
+                return _term.Screen.GetText((int)a, aCol, (int)b, bCol, _rectangularSelection);
             }
         }
 
@@ -1888,6 +2097,7 @@ namespace PSTerm.Render
             {
                 if (_renderTimer != null) { _renderTimer.Stop(); _renderTimer.Dispose(); }
                 if (_blinkTimer != null) { _blinkTimer.Stop(); _blinkTimer.Dispose(); }
+                if (_zoomTimer != null) { _zoomTimer.Stop(); _zoomTimer.Dispose(); }
                 DisposeBackBuffer();
                 DisposeFonts();
                 DisposeCaches();

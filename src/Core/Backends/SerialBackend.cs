@@ -124,12 +124,22 @@ namespace PSTerm.Backends
             // routine, so give it a couple of seconds before reporting the failure.
             for (int attempt = 0; ; attempt++)
             {
+                if (_closing) { port.Dispose(); return; }
                 try { port.Open(); break; }
                 catch (UnauthorizedAccessException)
                 {
-                    if (attempt >= 20) throw;
+                    if (attempt >= 20) { port.Dispose(); throw; }
                     Thread.Sleep(100);
                 }
+            }
+
+            // Disconnect may have run while the port was being opened: closing it now is the only way it is
+            // ever closed (the caller has already let go of the reader thread).
+            if (_closing)
+            {
+                try { port.Close(); } catch (Exception) { }
+                try { port.Dispose(); } catch (Exception) { }
+                return;
             }
 
             _port = port;
@@ -151,7 +161,10 @@ namespace PSTerm.Backends
                     if (read > 0)
                     {
                         EventHandler<DataReceivedEventArgs> handler = DataReceived;
-                        if (handler != null) handler(this, new DataReceivedEventArgs(buffer, 0, read));
+                        // A fault in whatever consumes the data (screen, logger, rules) is not a lost cable:
+                        // it must not make the port close and reopen.
+                        try { if (handler != null) handler(this, new DataReceivedEventArgs(buffer, 0, read)); }
+                        catch (Exception) { }
                     }
                 }
                 catch (TimeoutException)
@@ -203,6 +216,7 @@ namespace PSTerm.Backends
                 try
                 {
                     OpenPort();
+                    if (_closing) return false;
                     RaiseConnected("Reconnected to " + _settings.PortName);
                     return true;
                 }

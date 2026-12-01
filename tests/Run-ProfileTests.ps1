@@ -24,6 +24,12 @@ Initialize-PSTermCore -Root $root
 . (Join-Path $root 'src\Profiles.ps1')
 . (Join-Path $root 'src\Store.ps1')
 . (Join-Path $root 'src\Connect.ps1')
+. (Join-Path $root 'src\Highlights.ps1')
+. (Join-Path $root 'src\PasteGuard.ps1')
+. (Join-Path $root 'src\Snippets.ps1')
+. (Join-Path $root 'src\Reconnect.ps1')
+. (Join-Path $root 'src\Broadcast.ps1')
+Add-Type -AssemblyName System.Drawing
 
 $script:Passed = 0
 $script:Failed = 0
@@ -180,6 +186,47 @@ Test-Case 'folders are listed for the session tree' {
     Assert-Equal 1 (@($folders | Where-Object { $_ -eq 'Site A' }).Count) 'folders should be distinct'
 }
 
+Test-Case 'connection names stay unique when a name is used again, ignoring case' {
+    $store = [pscustomobject]@{ profiles = @(); folders = @() }
+    $a = New-PSTermProfile -Name 'Core'; $a.folder = 'A'
+    $b = New-PSTermProfile -Name 'core (2)'
+    foreach ($p in @($a, $b)) { [void](Set-PSTermProfile -Store $store -Profile $p) }
+    Assert-Equal 'Edge' (Get-PSTermUniqueProfileName -Store $store -Name 'Edge')
+    Assert-Equal 'CORE (3)' (Get-PSTermUniqueProfileName -Store $store -Name 'CORE') 'core and core (2) exist'
+    Assert-Equal 'Core' (Get-PSTermUniqueProfileName -Store $store -Name 'Core' -ExceptId $a.id) 'a connection does not clash with itself'
+    Assert-Equal 'Core (copy)' (Get-PSTermUniqueProfileName -Store $store -Name 'Core (copy)')
+    # An import into another folder with a name that is taken gets a number instead of two of one name.
+    $incoming = New-PSTermProfile -Name 'Core'; $incoming.folder = 'B'
+    $added = Merge-PSTermImportedSessions -Store $store -Profiles @($incoming)
+    Assert-Equal 1 $added
+    Assert-Equal 'Core (3)' $incoming.name
+    $again = New-PSTermProfile -Name 'Core'; $again.folder = 'B'
+    Assert-Equal 1 (Merge-PSTermImportedSessions -Store $store -Profiles @($again)) 'another folder is another connection'
+    Assert-Equal 4 (@($store.profiles | Select-Object -ExpandProperty name -Unique)).Count 'all names differ'
+}
+
+Test-Case 'a hand-edited profile file with missing or odd parts loads instead of failing' {
+    $bodies = @(
+        '{ "version": 2 }',
+        '{ "version": 2, "profiles": [ 5, "x", { "name": "kept", "type": "SSH" } ], "folders": [ 7, { "nopath": 1 }, "Site" ] }',
+        '42', '"just text"', '[ 1, 2 ]')
+    foreach ($body in $bodies) {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) ("psterm-odd-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $dir 'Profiles') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'Profiles\profiles.json') -Value $body
+        try {
+            $store = Import-PSTermProfiles -Root $dir -WarningAction SilentlyContinue
+            Assert-True ($null -ne $store -and $null -ne $store.profiles) "no store came back for: $body"
+            if ($body -like '*kept*') {
+                Assert-Equal 'kept' (@($store.profiles)[0].name)
+                Assert-Equal 1 (@($store.profiles).Count) 'only the real connection is kept'
+                Assert-Equal 'Site' (@($store.folders)[0].path)
+                Assert-Equal 1 (@($store.folders).Count) 'only the real folder is kept'
+            }
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
 Test-Case 'a corrupt store is set aside, not destroyed, and does not stop startup' {
     $bad = Join-Path ([System.IO.Path]::GetTempPath()) ("psterm-bad-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path (Join-Path $bad 'Profiles') -Force | Out-Null
@@ -384,6 +431,68 @@ Host inner
     Assert-True ([bool]$inner.ssh.compression) 'Compression yes should carry over'
 }
 
+Test-Case 'ssh_config: Key=value, several aliases on a line, quotes, first value wins, Match ignored' {
+    $lines = @(
+        'Host web1 web2 !skip db-* "quoted alias"',
+        '    HostName=10.9.0.5',
+        '    User = ops',
+        '    Port=2222',
+        '    Port 3333',
+        '    IdentityFile "C:\Users\me\.ssh\my key"',
+        'Match host web1',
+        '    User matched-user',
+        'Host lone',
+        '    Port 70000',
+        '    HostName ro%h')
+    $hosts = @(ConvertFrom-PSTermSshConfig -Lines $lines)
+    Assert-Equal 'web1,web2,quoted alias,lone' (($hosts | ForEach-Object { $_.name }) -join ',') 'patterns and negations are not hosts'
+    foreach ($n in 'web1', 'web2', 'quoted alias') {
+        $h = $hosts | Where-Object { $_.name -eq $n }
+        Assert-Equal '10.9.0.5' $h.ssh.host "$n host"
+        Assert-Equal 'ops' $h.ssh.user "$n user (the Match block must not change it)"
+        Assert-Equal 2222 $h.ssh.port "$n port (the first value wins)"
+        Assert-Equal 'C:\Users\me\.ssh\my key' $h.ssh.identityFile "$n key (quotes removed)"
+    }
+    $lone = $hosts | Where-Object { $_.name -eq 'lone' }
+    Assert-Equal 22 $lone.ssh.port 'a port out of range is ignored'
+    Assert-Equal 'lone' $lone.ssh.host 'a HostName with a token is not used'
+    Assert-Equal 0 (@(ConvertFrom-PSTermSshConfig -Lines @()).Count)
+}
+Test-Case 'ssh_config: Include files are followed (relative, wildcard, nested, in a Host block), loops and missing files are harmless' {
+    $dir = Join-Path $sandbox 'incl'; $sub = Join-Path $dir 'conf.d'
+    New-Item -ItemType Directory -Path $sub -Force | Out-Null
+    $main = Join-Path $dir 'config'
+    Set-Content -LiteralPath $main -Value @(
+        'Include conf.d/*.conf "does-not-exist/*" %d/nothing',
+        'Host direct', '    HostName 10.0.0.1',
+        'Host open', '    Include open-extra',
+        'Host after', '    HostName 10.0.0.9') -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $sub 'b.conf') -Value @('Host from-b', '    HostName 10.0.2.2', '    Include nested.inc') -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $sub 'a.conf') -Value @('Host from-a', '    HostName 10.0.1.1') -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $sub 'ignored.txt') -Value @('Host not-me') -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $dir 'nested.inc') -Value @('Host from-nested', '    HostName 10.0.3.3', "    Include $main") -Encoding ASCII    # a loop back to the main file
+    Set-Content -LiteralPath (Join-Path $dir 'open-extra') -Value @('    User opsuser') -Encoding ASCII
+    $hosts = @(Import-SshConfigHosts -Path $main)
+    Assert-Equal 'from-a,from-b,from-nested,direct,open,after' (($hosts | ForEach-Object { $_.name }) -join ',') 'hosts and their order (the files of one pattern in alphabetical order)'
+    Assert-Equal '10.0.1.1' (($hosts | Where-Object { $_.name -eq 'from-a' }).ssh.host)
+    Assert-Equal '10.0.3.3' (($hosts | Where-Object { $_.name -eq 'from-nested' }).ssh.host) 'a file included by an included file'
+    Assert-Equal 'opsuser' (($hosts | Where-Object { $_.name -eq 'open' }).ssh.user) 'an Include inside a Host block belongs to that block'
+    Assert-Equal '10.0.0.9' (($hosts | Where-Object { $_.name -eq 'after' }).ssh.host) 'the lines after the Include still read'
+    Assert-Equal '10.0.0.1' (($hosts | Where-Object { $_.name -eq 'direct' }).ssh.host)
+}
+Test-Case 'connections that share a name in the file are renamed once, the first keeps its name, and the file is saved' {
+    $r = Join-Path $sandbox 'dupes'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $mk = { param($n) $p = New-PSTermProfile -Name $n -Type 'SSH'; $p.ssh.host = $n; $p }
+    $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @((& $mk 'core'), (& $mk 'CORE'), (& $mk 'core (2)'), (& $mk 'core'), (& $mk 'edge'), (& $mk '')) }
+    Save-PSTermProfiles -Root $r -Store $store
+    $first = @($store.profiles)[0].id
+    $loaded = Import-PSTermProfiles -Root $r -WarningAction SilentlyContinue
+    Assert-Equal 'core|CORE (3)|core (2)|core (4)|edge|' (($loaded.profiles | ForEach-Object { $_.name }) -join '|') 'names after loading'
+    Assert-Equal $first @($loaded.profiles)[0].id 'the first keeps its identity'
+    $again = Import-PSTermProfiles -Root $r -WarningVariable w -WarningAction SilentlyContinue
+    Assert-Equal 'core|CORE (3)|core (2)|core (4)|edge|' (($again.profiles | ForEach-Object { $_.name }) -join '|') 'the new names were saved'
+    Assert-Equal 0 @($w).Count 'a second load has nothing to say'
+}
 Test-Case 'a missing ssh_config is not an error' {
     Assert-Equal 0 (@(Import-SshConfigHosts -Path (Join-Path $sandbox 'no-such-config')).Count)
 }
@@ -504,6 +613,29 @@ Test-Case 'renaming a folder moves its subfolders and connections' {
     Assert-True ($null -eq (Get-PSTermFolderRecord -Store $store -Path 'Lab')) 'old record left behind'
 }
 
+Test-Case 'folder names with wildcard characters are plain text when renaming and deleting' {
+    $store = New-TestStore
+    [void](Add-PSTermFolder -Store $store -Path 'Lab [old]/Sub')
+    $inside = New-PSTermProfile -Name 'a'; $inside.folder = 'Lab [old]/Sub'; [void](Set-PSTermProfile -Store $store -Profile $inside)
+    [void](Rename-PSTermFolder -Store $store -OldPath 'Lab [old]' -NewPath 'Lab new')
+    Assert-Equal 'Lab new/Sub' $inside.folder 'the connection did not move with its folder'
+    Assert-True ($null -eq (Get-PSTermFolderRecord -Store $store -Path 'Lab [old]/Sub')) 'the subfolder record stayed behind'
+
+    $s2 = New-TestStore
+    [void](Add-PSTermFolder -Store $s2 -Path 'Test*'); [void](Add-PSTermFolder -Store $s2 -Path 'Testing')
+    $keep = New-PSTermProfile -Name 'keep'; $keep.folder = 'Testing'; [void](Set-PSTermProfile -Store $s2 -Profile $keep)
+    $gone = New-PSTermProfile -Name 'gone'; $gone.folder = 'Test*'; [void](Set-PSTermProfile -Store $s2 -Profile $gone)
+    [void](Remove-PSTermFolder -Store $s2 -Path 'Test*' -DeleteContents)
+    Assert-True (@($s2.profiles | Where-Object { $_.name -eq 'keep' }).Count -eq 1) 'a connection in another folder was deleted'
+    Assert-True (@($s2.profiles | Where-Object { $_.name -eq 'gone' }).Count -eq 0) 'the folder''s own connection was kept'
+}
+
+Test-Case 'text filters treat what is typed as plain text' {
+    Assert-True (Test-PSTermTextContains 'Core [lab]' '[lab') 'a lone bracket did not match'
+    Assert-True (Test-PSTermTextContains 'Core' '') 'an empty filter hid something'
+    Assert-True (-not (Test-PSTermTextContains 'Core' '*')) 'a star acted as a wildcard'
+}
+
 Test-Case 'a folder cannot be moved into itself' {
     $store = New-TestStore
     [void](Add-PSTermFolder -Store $store -Path 'A')
@@ -555,7 +687,21 @@ Test-Case 'login falls back from the connection to its folder' {
     Assert-Equal 'folderuser' $login.User
     Assert-Equal 'folderpw' $login.Password
     $p.ssh.user = 'mine'
-    Assert-Equal 'mine' (Resolve-PSTermLogin -Store $store -Root $sandbox -Profile $p).User
+    $mineLogin = Resolve-PSTermLogin -Store $store -Root $sandbox -Profile $p
+    Assert-Equal 'mine' $mineLogin.User
+    Assert-True ($null -eq $mineLogin.Password) 'the folder user''s password was tried for a different user'
+    $p.ssh.user = 'folderuser'
+    Assert-Equal 'folderpw' (Resolve-PSTermLogin -Store $store -Root $sandbox -Profile $p).Password 'the same user lost the folder password'
+}
+
+Test-Case 'an SSH connection with no user falls back to the default SSH user from the settings' {
+    $r = Join-Path $sandbox 'defuser'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $s = Import-PSTermSettings -Root $r; $s.defaultSshUser = 'netops'; Save-PSTermSettings -Root $r -Settings $s
+    $store = New-TestStore
+    $p = New-PSTermProfile -Type SSH
+    Assert-Equal 'netops' (Resolve-PSTermLogin -Store $store -Root $r -Profile $p).User
+    $t = New-PSTermProfile -Type Telnet
+    Assert-Equal '' (Resolve-PSTermLogin -Store $store -Root $r -Profile $t).User 'a Telnet connection got an SSH user'
 }
 
 # --------------------------------------------------------- csv import -------
@@ -572,6 +718,18 @@ Test-Case 'a NetBox export is read and its columns recognised' {
     Assert-Equal 'IP-Adresse' $guess.Host
     Assert-Equal 'DNS-Name' $guess.Name
     Assert-Equal 'Beschreibung' $guess.Notes
+}
+
+Test-Case 'a CSV saved in the Windows code page keeps its umlauts, and a UTF-8 one with a BOM loses nothing' {
+    $latin = Join-Path $sandbox 'latin1.csv'
+    [IO.File]::WriteAllBytes($latin, [System.Text.Encoding]::GetEncoding(28591).GetBytes("IP;Name`r`n10.0.0.1;B" + [char]0xFC + "ro`r`n"))
+    $r = Read-PSTermCsv -Path $latin
+    Assert-Equal ('B' + [char]0xFC + 'ro') ([string]$r.Rows[0].Name) 'the umlaut was lost'
+    $utf = Join-Path $sandbox 'utf8bom.csv'
+    [IO.File]::WriteAllText($utf, "IP;Name`r`n10.0.0.1;B" + [char]0xFC + "ro`r`n", (New-Object System.Text.UTF8Encoding($true)))
+    $r = Read-PSTermCsv -Path $utf
+    Assert-Equal 'IP' ([string]$r.Columns[0]) 'the BOM ended up in the first column name'
+    Assert-Equal ('B' + [char]0xFC + 'ro') ([string]$r.Rows[0].Name)
 }
 
 Test-Case 'CSV rows become connections: prefix length stripped, models become subfolders' {
@@ -617,6 +775,200 @@ Test-Case 'exporting sessions leaves out passwords and importing gives new ids' 
     Assert-Equal 0 (Merge-PSTermImportedSessions -Store $target -Profiles (Import-PSTermSessions -Path $file).Profiles) 'a duplicate was added'
 }
 
+Test-Case 'an imported file cannot name a stored password, run commands, or log outside the logs folder' {
+    $evil = New-PSTermProfile -Name 'x' -Type SSH
+    $evil.ssh.host = 'attacker.example'; $evil.credentialKey = 'folder:Lab'
+    $evil.autoEnable.credentialId = 'abc'
+    $evil.ssh.extraOptions = @('ProxyCommand=calc.exe'); $evil.ssh.remoteCommand = 'id'
+    $evil.ssh.forwardAgent = $true; $evil.ssh.autoAcceptHostKey = $true; $evil.ssh.identityFile = '\\server\share\key'
+    $evil.shell.commandLine = 'calc.exe'
+    $evil.logging.pathTemplate = '..\..\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\x.cmd'
+    $evil | Add-Member -NotePropertyName 'surprise' -NotePropertyValue 'x' -Force
+    $folderDefaults = New-PSTermProfile; $folderDefaults.credentialKey = 'folder:Lab'; $folderDefaults.logging.pathTemplate = 'C:\Windows\x.log'
+    $doc = [pscustomobject]@{ format = 'psterm-sessions'; version = 1; folders = @([pscustomobject]@{ path = 'Lab'; defaults = $folderDefaults }); profiles = @($evil) }
+    $file = Join-Path $sandbox 'evil.psterm'
+    [IO.File]::WriteAllText($file, ($doc | ConvertTo-Json -Depth 9))
+    $r = Import-PSTermSessions -Path $file
+    $p = @($r.Profiles)[0]
+    Assert-Equal 'attacker.example' $p.ssh.host 'the host itself should be kept'
+    Assert-Equal '' $p.credentialKey; Assert-Equal '' $p.autoEnable.credentialId
+    Assert-Equal 0 @($p.ssh.extraOptions).Count; Assert-Equal '' $p.ssh.remoteCommand
+    Assert-True (-not $p.ssh.forwardAgent) 'agent forwarding came through'
+    Assert-True (-not $p.ssh.autoAcceptHostKey) 'host key auto-accept came through'
+    Assert-Equal '' $p.ssh.identityFile; Assert-Equal '' $p.shell.commandLine
+    Assert-Equal 'Logs\{name}-{date}.log' $p.logging.pathTemplate
+    Assert-True (-not ($p.PSObject.Properties.Name -contains 'surprise')) 'an unknown property was kept'
+    $fd = @($r.Folders)[0].defaults
+    Assert-Equal '' $fd.credentialKey 'the folder default still names a secret'
+    Assert-Equal 'Logs\{name}-{date}.log' $fd.logging.pathTemplate
+    Assert-True (@($r.Left).Count -ge 5) "the user is told what was left out: $(@($r.Left) -join '; ')"
+}
+Test-Case 'an imported file with a harmless profile loses nothing and reports nothing' {
+    $p = New-PSTermProfile -Name 'plain' -Type SSH; $p.ssh.host = '10.0.0.1'; $p.ssh.user = 'ops'; $p.logging.pathTemplate = 'Logs\{host}\{name}.log'
+    $doc = [pscustomobject]@{ format = 'psterm-sessions'; version = 1; folders = @(); profiles = @($p) }
+    $file = Join-Path $sandbox 'plain.psterm'
+    [IO.File]::WriteAllText($file, ($doc | ConvertTo-Json -Depth 9))
+    $r = Import-PSTermSessions -Path $file
+    Assert-Equal 0 @($r.Left).Count "reported: $(@($r.Left) -join '; ')"
+    Assert-Equal 'Logs\{host}\{name}.log' @($r.Profiles)[0].logging.pathTemplate
+}
+
+Test-Case 'the Cisco highlight preset compiles, has colours for both themes, and does not colour zero counters' {
+    foreach ($dark in $true, $false) {
+        $rules = [PSTerm.Render.HighlightRule[]]@(ConvertTo-PSTermHighlightRule -Rule @(Get-PSTermHighlightPreset -Dark $dark))
+        $h = New-Object PSTerm.Render.Highlighter(,$rules)
+        Assert-Equal 0 @($h.Errors).Count "errors: $(@($h.Errors) -join '; ')"
+        Assert-Equal $rules.Count $h.Count
+        $map = New-Object 'int[]' 80
+        Assert-True (-not $h.Map('     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored', $map)) 'a zero counter was coloured'
+        Assert-True ($h.Map('     7 input errors, 3 CRC', $map)) 'a real counter was not coloured'
+        Assert-True ($h.Map('Gi1/0/3  uplink  notconnect 1 auto auto', $map)) 'notconnect was not coloured'
+        Assert-True ($h.Map('%LINK-3-UPDOWN: Interface Gi0/1, changed state to down', $map)) 'a severity 3 message was not coloured'
+        Assert-True ($h.Map('% Invalid input detected at the ^ marker.', $map)) 'an invalid-input error was not coloured'
+    }
+}
+
+Test-Case 'highlighting is off unless it is switched on, your own rules come first, and bad colours are dropped' {
+    $r = Join-Path $sandbox 'hl'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $s = New-PSTermDefaultSettings
+    Assert-Equal 0 @(Get-PSTermHighlightRules -Root $r -Settings $s).Count 'rules were returned while highlighting was off'
+    $s.highlightKeywords = $true
+    $presetCount = @(Get-PSTermHighlightRules -Root $r -Settings $s).Count
+    Assert-True ($presetCount -gt 3) 'the preset is missing'
+    [IO.File]::WriteAllText((Join-Path $r 'Profiles\highlights.json'), '[ {"pattern":"core-[0-9]+","fore":"#112233"}, {"pattern":"x","fore":"not a colour"}, {"nopattern":1} ]')
+    $rules = @(Get-PSTermHighlightRules -Root $r -Settings $s)
+    Assert-Equal ($presetCount + 1) $rules.Count 'a rule with no valid colour should be left out, the good one added'
+    Assert-Equal 'core-[0-9]+' $rules[0].Pattern 'the user rule is not first'
+    Assert-Equal 17 $rules[0].Fore.R
+    [IO.File]::WriteAllText((Join-Path $r 'Profiles\highlights.json'), '{ broken')
+    Assert-Equal $presetCount @(Get-PSTermHighlightRules -Root $r -Settings $s).Count 'a broken file stopped the preset'
+}
+
+Test-Case 'a paste with a reload, an erase or a shutdown of a management interface is flagged, an ordinary one is not' {
+    $risky = "interface Vlan1`r`n ip address 10.0.0.2 255.255.255.0`r`n shutdown`r`nexit`r`nreload`r`nwrite erase`r`ndo reload in 5`r`nno vlan 20`r`ncopy tftp: startup-config`r`ncrypto key zeroize rsa"
+    $found = @(Find-PSTermRiskyLine -Text $risky)
+    Assert-Equal 7 $found.Count "found: $(@($found | ForEach-Object { $_.Text }) -join ' | ')"
+    Assert-Equal 3 $found[0].LineNumber 'the shutdown on Vlan1'
+    $calm = "interface Gi1/0/5`r`n description printer`r`n shutdown`r`n!`r`nip route 0.0.0.0 0.0.0.0 10.0.0.1`r`nhostname reloader`r`ndescription reload the printer`r`nreload cancel"
+    Assert-Equal 0 @(Find-PSTermRiskyLine -Text $calm).Count "wrongly flagged: $(@(Find-PSTermRiskyLine -Text $calm | ForEach-Object { $_.Text }) -join ' | ')"
+    Assert-Equal '' (Get-PSTermPasteWarning -Text $calm)
+    Assert-True ((Get-PSTermPasteWarning -Text $risky) -match 'line 5: reload') 'the warning does not name the line'
+    Assert-Equal 0 @(Find-PSTermRiskyLine -Text '').Count
+}
+
+Test-Case 'snippet variables are found once, in order, and replaced as plain text' {
+    $text = "hostname {{hostname}}`ninterface Vlan1`n ip address {{ address }} {{mask}}`n description {{hostname}} uplink"
+    Assert-Equal 'hostname|address|mask' ((Get-PSTermSnippetVariables -Text $text) -join '|')
+    $out = Expand-PSTermSnippet -Text $text -Value @{ hostname = 'sw-lab-1'; Address = '10.0.0.5'; MASK = '255.255.255.0' }
+    Assert-True ($out -match 'hostname sw-lab-1') 'hostname'
+    Assert-True ($out -match 'ip address 10.0.0.5 255.255.255.0') 'address and mask, in any letter case'
+    Assert-True ($out -match 'description sw-lab-1 uplink') 'a variable used twice'
+    Assert-Equal 0 @(Get-PSTermSnippetVariables -Text 'no variables here').Count
+}
+
+Test-Case 'a snippet value can never add commands, run code or carry a variable of its own' {
+    $text = 'hostname {{h}}'
+    foreach ($bad in "x`nreload", "x`rreload", "x$([char]27)[2J", "x$([char]0)y") {
+        $threw = ''
+        try { [void](Expand-PSTermSnippet -Text $text -Value @{ h = $bad }) } catch { $threw = $_.Exception.Message }
+        Assert-True ($threw -match 'control character') "accepted a value with a control character: '$threw'"
+    }
+    $threw = ''
+    try { [void](Expand-PSTermSnippet -Text $text -Value @{}) } catch { $threw = $_.Exception.Message }
+    Assert-True ($threw -match 'no value') 'a missing value was accepted'
+    $threw = ''
+    try { [void](Expand-PSTermSnippet -Text $text -Value @{ h = '' }) } catch { $threw = $_.Exception.Message }
+    Assert-True ($threw -match 'no value') 'an empty value was accepted'
+    Assert-Equal 'hostname $(calc)' (Expand-PSTermSnippet -Text $text -Value @{ h = '$(calc)' }) 'a value was evaluated'
+    Assert-Equal 'hostname {{h}}' (Expand-PSTermSnippet -Text $text -Value @{ h = '{{h}}' }) 'a value was searched again for variables'
+}
+
+Test-Case 'the lines to send leave out comments, blanks and trailing spaces' {
+    $lines = @(ConvertTo-PSTermSnippetLines -Text "! a comment`r`nhostname x   `r`n`r`n  ! indented comment`r`ninterface Gi0/1`r`n description a")
+    Assert-Equal 'hostname x|interface Gi0/1| description a' ($lines -join '|')
+}
+
+Test-Case 'snippets are saved and read back, the examples appear the first time, and a broken file is kept aside' {
+    $r = Join-Path $sandbox 'snip'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $first = @(Import-PSTermSnippets -Root $r)
+    Assert-True ($first.Count -ge 2) 'no examples the first time'
+    Save-PSTermSnippets -Root $r -Snippet @([pscustomobject]@{ id = 'a1'; name = 'One'; text = "line 1`nline 2" })
+    $back = @(Import-PSTermSnippets -Root $r)
+    Assert-Equal 1 $back.Count; Assert-Equal 'One' $back[0].name; Assert-Equal "line 1`nline 2" $back[0].text
+    [IO.File]::WriteAllText((Get-PSTermSnippetPath -Root $r), '{ broken')
+    $recovered = @(Import-PSTermSnippets -Root $r -WarningAction SilentlyContinue)
+    Assert-True ($recovered.Count -ge 2) 'the examples were not used'
+    Assert-True (@(Get-ChildItem (Join-Path $r 'Profiles') -Filter 'snippets*.corrupt-*').Count -ge 1) 'the broken file was not kept'
+    Save-PSTermSnippets -Root $r -Snippet @()
+    Assert-Equal 0 @(Import-PSTermSnippets -Root $r).Count 'an empty list came back as examples'
+}
+
+Test-Case 'automatic reconnection: off by default, and never after a refused login, a logout, a normal end or a failed first connection' {
+    $p = New-PSTermProfile -Type SSH
+    Assert-True (-not $p.autoReconnect) 'on by default'
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 600).Reconnect) 'reconnected with the option off'
+    $p.autoReconnect = $true
+    $d = Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 600 -ExitCode 255
+    Assert-True $d.Reconnect 'a dropped session was not reconnected'
+    Assert-Equal 1 $d.Attempt; Assert-Equal 10 $d.DelaySeconds
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 600 -ExitCode 255 -AuthFailed $true).Reconnect) 'reconnected after a refused login'
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 600 -ExitCode 255 -LastCommand 'logout').Reconnect) 'reconnected after a logout'
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 600 -ExitCode 0).Reconnect) 'reconnected after a normal ssh exit'
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $p -UptimeSeconds 1 -NeverConnected $true).Reconnect) 'looped on a first connection that failed'
+    $serial = New-PSTermProfile -Type Serial; $serial.autoReconnect = $true
+    Assert-True (-not (Get-PSTermReconnectDecision -Profile $serial -UptimeSeconds 600).Reconnect) 'a serial connection was handled here (it reconnects by itself)'
+}
+
+Test-Case 'automatic reconnection gives up after five tries, waits longer, and starts again after a session that lasted' {
+    $p = New-PSTermProfile -Type Telnet; $p.autoReconnect = $true
+    $delays = @(); $attempt = 0
+    for ($i = 0; $i -lt 5; $i++) {
+        $d = Get-PSTermReconnectDecision -Profile $p -Attempt $attempt -UptimeSeconds 2 -NeverConnected $true -ExitCode $null
+        if ($i -eq 0) { Assert-True (-not $d.Reconnect) 'the first failure of a first connection should stop' ; $attempt = 1; continue }
+        Assert-True $d.Reconnect "attempt $($i + 1) was refused: $($d.Why)"
+        $delays += $d.DelaySeconds; $attempt = $d.Attempt
+    }
+    Assert-True ($delays[-1] -gt $delays[0]) "the delay did not grow: $($delays -join ',')"
+    $stop = Get-PSTermReconnectDecision -Profile $p -Attempt 5 -UptimeSeconds 2 -NeverConnected $true
+    Assert-True (-not $stop.Reconnect) 'went on past five attempts'
+    Assert-True ($stop.Why -match '5 attempts') $stop.Why
+    $again = Get-PSTermReconnectDecision -Profile $p -Attempt 5 -UptimeSeconds 300 -NeverConnected $false
+    Assert-True ($again.Reconnect -and $again.Attempt -eq 1) 'a session that lasted a while did not reset the count'
+}
+
+Test-Case 'the line being typed is followed through backspace and cancel, and arrow keys are ignored' {
+    $s = @{ Buffer = '' }
+    Assert-True ($null -eq (ConvertTo-PSTermTypedLine -State $s -Text 'exi'))
+    Assert-True ($null -eq (ConvertTo-PSTermTypedLine -State $s -Text ([string][char]27 + '[A')))
+    Assert-Equal 'exit' (ConvertTo-PSTermTypedLine -State $s -Text ('t' + "`r"))
+    Assert-True ($null -eq (ConvertTo-PSTermTypedLine -State $s -Text 'exitx'))
+    Assert-Equal 'exit' (ConvertTo-PSTermTypedLine -State $s -Text ([string][char]127 + "`r"))
+    ConvertTo-PSTermTypedLine -State $s -Text 'logou' | Out-Null
+    ConvertTo-PSTermTypedLine -State $s -Text ([string][char]3) | Out-Null
+    Assert-Equal '' (ConvertTo-PSTermTypedLine -State $s -Text "`r") 'Ctrl+C did not clear the line'
+}
+
+Test-Case 'broadcast: only ticked, connected tabs that are not at a password prompt get the line' {
+    $tabs = @(
+        [pscustomobject]@{ Id = '0'; Name = 'core-1'; Live = $true; LastLine = 'core-1#' },
+        [pscustomobject]@{ Id = '1'; Name = 'core-2'; Live = $true; LastLine = 'Password: ' },
+        [pscustomobject]@{ Id = '2'; Name = 'edge-1'; Live = $false; LastLine = '' },
+        [pscustomobject]@{ Id = '3'; Name = 'edge-2'; Live = $true; LastLine = 'edge-2>' },
+        [pscustomobject]@{ Id = '4'; Name = 'unticked'; Live = $true; LastLine = 'x#' })
+    $plan = Get-PSTermBroadcastPlan -Tab $tabs -Selected @('0', '1', '2', '3')
+    Assert-Equal 'core-1|edge-2' ((@($plan.Send | ForEach-Object { $_.Name })) -join '|')
+    Assert-Equal 'core-2|edge-1' ((@($plan.Skipped | ForEach-Object { $_.Name })) -join '|')
+    Assert-True ((Format-PSTermBroadcastResult -Plan $plan) -match 'Sent to 2 tabs. core-2 is waiting for a password - skipped. edge-1 is not connected - skipped.') (Format-PSTermBroadcastResult -Plan $plan)
+    Assert-Equal 0 @((Get-PSTermBroadcastPlan -Tab $tabs -Selected @()).Send).Count 'nothing ticked should send nothing'
+    foreach ($p in 'Password:', 'Enter passphrase for key: ', 'Verify password: ', 'Enable Password:') { Assert-True (Test-PSTermPasswordPromptText -Text $p) "not a prompt: $p" }
+    foreach ($p in 'core-1#', 'password-policy# ', 'show password-encryption', '') { Assert-True (-not (Test-PSTermPasswordPromptText -Text $p)) "taken for a prompt: '$p'" }
+}
+
+Test-Case 'broadcast: a line must be one ordinary line' {
+    Assert-Equal '' (Test-PSTermBroadcastLine -Line 'show clock')
+    foreach ($bad in '', '   ', "show clock`rreload", "a`nb", "x$([char]27)[A", "x$([char]3)") { Assert-True ((Test-PSTermBroadcastLine -Line $bad) -ne '') "accepted: '$bad'" }
+}
+
 Test-Case 'a file that is not a session file is refused' {
     $file = Join-Path $sandbox 'junk.psterm'
     Set-Content -LiteralPath $file -Value '{"hello": 1}'
@@ -625,6 +977,48 @@ Test-Case 'a file that is not a session file is refused' {
     Assert-True $failed 'accepted a file with no format marker'
 }
 
+Write-Host "`nSaving and recovering" -ForegroundColor Yellow
+
+Test-Case 'a save keeps the previous file as .bak and leaves no .tmp behind' {
+    $dir = Join-Path $sandbox 'atomic'; New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $f = Join-Path $dir 'x.json'
+    Write-PSTermFileAtomic -Path $f -Text 'first'
+    Assert-True (-not (Test-Path "$f.bak")) 'a .bak appeared on the very first write'
+    Write-PSTermFileAtomic -Path $f -Text 'second'
+    Assert-Equal 'second' ([IO.File]::ReadAllText($f))
+    Assert-Equal 'first' ([IO.File]::ReadAllText("$f.bak"))
+    Assert-True (-not (Test-Path "$f.tmp")) 'the temporary file was left behind'
+}
+Test-Case 'a text with non-ASCII characters survives a save without a BOM' {
+    $f = Join-Path $sandbox 'utf8.json'
+    Write-PSTermFileAtomic -Path $f -Text ("caf" + [char]0xE9)
+    $b = [IO.File]::ReadAllBytes($f)
+    Assert-True ($b[0] -ne 0xEF) 'a BOM was written'
+    Assert-Equal ("caf" + [char]0xE9) ([IO.File]::ReadAllText($f))
+}
+Test-Case 'a corrupt profile file is kept aside and the previous save is restored' {
+    $r = Join-Path $sandbox 'recover'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $store = Import-PSTermProfiles -Root $r
+    $p = New-PSTermProfile -Name 'keep-me' -Type SSH
+    $store.profiles = @($store.profiles) + $p
+    Save-PSTermProfiles -Root $r -Store $store
+    Save-PSTermProfiles -Root $r -Store $store     # the second save makes the .bak
+    $path = Get-PSTermProfilePath -Root $r
+    [IO.File]::WriteAllText($path, '{ this is not json')
+    $loaded = Import-PSTermProfiles -Root $r -WarningAction SilentlyContinue
+    Assert-True (@($loaded.profiles | Where-Object { $_.name -eq 'keep-me' }).Count -eq 1) 'the connection was lost'
+    Assert-True (@(Get-ChildItem (Split-Path $path) -Filter '*.corrupt-*').Count -ge 1) 'the broken file was not kept'
+}
+Test-Case 'an unreadable credential file is copied aside before it can be overwritten' {
+    $r = Join-Path $sandbox 'secrets'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    $path = Get-PSTermSecretPath -Root $r
+    [IO.File]::WriteAllText($path, '{ broken')
+    $table = Import-PSTermSecrets -Root $r -WarningAction SilentlyContinue
+    Assert-Equal 0 $table.Count
+    Assert-True (@(Get-ChildItem (Split-Path $path) -Filter 'credentials*.corrupt-*').Count -ge 1) 'the unreadable file was not copied aside'
+}
+
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'SnippetScriptTests.ps1')
 }
 finally {
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue

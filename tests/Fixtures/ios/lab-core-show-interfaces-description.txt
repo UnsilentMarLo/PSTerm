@@ -1,0 +1,5 @@
+Interface                      Status         Protocol Description
+Vl1                            up             up       
+Gi0/1                          up             up       PC of Marlo
+Gi0/2                          admin down     down     
+Gi0/10                         up             up       Uplink lab-edge

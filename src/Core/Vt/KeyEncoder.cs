@@ -278,7 +278,7 @@ namespace PSTerm.Vt
                     return TildeKey(10 + n, mods);   // F1..F4 -> CSI 11~..14~
 
                 case FunctionKeyMode.LinuxConsole:
-                    return "\x1b[" + ((char)('A' + n - 1)).ToString();
+                    return "\x1b[[" + ((char)('A' + n - 1)).ToString();   // the Linux console's F1..F5: ESC [ [ A..E
 
                 default:
                     {

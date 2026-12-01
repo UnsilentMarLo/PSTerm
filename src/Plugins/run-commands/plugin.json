@@ -1,0 +1,13 @@
+{
+  "title": "Run commands",
+  "description": "Runs one or more look-only commands (show ..., ping ...) on every chosen device and puts every line of output in the table. Filter it, sort it, save it as CSV. Nothing can be changed: only look-only commands are accepted.",
+  "version": "1.0",
+  "driver": "any",
+  "timeoutSec": 180,
+  "parameters": {
+    "Commands": { "label": "Commands", "tip": "One command per line, for example: show ip interface brief" },
+    "Filter": { "label": "Only lines matching", "tip": "A regular expression. Empty keeps every line." },
+    "MaxLines": { "label": "Most lines per command" },
+    "Parse": { "label": "Split into columns", "tip": "Where a template is known for the command on this kind of device (the ntc-templates collection: Cisco, Juniper, Arista, HP, Fortinet and many more), the output becomes one row per record with a column for each field, so you can sort and filter it. Other commands keep their lines." }
+  }
+}

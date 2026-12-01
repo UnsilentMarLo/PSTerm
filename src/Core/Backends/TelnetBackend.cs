@@ -77,6 +77,7 @@ namespace PSTerm.Backends
         private Thread _readerThread;
         private Timer _keepAliveTimer;
         private volatile bool _closing;
+        private int _tornDown;            // the sockets and the timer are released once, whoever closed first
         private int _closeRaised;
 
         private int _cols = 80;
@@ -103,6 +104,12 @@ namespace PSTerm.Backends
 
         private enum ParseState { Data, Iac, Negotiate, SubNeg, SubNegIac }
         private ParseState _state = ParseState.Data;
+        private bool _lastWasCr;
+
+        private bool PeerIsBinary()
+        {
+            lock (_optionLock) { return _theyWill.Contains(OPT_BINARY); }
+        }
         private byte _pendingCommand;
 
         public event EventHandler<DataReceivedEventArgs> DataReceived;
@@ -179,6 +186,7 @@ namespace PSTerm.Backends
             {
                 int period = _settings.KeepAliveSeconds * 1000;
                 _keepAliveTimer = new Timer(OnKeepAlive, null, period, period);
+                if (_tornDown != 0) { try { _keepAliveTimer.Dispose(); } catch (Exception) { } _keepAliveTimer = null; }
             }
 
             RaiseConnected("Connected to " + _settings.Host + ":" + _settings.Port.ToString());
@@ -201,6 +209,9 @@ namespace PSTerm.Backends
             client.EndConnect(ar);
 
             _stream = client.GetStream();
+            // A peer that stops acknowledging (cable pulled, half-open link) must not hold the thread that
+            // types or pastes for the minutes TCP takes to give up; a timed-out write ends the session.
+            _stream.WriteTimeout = 5000;
         }
 
         /// <summary>
@@ -293,7 +304,13 @@ namespace PSTerm.Backends
                 {
                     case ParseState.Data:
                         if (b == IAC) _state = ParseState.Iac;
-                        else output[outLen++] = b;
+                        else if (_lastWasCr && b == 0 && !PeerIsBinary())
+                        {
+                            // NVT: a bare carriage return is sent as CR NUL. The NUL is not data; the terminal ignored
+                            // it, but a file transfer needs the bytes exactly as the device meant them.
+                            _lastWasCr = false;
+                        }
+                        else { output[outLen++] = b; _lastWasCr = (b == 0x0D); }
                         break;
 
                     case ParseState.Iac:
@@ -301,6 +318,7 @@ namespace PSTerm.Backends
                         {
                             // Escaped 0xFF: a literal data byte.
                             output[outLen++] = IAC;
+                            _lastWasCr = false;
                             _state = ParseState.Data;
                         }
                         else if (b == DO || b == DONT || b == WILL || b == WONT)
@@ -496,36 +514,52 @@ namespace PSTerm.Backends
         {
             if (!IsConnected || count <= 0) return;
 
-            // Any 0xFF in user data must be doubled, or the host reads it as IAC.
-            bool needsEscaping = false;
-            for (int i = 0; i < count; i++)
-            {
-                if (data[offset + i] == IAC) { needsEscaping = true; break; }
-            }
-
             try
             {
-                if (!needsEscaping)
-                {
-                    WriteRaw(data, offset, count);
-                    return;
-                }
-
-                byte[] escaped = new byte[count * 2];
-                int n = 0;
-                for (int i = 0; i < count; i++)
-                {
-                    byte b = data[offset + i];
-                    escaped[n++] = b;
-                    if (b == IAC) escaped[n++] = IAC;
-                }
-                WriteRaw(escaped, 0, n);
+                int length;
+                byte[] wire = Encode(data, offset, count, out length);
+                if (wire == null) WriteRaw(data, offset, count);
+                else WriteRaw(wire, 0, length);
             }
             catch (IOException ex)
             {
                 RaiseClosed(ex.Message, null);
             }
             catch (ObjectDisposedException) { }
+        }
+
+        /// <summary>
+        /// Put user data into the form the connection needs, or return null when it can go out as it is.
+        /// A 0xFF byte is doubled, or the host reads it as IAC. And unless 8-bit binary was agreed for our direction,
+        /// the stream is a network virtual terminal (RFC 854): a carriage return that is not followed by a line feed
+        /// has to be followed by NUL, which the host drops again. Without it a strict host sees a CR that is neither
+        /// a line end nor a character.
+        /// </summary>
+        private byte[] Encode(byte[] data, int offset, int count, out int length)
+        {
+            bool binary;
+            lock (_optionLock) { binary = _weWill.Contains(OPT_BINARY); }
+
+            bool changes = false;
+            for (int i = 0; i < count; i++)
+            {
+                byte b = data[offset + i];
+                if (b == IAC || (b == 13 && !binary && (i + 1 >= count || data[offset + i + 1] != 10))) { changes = true; break; }
+            }
+            length = count;
+            if (!changes) return null;
+
+            byte[] wire = new byte[count * 2];
+            int n = 0;
+            for (int i = 0; i < count; i++)
+            {
+                byte b = data[offset + i];
+                wire[n++] = b;
+                if (b == IAC) wire[n++] = IAC;
+                else if (b == 13 && !binary && (i + 1 >= count || data[offset + i + 1] != 10)) wire[n++] = 0;
+            }
+            length = n;
+            return wire;
         }
 
         private readonly object _writeLock = new object();
@@ -553,9 +587,12 @@ namespace PSTerm.Backends
         {
             if (cols > 0) _cols = cols;
             if (rows > 0) _rows = rows;
-            // SendWindowSize already declines unless NAWS was agreed, and writing
-            // with no socket is a no-op, so no connection check is needed here.
-            SendWindowSize();
+            // SendWindowSize declines unless NAWS was agreed. After the link has gone the write would throw
+            // into whoever resized the window, on every resize: nothing is sent then.
+            if (_testCapture == null && !IsConnected) return;
+            try { SendWindowSize(); }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
         }
 
         // =====================================================================
@@ -564,7 +601,9 @@ namespace PSTerm.Backends
 
         public void Disconnect()
         {
-            if (_closing) return;
+            // The link may already be closed (the peer hung up and RaiseClosed ran): the sockets and the
+            // timer still have to be let go of, so this is gated by its own flag, not by _closing.
+            if (Interlocked.Exchange(ref _tornDown, 1) != 0) return;
             _closing = true;
 
             if (_keepAliveTimer != null)
@@ -576,7 +615,7 @@ namespace PSTerm.Backends
             try { if (_stream != null) _stream.Close(); } catch (Exception) { }
             try { if (_client != null) _client.Close(); } catch (Exception) { }
 
-            if (_readerThread != null && _readerThread.IsAlive)
+            if (_readerThread != null && _readerThread.IsAlive && _readerThread != Thread.CurrentThread)
                 _readerThread.Join(1000);
 
             RaiseClosed(null, null);
@@ -636,18 +675,10 @@ namespace PSTerm.Backends
         /// <summary>Encode and send user data through the IAC-escaping path.</summary>
         public void TestWriteEscaped(byte[] data)
         {
-            bool needsEscaping = false;
-            for (int i = 0; i < data.Length; i++) { if (data[i] == IAC) { needsEscaping = true; break; } }
-            if (!needsEscaping) { WriteRaw(data, 0, data.Length); return; }
-
-            byte[] escaped = new byte[data.Length * 2];
-            int n = 0;
-            for (int i = 0; i < data.Length; i++)
-            {
-                escaped[n++] = data[i];
-                if (data[i] == IAC) escaped[n++] = IAC;
-            }
-            WriteRaw(escaped, 0, n);
+            int length;
+            byte[] wire = Encode(data, 0, data.Length, out length);
+            if (wire == null) WriteRaw(data, 0, data.Length);
+            else WriteRaw(wire, 0, length);
         }
     }
 }

@@ -36,6 +36,8 @@ namespace PSTerm.Render
         public TabState State = TabState.Connecting;
         /// <summary>A colour the operator gave the tab to flag its importance, or Empty.</summary>
         public Color Mark = Color.Empty;
+        /// <summary>Output has arrived in this tab since it was last in front.</summary>
+        public bool Activity;
         /// <summary>Anything the host wants to associate with this tab.</summary>
         public object Tag;
 
@@ -118,6 +120,14 @@ namespace PSTerm.Render
         public IList<TabStripItem> Items { get { return _items; } }
         public int Count { get { return _items.Count; } }
 
+        protected override AccessibleObject CreateAccessibilityInstance() { return new TabStripAccessible(this); }
+        internal Rectangle AccessibleNewTabBounds() { return NewTabBounds; }
+        internal void RequestNewTab()
+        {
+            EventHandler h = NewTabRequested;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
         public int SelectedIndex
         {
             get { return _selectedIndex; }
@@ -161,6 +171,10 @@ namespace PSTerm.Render
         {
             if (index < 0 || index >= _items.Count) return;
             _items.RemoveAt(index);
+
+            // A tab to the left of the selected one went: the selected tab is now one place further left, and
+            // is still the selected tab (closing a background tab must not switch the window to another).
+            if (index < _selectedIndex) _selectedIndex--;
 
             if (_items.Count == 0)
             {
@@ -387,7 +401,7 @@ namespace PSTerm.Render
                     format.Trimming = StringTrimming.EllipsisCharacter;
                     format.FormatFlags = StringFormatFlags.NoWrap;
 
-                    Color textColor = selected ? TextColor : MutedTextColor;
+                    Color textColor = selected ? TextColor : (item.Activity ? AccentColor : MutedTextColor);
                     using (SolidBrush brush = new SolidBrush(textColor))
                     {
                         RectangleF rect = new RectangleF(textLeft, 0, textRight - textLeft, Height);

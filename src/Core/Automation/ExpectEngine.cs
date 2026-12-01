@@ -120,7 +120,10 @@ namespace PSTerm.Automation
                         rule.Armed = false;
                         continue;
                     }
-                    if (rule.Pattern == null || !rule.Pattern.IsMatch(line)) continue;
+                    bool hit;
+                    try { hit = rule.Pattern != null && rule.Pattern.IsMatch(line); }
+                    catch (RegexMatchTimeoutException) { hit = false; }   // a runaway pattern is a pattern that did not match
+                    if (!hit) continue;
 
                     rule.Fired = true;
                     if (matched == null) matched = new List<ExpectRule>();

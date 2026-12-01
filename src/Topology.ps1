@@ -107,23 +107,29 @@ function Get-PSTermTopologyLayout {
         $layers[$k].Add($n)
     }
     $layerKeys = @($layers.Keys | Sort-Object)
+    # A layer wider than this goes on as another row: a hub seen from 500 devices would otherwise make a
+    # picture 150,000 pixels wide, which no bitmap can hold.
+    $maxPerRow = 12
     $widest = 1
-    foreach ($k in $layerKeys) { if ($layers[$k].Count -gt $widest) { $widest = $layers[$k].Count } }
+    foreach ($k in $layerKeys) { if ([Math]::Min($layers[$k].Count, $maxPerRow) -gt $widest) { $widest = [Math]::Min($layers[$k].Count, $maxPerRow) } }
     $canvasW = $widest * ($w + $hGap) - $hGap + 2 * $margin
 
     $pos = @{}
     $row = 0
     foreach ($k in $layerKeys) {
-        $items = @($layers[$k] | Sort-Object Name)
-        $rowW = $items.Count * ($w + $hGap) - $hGap
-        $x0 = ($canvasW - $rowW) / 2
-        for ($i = 0; $i -lt $items.Count; $i++) {
-            $pos[$items[$i].Name] = [pscustomobject]@{
-                Name = $items[$i].Name; Ip = $items[$i].Ip; Platform = $items[$i].Platform; Seed = $items[$i].Seed
-                X = [int]($x0 + $i * ($w + $hGap)); Y = [int]($margin + $row * ($h + $vGap)); W = $w; H = $h
+        $all = @($layers[$k] | Sort-Object Name)
+        for ($start = 0; $start -lt $all.Count; $start += $maxPerRow) {
+            $items = @($all[$start..([Math]::Min($start + $maxPerRow, $all.Count) - 1)])
+            $rowW = $items.Count * ($w + $hGap) - $hGap
+            $x0 = ($canvasW - $rowW) / 2
+            for ($i = 0; $i -lt $items.Count; $i++) {
+                $pos[$items[$i].Name] = [pscustomobject]@{
+                    Name = $items[$i].Name; Ip = $items[$i].Ip; Platform = $items[$i].Platform; Seed = $items[$i].Seed
+                    X = [int]($x0 + $i * ($w + $hGap)); Y = [int]($margin + $row * ($h + $vGap)); W = $w; H = $h
+                }
             }
+            $row++
         }
-        $row++
     }
     $canvasH = $(if ($row -eq 0) { 2 * $margin } else { [int]($margin * 2 + $row * ($h + $vGap) - $vGap) })
 
@@ -249,7 +255,9 @@ function New-PSTermTopologyBitmap {
     }
     $html = { param($h) [System.Drawing.ColorTranslator]::FromHtml($h) }
 
-    $bmp = New-Object System.Drawing.Bitmap([int]($layout.Width * $Scale), [int]($layout.Height * $Scale))
+    # No picture larger than a bitmap can reasonably be: the scale gives way before the size does.
+    $Scale = [Math]::Min([double]$Scale, [Math]::Min(12000.0 / [Math]::Max(1, $layout.Width), 12000.0 / [Math]::Max(1, $layout.Height)))
+    $bmp = New-Object System.Drawing.Bitmap([Math]::Max(1, [int]($layout.Width * $Scale)), [Math]::Max(1, [int]($layout.Height * $Scale)))
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     try {
         $g.SmoothingMode = 'AntiAlias'

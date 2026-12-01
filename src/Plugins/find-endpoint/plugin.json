@@ -1,0 +1,10 @@
+{
+  "title": "Find an endpoint",
+  "description": "Where is this MAC address, this IP address or this description? Looks it up in the MAC and ARP tables of every chosen device and says on which port, whether that port is an uplink, and what the port is called.",
+  "version": "1.0",
+  "timeoutSec": 90,
+  "parameters": {
+    "Search": { "label": "MAC, IP or text", "tip": "A MAC address in any usual notation, an IPv4 address, or part of an interface description." },
+    "IncludeUplinks": { "label": "Also show uplink ports", "tip": "A MAC address is usually seen on every switch between it and you. By default only the port closest to the device (not a link to another switch) is listed." }
+  }
+}

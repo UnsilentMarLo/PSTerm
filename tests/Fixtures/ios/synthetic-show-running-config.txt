@@ -1,0 +1,42 @@
+Building configuration...
+
+Current configuration : 1832 bytes
+!
+version 15.2
+service timestamps debug datetime msec
+no service password-encryption
+!
+hostname lab-core
+!
+enable secret 5 $1$abcd$Xyz123456789
+enable password cisco
+!
+username labadmin privilege 15 secret 9 $9$bjETsaSpRc$R2Cp1kkzmE96stJJxAfLxOxI5TFLVfV
+!
+ip domain-name lab.local
+ip ssh version 2
+ip http server
+ip http secure-server
+!
+snmp-server community public RO
+snmp-server community s3cret RW
+!
+logging host 192.168.77.5
+ntp server 192.168.77.1
+!
+interface Vlan1
+ ip address 192.168.77.1 255.255.255.0
+!
+banner motd ^C Authorized use only ^C
+!
+line con 0
+line vty 0 4
+ exec-timeout 0 0
+ password cisco
+ login
+ transport input all
+line vty 5 15
+ login local
+ transport input ssh
+!
+end

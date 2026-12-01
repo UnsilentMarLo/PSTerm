@@ -15,10 +15,9 @@
     Nothing here ever returns a secret as a plain string unless explicitly asked
     for at the point of use, and profiles store only a key into this file.
 
-    Status: the store works and is tested, but nothing in the connection path uses
-    it yet - there is no UI to save a password and no step that sends one. It is
-    here so that feature can be added without a design change, not as a place to
-    put passwords today.
+    Used by the connection editor (a saved password), by the quick credentials on the
+    toolbar and by rollouts. The DPAPI call has no extra entropy, so any process of
+    the same Windows account can read the file.
 #>
 
 Set-StrictMode -Version Latest
@@ -103,7 +102,8 @@ function Import-PSTermSecrets {
         return $table
     }
     catch {
-        Write-Warning "The credential store could not be read and will be ignored: $($_.Exception.Message)"
+        $kept = Keep-PSTermUnreadableFile -Path $path
+        Write-Warning "The credential store could not be read and will be ignored: $($_.Exception.Message)$(if ($kept) { " The file was kept as '$kept'." })"
         return @{}
     }
 }
@@ -115,19 +115,13 @@ function Save-PSTermSecrets {
     )
 
     $path = Get-PSTermSecretPath -Root $Root
-    $dir = Split-Path -Parent $path
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
 
     $object = [pscustomobject]@{}
     foreach ($key in $Secrets.Keys) {
         Add-Member -InputObject $object -NotePropertyName $key -NotePropertyValue $Secrets[$key] -Force
     }
 
-    $temp = "$path.tmp"
-    ($object | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $temp -Encoding UTF8
-    Move-Item -LiteralPath $temp -Destination $path -Force
+    Write-PSTermFileAtomic -Path $path -Text ($object | ConvertTo-Json -Depth 4)
 }
 
 function Set-PSTermSecret {

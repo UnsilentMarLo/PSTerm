@@ -34,6 +34,12 @@ namespace PSTerm.Automation
     {
         public string Name = "generic";
 
+        /// <summary>
+        /// The platform name the ntc-templates collection uses for this kind of device (cisco_ios, juniper_junos, ...),
+        /// which is how the output of a show command finds its TextFSM template. Empty when there is none.
+        /// </summary>
+        public string Platform = "";
+
         /// <summary>The unfinished last line is a prompt when this matches it.</summary>
         public string PromptPattern = @"^[\w.\-/()+@:~ ]*[>#$]\s*$";
         public string UserPromptPattern = @">\s*$";
@@ -45,7 +51,8 @@ namespace PSTerm.Automation
         public string DisablePagerCommand = "";
 
         /// <summary>A line of output that means the device refused the command.</summary>
-        public string ErrorPattern = @"^%\s";
+        // "%" starts IOS errors, but also plain information: key generation, warnings, hints. Those are not errors.
+        public string ErrorPattern = @"^%\s(?!(Generating\s|The key modulus size|Warning:|Use '|Key pair was generated|Applying\s))";
 
         /// <summary>Questions a command can end in: answered when asked to.</summary>
         /// <summary>"[confirm]": answered with Enter when the caller allows it.</summary>
@@ -60,7 +67,7 @@ namespace PSTerm.Automation
         /// message, a shutdown banner). It can land straight after a prompt and, left
         /// unconsidered, hides the prompt from whoever is waiting for it.
         /// </summary>
-        public string NoisePattern = @"^\*?[A-Za-z]{3}\s+\d+\s+[\d:.]+:\s*%|^\*{3}|^%\S";
+        public string NoisePattern = @"^(\d+:\s*)?\*?\.?[A-Za-z]{3}\s+\d+\s+(\d{4}\s+)?[\d:.]+(\s+[A-Za-z]{2,5})?:\s*%|^\*{3}|^%\S";
 
         public string PasswordPromptPattern = @"(password|passphrase|passcode)[^:\r\n]*:\s*$";
         public string UserNamePromptPattern = @"(user ?name|login)[^:\r\n]*:\s*$";
@@ -80,6 +87,37 @@ namespace PSTerm.Automation
         /// <summary>{minutes} is replaced.</summary>
         public string ReloadInCommand = "reload in {minutes}";
         public string ReloadCancelCommand = "reload cancel";
+
+        /// <summary>
+        /// How a change is undone when the way in is lost: "reload" (the device is told to reload in a few minutes, before
+        /// anything is changed: IOS, ASA), "commit" (a candidate configuration is committed with a timer and confirmed
+        /// when all is well, otherwise the device takes it back by itself: Junos, VyOS, EOS sessions) or "none" (the
+        /// device has no timer: NX-OS).
+        /// </summary>
+        public string RollbackModel = "reload";
+        /// <summary>The commit model: put the candidate in force, {minutes} or {hhmmss} until it must be confirmed.</summary>
+        public string CommitConfirmedCommand = "commit confirmed {minutes}";
+        /// <summary>The commit model: put the candidate in force for good (without a timer).</summary>
+        public string CommitCommand = "commit";
+        /// <summary>The commit model: confirm a commit that has a timer running (in configuration mode).</summary>
+        public string ConfirmCommitCommand = "commit";
+        /// <summary>The commit model: throw away a candidate that was not committed.</summary>
+        public string DiscardCommand = "rollback 0";
+        /// <summary>The commit model: leave configuration mode and drop the candidate in one go, for a device that refuses a plain exit after a failed line (VyOS: "exit discard"). Empty when not needed.</summary>
+        public string ExitDiscardCommand = "";
+        /// <summary>The commit model: "config" when the save command is a configuration-mode command (VyOS), "exec" when it is given after leaving configuration mode.</summary>
+        public string SaveMode = "exec";
+
+        /// <summary>A harmless command a second login runs to prove that the way in still works after a change.</summary>
+        public string VerifyCommand = "show clock";
+
+        /// <summary>The command that prints the running configuration.</summary>
+        public string ShowConfigCommand = "show running-config";
+        /// <summary>
+        /// Lines of the configuration listing that change by themselves (timestamps, checksums), one regular
+        /// expression: a saved copy leaves them out, so two copies differ only where the configuration did.
+        /// </summary>
+        public string VolatileConfigPattern = @"^(Building configuration|Current configuration\s*:|! Last configuration change|! NVRAM config last updated|! No configuration change since|ntp clock-period)";
     }
 
     public sealed class CommandResult
@@ -102,6 +140,15 @@ namespace PSTerm.Automation
 
     public sealed class DeviceSession : IDisposable
     {
+        // A pattern from a driver file that backtracks badly must cost a moment, not hang the reader thread.
+        private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(1);
+
+        private static bool Hit(Regex rx, string text)
+        {
+            try { return rx.IsMatch(text); }
+            catch (RegexMatchTimeoutException) { return false; }
+        }
+
         private readonly ITerminalBackend _backend;
         private readonly StreamDecoder _decoder;
         private readonly DeviceDriver _driver;
@@ -122,6 +169,20 @@ namespace PSTerm.Automation
 
         public event EventHandler Closed;
 
+        /// <summary>
+        /// How long a connection may say nothing before a bare Enter is sent to wake it, and how long
+        /// between two of them. A serial console that shows nothing is waiting for a key, so the default
+        /// is short. A network device that is slow to show its login prompt is not: an Enter sent at
+        /// that moment becomes an empty user name, and the real password then goes to the wrong prompt.
+        /// The caller sets longer times for SSH and Telnet.
+        /// </summary>
+        /// <summary>The height of the screen a pseudo-console draws on, so that its cursor moves between rows
+        /// are read as line breaks. 0 (the default) for transports that send real line breaks.</summary>
+        public int ScreenRows { get { return _assembler.ScreenRows; } set { _assembler.ScreenRows = value; } }
+
+        public int WakeAfterMs = 400;
+        public int WakeEveryMs = 1500;
+
         public DeviceSession(ITerminalBackend backend, DeviceDriver driver, TerminalEncoding encoding)
         {
             if (backend == null) throw new ArgumentNullException("backend");
@@ -129,20 +190,20 @@ namespace PSTerm.Automation
             _driver = driver ?? new DeviceDriver();
             _decoder = new StreamDecoder(encoding);
 
-            RegexOptions o = RegexOptions.IgnoreCase;
-            _noise = new Regex(_driver.NoisePattern, RegexOptions.None);
-            _prompt = new Regex(_driver.PromptPattern, o);
-            _user = new Regex(_driver.UserPromptPattern, o);
-            _privileged = new Regex(_driver.PrivilegedPromptPattern, o);
-            _config = new Regex(_driver.ConfigPromptPattern, o);
-            _pager = new Regex(_driver.PagerPattern, o);
-            _error = new Regex(_driver.ErrorPattern, RegexOptions.None);
-            _confirm = new Regex(_driver.ConfirmPattern, o);
-            _yesNo = new Regex(_driver.YesNoPattern, o);
-            _passwordPrompt = new Regex(_driver.PasswordPromptPattern, o);
-            _userPrompt = new Regex(_driver.UserNamePromptPattern, o);
-            _readOnlyAllow = new Regex(_driver.ReadOnlyPattern, o);
-            _readOnlyDeny = new Regex(_driver.ReadOnlyDenyPattern, RegexOptions.IgnoreCase);
+            RegexOptions o = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+            _noise = new Regex(_driver.NoisePattern, RegexOptions.None, MatchTimeout);
+            _prompt = new Regex(_driver.PromptPattern, o, MatchTimeout);
+            _user = new Regex(_driver.UserPromptPattern, o, MatchTimeout);
+            _privileged = new Regex(_driver.PrivilegedPromptPattern, o, MatchTimeout);
+            _config = new Regex(_driver.ConfigPromptPattern, o, MatchTimeout);
+            _pager = new Regex(_driver.PagerPattern, o, MatchTimeout);
+            _error = new Regex(_driver.ErrorPattern, RegexOptions.None, MatchTimeout);
+            _confirm = new Regex(_driver.ConfirmPattern, o, MatchTimeout);
+            _yesNo = new Regex(_driver.YesNoPattern, o, MatchTimeout);
+            _passwordPrompt = new Regex(_driver.PasswordPromptPattern, o, MatchTimeout);
+            _userPrompt = new Regex(_driver.UserNamePromptPattern, o, MatchTimeout);
+            _readOnlyAllow = new Regex(_driver.ReadOnlyPattern, o, MatchTimeout);
+            _readOnlyDeny = new Regex(_driver.ReadOnlyDenyPattern, RegexOptions.IgnoreCase, MatchTimeout);
 
             _backend.DataReceived += OnData;
             _backend.Closed += OnClosed;
@@ -161,13 +222,13 @@ namespace PSTerm.Automation
             lock (_gate)
             {
                 string pending = _assembler.Pending.Trim();
-                if (pending.Length > 0 && !_noise.IsMatch(pending)) return pending;
+                if (pending.Length > 0 && !Hit(_noise, pending)) return pending;
 
                 for (int i = _lines.Count - 1; i >= 0 && i >= _lines.Count - 12; i--)
                 {
                     string line = _lines[i].Trim();
-                    if (line.Length == 0 || _noise.IsMatch(line)) continue;
-                    return _prompt.IsMatch(line) ? line : "";
+                    if (line.Length == 0 || Hit(_noise, line)) continue;
+                    return Hit(_prompt, line) ? line : "";
                 }
                 return pending;
             }
@@ -184,11 +245,11 @@ namespace PSTerm.Automation
             {
                 string pending = _assembler.Pending.Trim();
                 index = _lines.Count;
-                if (pending.Length > 0 && !_noise.IsMatch(pending)) return pending;
+                if (pending.Length > 0 && !Hit(_noise, pending)) return pending;
                 for (int i = _lines.Count - 1; i >= 0 && i >= _lines.Count - 12; i--)
                 {
                     string line = _lines[i].Trim();
-                    if (line.Length == 0 || _noise.IsMatch(line)) continue;
+                    if (line.Length == 0 || Hit(_noise, line)) continue;
                     index = i;
                     return line;
                 }
@@ -207,9 +268,9 @@ namespace PSTerm.Automation
             {
                 string p = Prompt;
                 if (p.Length == 0) return "Unknown";
-                if (_config.IsMatch(p)) return "Config";
-                if (_privileged.IsMatch(p)) return "Privileged";
-                if (_user.IsMatch(p)) return "User";
+                if (Hit(_config, p)) return "Config";
+                if (Hit(_privileged, p)) return "Privileged";
+                if (Hit(_user, p)) return "User";
                 return "Unknown";
             }
         }
@@ -265,6 +326,39 @@ namespace PSTerm.Automation
         /// </summary>
         public bool ReadOnly { get { return _readOnly; } }
         public void MakeReadOnly() { _readOnly = true; }
+
+        /// <summary>
+        /// Whether a command only looks at the device. It must start like a look-only command, hold nothing but
+        /// printable ASCII (no control characters that edit the line on the device, no look-alike letters), and
+        /// pipe only into the filters that change what is shown (begin, include, exclude, section, count - or an
+        /// abbreviation of one). Everything else is refused: IOS accepts abbreviated words, so a list of
+        /// forbidden words can always be talked around, while a list of allowed ones cannot.
+        /// </summary>
+        public bool CommandIsReadOnly(string command)
+        {
+            if (command == null) return false;
+            if (!Hit(_readOnlyAllow, command) || Hit(_readOnlyDeny, command)) return false;
+            foreach (char c in command) { if (c < ' ' || c > '~') return false; }
+
+            int bar = command.IndexOf('|');
+            if (bar < 0) return true;
+            string[] parts = command.Substring(bar).Split('|');
+            for (int i = 1; i < parts.Length; i++)
+            {
+                string text = parts[i].Trim();
+                int space = text.IndexOf(' ');
+                string word = (space < 0 ? text : text.Substring(0, space)).ToLowerInvariant();
+                if (word.Length == 0) return false;
+                if (!IsPrefixOf(word, "begin") && !IsPrefixOf(word, "include") && !IsPrefixOf(word, "exclude")
+                    && !IsPrefixOf(word, "section") && !IsPrefixOf(word, "count")) return false;
+            }
+            return true;
+        }
+
+        private static bool IsPrefixOf(string word, string full)
+        {
+            return word.Length <= full.Length && full.StartsWith(word, StringComparison.Ordinal);
+        }
 
         /// <summary>Every command this session sent through Invoke, in order (for an audit log).</summary>
         public string[] SentCommands { get { lock (_sent) { return _sent.ToArray(); } } }
@@ -329,8 +423,8 @@ namespace PSTerm.Automation
                 if (autoConfirm) question = LastRealLine(out questionIndex);
                 if (autoConfirm && quiet >= 150 && questionIndex != answeredIndex)
                 {
-                    if (_confirm.IsMatch(question)) { answeredIndex = questionIndex; Write("\r"); WaitForChange(400); continue; }
-                    if (_yesNo.IsMatch(question)) { answeredIndex = questionIndex; Write(yesNoReply + "\r"); WaitForChange(400); continue; }
+                    if (Hit(_confirm, question)) { answeredIndex = questionIndex; Write("\r"); WaitForChange(400); continue; }
+                    if (Hit(_yesNo, question)) { answeredIndex = questionIndex; Write(yesNoReply + "\r"); WaitForChange(400); continue; }
                 }
 
                 // Some commands (reload in N) answer a confirmation with a banner and do not draw
@@ -359,7 +453,7 @@ namespace PSTerm.Automation
 
                 // A prompt ends the command only once the device has stopped talking.
                 string effective = EffectivePrompt();
-                if (quiet >= 120 && effective.Length > 0 && _prompt.IsMatch(effective)) return true;
+                if (quiet >= 120 && effective.Length > 0 && Hit(_prompt, effective)) return true;
 
                 WaitForChange(50);
             }
@@ -389,6 +483,8 @@ namespace PSTerm.Automation
         {
             int start = Environment.TickCount;
             bool sentUser = false, sentPassword = false, sentEnable = false, enableAsked = false, answeredLeftover = false;
+            int secretSeq = -1;                 // what had arrived when a password was last sent
+            int secretTick = unchecked(start - 60000);
             int lastWake = unchecked(start - 10000);
 
             while (unchecked(Environment.TickCount - start) < timeoutMs)
@@ -405,39 +501,44 @@ namespace PSTerm.Automation
 
                 // A question left unanswered by whoever was here before. "No" is the answer that
                 // changes nothing.
-                if ((_yesNo.IsMatch(pending) || _confirm.IsMatch(pending)) && !answeredLeftover)
+                if ((Hit(_yesNo, pending) || Hit(_confirm, pending)) && !answeredLeftover)
                 {
                     // For a [confirm] anything but a bare Enter declines, so "n" cancels.
                     answeredLeftover = true;
-                    Write(_yesNo.IsMatch(pending) ? "no\r" : "n\r");
+                    Write(Hit(_yesNo, pending) ? "no\r" : "n\r");
                     WaitForChange(400);
                     continue;
                 }
 
-                if (_passwordPrompt.IsMatch(pending))
+                if (Hit(_passwordPrompt, pending))
                 {
+                    // A password the device has not answered yet is not a refusal. Checking it against a
+                    // RADIUS or TACACS+ server can take seconds, and the old prompt stays on the line
+                    // meanwhile. Only a prompt that came back after new output counts as "asked again".
+                    if ((sentPassword || sentEnable) && Seq == secretSeq) { WaitForChange(200); continue; }
+
                     if (!sentPassword && !enableAsked)
                     {
                         if (string.IsNullOrEmpty(password)) return "The device asks for a password and none is saved.";
-                        sentPassword = true; Write(password + "\r"); WaitForChange(300); continue;
+                        sentPassword = true; secretSeq = Seq; secretTick = Environment.TickCount; Write(password + "\r"); WaitForChange(300); continue;
                     }
                     if (enableAsked && !sentEnable)
                     {
                         if (string.IsNullOrEmpty(enablePassword)) return "The device asks for an enable password and none is saved.";
-                        sentEnable = true; Write(enablePassword + "\r"); WaitForChange(300); continue;
+                        sentEnable = true; secretSeq = Seq; secretTick = Environment.TickCount; Write(enablePassword + "\r"); WaitForChange(300); continue;
                     }
                     // Asked again after an answer: it was refused, and is not tried twice.
                     return enableAsked ? "The enable password was refused." : "The password was refused.";
                 }
 
-                if (_userPrompt.IsMatch(pending) && !sentUser && !string.IsNullOrEmpty(user))
+                if (Hit(_userPrompt, pending) && !sentUser && !string.IsNullOrEmpty(user))
                 {
                     sentUser = true; Write(user + "\r"); WaitForChange(300); continue;
                 }
 
-                if (_prompt.IsMatch(pending))
+                if (Hit(_prompt, pending))
                 {
-                    if (enter && !enableAsked && _user.IsMatch(pending))
+                    if (enter && !enableAsked && Hit(_user, pending))
                     {
                         enableAsked = true;
                         Write(_driver.EnableCommand + "\r");
@@ -447,7 +548,9 @@ namespace PSTerm.Automation
                     break;
                 }
 
-                if (pending.Length == 0 && QuietMs >= 400 && unchecked(Environment.TickCount - lastWake) >= 1500)
+                // Never while a password is being checked: that Enter would be taken as an answer to whatever comes next.
+                if (pending.Length == 0 && QuietMs >= WakeAfterMs && unchecked(Environment.TickCount - lastWake) >= WakeEveryMs &&
+                    unchecked(Environment.TickCount - secretTick) >= 10000)
                 {
                     // A serial console showing nothing is usually waiting for a key. Asked again
                     // every so often: the first key can arrive before the console is listening
@@ -490,7 +593,7 @@ namespace PSTerm.Automation
         {
             if (command == null) command = "";
 
-            if (_readOnly && (!_readOnlyAllow.IsMatch(command) || _readOnlyDeny.IsMatch(command)))
+            if (_readOnly && !CommandIsReadOnly(command))
             {
                 CommandResult refused = new CommandResult();
                 refused.Command = command;
@@ -527,8 +630,8 @@ namespace PSTerm.Automation
 
             foreach (string line in result.Lines)
             {
-                if (_noise.IsMatch(line.Trim())) result.NoiseSeen = true;
-                if (result.Error.Length == 0 && _error.IsMatch(line)) result.Error = line.Trim();
+                if (Hit(_noise, line.Trim())) result.NoiseSeen = true;
+                if (result.Error.Length == 0 && Hit(_error, line)) result.Error = line.Trim();
             }
 
             // Output is trimmed of the blank lines a device puts around it.

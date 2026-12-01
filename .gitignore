@@ -24,3 +24,5 @@ Profiles/profiles.json.tmp
 # Code signing artefacts
 *.cer
 *.pfx
+
+Profiles/*.bak

@@ -56,37 +56,77 @@ function ConvertTo-PSTermDataTable {
     .SYNOPSIS
         Rows (objects with the same kind of properties) -> a DataTable, so the grid can sort
         by any column. A column whose values are all numbers is a number column.
+    .DESCRIPTION
+        Reads every row once. A table with hundreds of thousands of rows would freeze the window
+        while it is built and while the grid paints it, so only the first $MaxRows rows go into the
+        table; the full count is kept in ExtendedProperties['TotalRows'] and the CSV export has all of them.
     #>
-    param([AllowEmptyCollection()][object[]]$Row = @())
+    param([AllowEmptyCollection()][object[]]$Row = @(), [int]$MaxRows = 20000)
+
+    $total = @($Row).Count
+    $take = [Math]::Min($total, [Math]::Max(0, $MaxRows))
+
+    # Pass 1: which columns there are, and which hold only numbers.
+    $index = New-Object 'System.Collections.Generic.Dictionary[string,int]'
+    $names = New-Object System.Collections.Generic.List[string]
+    $numeric = New-Object System.Collections.Generic.List[bool]
+    $integral = New-Object System.Collections.Generic.List[bool]
+    $seen = New-Object System.Collections.Generic.List[bool]
+    $whole = @{ ([int]) = $true; ([long]) = $true; ([int16]) = $true; ([byte]) = $true }
+    $fraction = @{ ([double]) = $true; ([single]) = $true; ([decimal]) = $true }
+
+    for ($r = 0; $r -lt $take; $r++) {
+        foreach ($p in $Row[$r].PSObject.Properties) {
+            # A property that holds nothing still makes a column.
+            $i = 0
+            if (-not $index.TryGetValue($p.Name, [ref]$i)) {
+                $i = $names.Count; $index[$p.Name] = $i; $names.Add($p.Name)
+                $numeric.Add($true); $integral.Add($true); $seen.Add($false)
+            }
+            if (-not $numeric[$i] -and $seen[$i]) { continue }
+            $v = $p.Value
+            if ($null -eq $v -or ($v -is [string] -and $v.Length -eq 0)) { continue }
+            $seen[$i] = $true
+            $type = $v.GetType()
+            if ($whole.ContainsKey($type)) { }
+            elseif ($fraction.ContainsKey($type)) { $integral[$i] = $false }
+            else { $numeric[$i] = $false }
+        }
+    }
 
     $table = New-Object System.Data.DataTable
-    $names = New-Object System.Collections.Generic.List[string]
-    foreach ($r in $Row) { foreach ($p in $r.PSObject.Properties) { if (-not $names.Contains($p.Name)) { $names.Add($p.Name) } } }
+    $width = $names.Count
+    # 0 = text, 1 = whole numbers, 2 = fractions. A value is cast to its column's type: Rows.Add does not
+    # unwrap the PowerShell wrapper that a value taken from a piped object may still carry.
+    $kind = New-Object 'int[]' $width
+    for ($c = 0; $c -lt $width; $c++) {
+        $type = [string]
+        if ($numeric[$c] -and $seen[$c]) { $type = $(if ($integral[$c]) { [long] } else { [double] }) }
+        $kind[$c] = $(if ($type -eq [long]) { 1 } elseif ($type -eq [double]) { 2 } else { 0 })
+        [void]$table.Columns.Add($names[$c], $type)
+    }
 
-    foreach ($n in $names) {
-        $numeric = $true; $integral = $true; $seen = $false
-        foreach ($r in $Row) {
-            $prop = $r.PSObject.Properties[$n]
-            if (-not $prop -or $null -eq $prop.Value -or $prop.Value -eq '') { continue }
-            $seen = $true
-            $v = $prop.Value
-            if ($v -is [int] -or $v -is [long] -or $v -is [int16] -or $v -is [byte]) { continue }
-            if ($v -is [double] -or $v -is [single] -or $v -is [decimal]) { $integral = $false; continue }
-            $numeric = $false; break
+    # Pass 2: whole rows at once, with the table's bookkeeping switched off while it fills.
+    # One array is reused: Rows.Add copies its values.
+    $blank = New-Object 'object[]' $width
+    for ($c = 0; $c -lt $width; $c++) { $blank[$c] = [System.DBNull]::Value }
+    $values = New-Object 'object[]' $width
+    $table.BeginLoadData()
+    try {
+        for ($r = 0; $r -lt $take; $r++) {
+            [System.Array]::Copy($blank, $values, $width)
+            foreach ($p in $Row[$r].PSObject.Properties) {
+                $v = $p.Value
+                if ($null -eq $v -or ($v -is [string] -and $v.Length -eq 0)) { continue }
+                $c = $index[$p.Name]
+                $k = $kind[$c]
+                if ($k -eq 0) { $values[$c] = [string]$v } elseif ($k -eq 1) { $values[$c] = [long]$v } else { $values[$c] = [double]$v }
+            }
+            [void]$table.Rows.Add($values)
         }
-        $type = $(if ($numeric -and $seen) { $(if ($integral) { [long] } else { [double] }) } else { [string] })
-        [void]$table.Columns.Add($n, $type)
     }
-    foreach ($r in $Row) {
-        $dr = $table.NewRow()
-        foreach ($n in $names) {
-            $prop = $r.PSObject.Properties[$n]
-            if (-not $prop -or $null -eq $prop.Value -or $prop.Value -eq '') { $dr[$n] = [System.DBNull]::Value; continue }
-            $col = $table.Columns[$n]
-            $dr[$n] = $(if ($col.DataType -eq [string]) { [string]$prop.Value } else { $prop.Value })
-        }
-        $table.Rows.Add($dr)
-    }
+    finally { $table.EndLoadData() }
+    $table.ExtendedProperties['TotalRows'] = $total
     , $table
 }
 
@@ -215,6 +255,7 @@ function New-PSTermPluginDialog {
     $pluginList.Dock = 'Top'; $pluginList.IntegralHeight = $false; $pluginList.BorderStyle = 'None'
     Set-PSTermListBoxTheme -List $pluginList -Theme $theme -Font $form.Font -Scale $scale
     $pluginList.Height = $pluginList.ItemHeight * 5
+    $pluginList.AccessibleName = 'Plugins'
     $tips.SetTip($pluginList, 'The plugins that can be run. Built-in ones ship with PSTerm; yours are read from the Plugins folder.')
 
     $desc = New-Object System.Windows.Forms.Label
@@ -234,7 +275,7 @@ function New-PSTermPluginDialog {
     $connectionHeader.Height += $gap
     $credGrid = New-PSTermFieldGrid
     $credGrid.Padding = New-Object System.Windows.Forms.Padding(0, [int](4 * $scale), 0, 0)
-    $loginBox = Add-PSTermField $credGrid 'Log in with' (New-PSTermComboField -Items @('(each connection''s own login)')) $theme -Tip 'A quick credential for the user name and password. PSTerm logs in; the plugin never sees the password.' -Tips $tips
+    $loginBox = Add-PSTermField $credGrid 'Log in with' (New-PSTermComboField -Items @('(each connection''s own login)')) $theme -Tip 'A quick credential for the user name and password. PSTerm logs in, and the plugin is not handed the password.' -Tips $tips
     $enableBox = Add-PSTermField $credGrid 'Enable with' (New-PSTermComboField -Items @('(none)')) $theme -Tip 'A quick credential holding the enable password, for devices that need it.' -Tips $tips
     $atOnce = Add-PSTermField $credGrid 'Devices at once' (New-PSTermTextField '10') $theme -Tip 'How many devices are asked at the same time.' -Tips $tips
 
@@ -253,6 +294,8 @@ function New-PSTermPluginDialog {
 
     $filter = New-Object System.Windows.Forms.TextBox
     $filter.Dock = 'Fill'
+    # Measured with the font it will be drawn in, not the framework default.
+    $filter.Font = $form.Font
     Set-PSTermPlaceholder -TextBox $filter -Text 'Filter devices' -Theme $theme
     $tips.SetTip($filter, 'Type part of a name or folder to narrow the list. Devices you picked stay picked while hidden.')
     $filterHost = New-Object System.Windows.Forms.Panel
@@ -264,6 +307,8 @@ function New-PSTermPluginDialog {
     $targetList.Dock = 'Fill'; $targetList.IntegralHeight = $false; $targetList.BorderStyle = 'None'
     $targetList.SelectionMode = 'MultiExtended'
     Set-PSTermListBoxTheme -List $targetList -Theme $theme -Font $form.Font -Scale $scale
+    $targetList.AccessibleName = 'Devices'
+    $filter.AccessibleName = 'Filter devices'
     $tips.SetTip($targetList, 'Pick the devices to ask. Ctrl-click and Shift-click pick several.')
 
     $pickRow = New-Object System.Windows.Forms.FlowLayoutPanel
@@ -312,6 +357,7 @@ function New-PSTermPluginDialog {
     $grid.AutoSizeColumnsMode = 'DisplayedCells'; $grid.AllowUserToResizeRows = $false
     $grid.ColumnHeadersHeightSizeMode = 'AutoSize'
     $grid.Font = $form.Font
+    $grid.AccessibleName = 'Results table'
     # DataGridView has no public switch for double buffering; without it scrolling repaints cell
     # by cell, and parts of the table flicker.
     [System.Windows.Forms.DataGridView].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic,Instance').SetValue($grid, $true, $null)
@@ -368,7 +414,7 @@ function New-PSTermPluginDialog {
         try {
             $needle = $(if (Test-PSTermPlaceholderActive -TextBox $filter) { '' } else { $filter.Text.Trim() })
             $all = @(Get-PSTermPluginTargetEntries -State $State)
-            $st.Targets = @($all | Where-Object { -not $needle -or $_.Label -like "*$needle*" })
+            $st.Targets = @($all | Where-Object { -not $needle -or (Test-PSTermTextContains $_.Label $needle) })
             $targetList.BeginUpdate()
             $targetList.Items.Clear()
             foreach ($entry in $st.Targets) { [void]$targetList.Items.Add($(if ($entry.Busy) { "$($entry.Label)   (open in a tab)" } else { $entry.Label })) }
@@ -532,9 +578,18 @@ function New-PSTermPluginDialog {
         $timer.Stop()
         $run = $st.Run
         $st.Rows = @($run.Rows)
-        $st.Table = ConvertTo-PSTermDataTable -Row $st.Rows
-        $st.HostsTable = ConvertTo-PSTermDataTable -Row @($run.Hosts)
-        $st.Topology = $(if ($run.Plugin.Topology -and $st.Rows.Count -gt 0) { Get-PSTermTopology -Row $st.Rows } else { $null })
+        # Whatever goes wrong while the results are prepared (a plugin that returns rows the table or the
+        # topology cannot take) must leave the window usable: the buttons are enabled again below, always.
+        $prepared = ''
+        try {
+            $st.Table = ConvertTo-PSTermDataTable -Row $st.Rows
+            $st.HostsTable = ConvertTo-PSTermDataTable -Row @($run.Hosts)
+            $st.Topology = $(if ($run.Plugin.Topology -and $st.Rows.Count -gt 0) { Get-PSTermTopology -Row $st.Rows } else { $null })
+        }
+        catch {
+            $prepared = $_.Exception.Message
+            $st.Table = ConvertTo-PSTermDataTable -Row @(); $st.HostsTable = ConvertTo-PSTermDataTable -Row @(); $st.Topology = $null
+        }
 
         $ok = @($run.Hosts | Where-Object { $_.Status -eq 'OK' }).Count
         $failed = @($run.Hosts | Where-Object { $_.Status -eq 'Failed' }).Count
@@ -546,6 +601,10 @@ function New-PSTermPluginDialog {
         if ($timed) { $text += ", $timed timed out" }
         if ($stopped) { $text += ", $stopped stopped" }
         $text += " - $($st.Rows.Count) rows in $secs s"
+        $shown = $(if ($st.Table -and $st.Table.ExtendedProperties.ContainsKey('TotalRows')) { [int]$st.Table.Rows.Count } else { $st.Rows.Count })
+        if ($shown -lt $st.Rows.Count) { $text += " (the table shows the first $shown; the CSV and the log have all of them)" }
+        if ($prepared) { $text += ". The results could not be shown as a table: $prepared"; $failed = [Math]::Max(1, $failed) }
+        if ($run.PSObject.Properties['LogError'] -and $run.LogError) { $text += ". The log could not be written: $($run.LogError)" }
         & $setStatus $text $(if ($failed -or $timed) { 'Warning' } else { 'Info' })
 
         $runButton.Enabled = $true; $stopButton.Enabled = $false; $pluginList.Enabled = $true
@@ -555,7 +614,7 @@ function New-PSTermPluginDialog {
 
         # Show the table; when nothing came back but something went wrong, show why.
         $viewBox.SelectedIndex = $(if ($st.Rows.Count -eq 0 -and ($failed -or $timed)) { 1 } elseif ($run.Plugin.Topology -and $svgButton.Enabled) { 2 } else { 0 })
-        & $showView
+        try { & $showView } catch { & $setStatus "The picture could not be drawn: $($_.Exception.Message)" 'Warning' }
     }.GetNewClosure()
 
     $timer.Add_Tick({
@@ -586,8 +645,9 @@ function New-PSTermPluginDialog {
         if (-not (Test-PSTermPluginApproved -Plugin $p -Root $State.Root)) {
             $answer = Show-PSTermMessage -Theme $theme -Owner $form -Title 'Approve this plugin?' -Buttons YesNo -Level Warning -Message (
                 "'$($p.Title)' is not part of PSTerm. It is PowerShell code from:`r`n`r`n$($p.Folder)`r`n`r`n" +
-                "It will run on this computer, but its sessions can only look at devices (show, ping, ...); PSTerm refuses anything else.`r`n`r`n" +
-                "Run it only if you trust where it came from. Changing the plugin asks again.`r`n`r`nApprove and run it?")
+                "Its device sessions can only look (show, ping, ...); PSTerm refuses anything else on a device. " +
+                "But the script itself runs on this computer with your Windows rights: it could read your files or use the network, and PSTerm cannot stop that.`r`n`r`n" +
+                "Approve it only if you have read it or trust where it came from. Changing the plugin asks again.`r`n`r`nApprove and run it?")
             if ($answer -ne 'Yes') { return $false }
             Approve-PSTermPlugin -Plugin $p -Root $State.Root
         }
@@ -619,8 +679,9 @@ function New-PSTermPluginDialog {
     $csvButton.Add_Click({
         if ($st.Rows.Count -eq 0) { return }
         $dlg = New-Object System.Windows.Forms.SaveFileDialog
-        $dlg.Filter = 'CSV file (*.csv)|*.csv'; $dlg.FileName = "$($st.Plugin.Id)-$(Get-Date -Format 'yyyyMMdd-HHmm').csv"
+        $dlg.Filter = 'CSV file (*.csv)|*.csv'; $dlg.FileName = "$($st.Plugin.Id)-$((Get-Date).ToString('yyyyMMdd-HHmm', [System.Globalization.CultureInfo]::InvariantCulture)).csv"
         try { if ($dlg.ShowDialog($form) -eq 'OK') { Export-PSTermPluginRows -Row $st.Rows -Path $dlg.FileName; & $setStatus "Saved $($dlg.FileName)" } }
+        catch { & $setStatus "The file could not be saved: $($_.Exception.Message)" 'Danger' }   # a CSV open in Excel is the usual cause
         finally { $dlg.Dispose() }
     }.GetNewClosure())
 
@@ -635,6 +696,7 @@ function New-PSTermPluginDialog {
                 & $setStatus "Saved $($dlg.FileName)"
             }
         }
+        catch { & $setStatus "The file could not be saved: $($_.Exception.Message)" 'Danger' }
         finally { $dlg.Dispose() }
     }.GetNewClosure())
 

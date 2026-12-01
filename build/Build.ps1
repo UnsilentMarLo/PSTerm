@@ -48,16 +48,34 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $PSScriptRoot
+$versionFile = Join-Path (Join-Path $Root 'src') 'version.txt'
+$Version = $(if (Test-Path -LiteralPath $versionFile) { (Get-Content -Raw -LiteralPath $versionFile).Trim() } else { '' })
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "src\version.txt does not hold a version like 2.0.0 (it has '$Version')." }
 if (-not $Output) { $Output = Join-Path $Root 'dist\PSTerm' }
 
 Write-Host "PSTerm build" -ForegroundColor Cyan
 Write-Host ("-" * 50)
+Write-Host "Version: $Version"
 Write-Host "Source : $Root"
 Write-Host "Output : $Output"
 
 # ---------------------------------------------------------------- stage -----
 
 if (Test-Path -LiteralPath $Output) {
+    # The folder is emptied before the build, so it must be one this script made: never a drive, the
+    # user's home, or a folder that holds the source (-Output . would delete the repository).
+    $full = [System.IO.Path]::GetFullPath($Output).TrimEnd('\')
+    $sourceFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $userHome = [Environment]::GetFolderPath('UserProfile').TrimEnd('\')
+    if ([System.IO.Path]::GetPathRoot($full).TrimEnd('\') -eq $full -or $full -eq $userHome -or
+        $sourceFull.Equals($full, [System.StringComparison]::OrdinalIgnoreCase) -or
+        $sourceFull.StartsWith($full + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to build into '$full': it is a drive, your home folder, or contains the source. Choose an empty folder or a new one."
+    }
+    $existing = @(Get-ChildItem -LiteralPath $full -Force | Select-Object -First 1)
+    if ($existing.Count -gt 0 -and -not (Test-Path -LiteralPath (Join-Path $full 'PSTerm.ps1'))) {
+        throw "Refusing to empty '$full': it is not empty and does not look like an earlier PSTerm build (no PSTerm.ps1 in it)."
+    }
     Remove-Item -LiteralPath $Output -Recurse -Force
 }
 New-Item -ItemType Directory -Path $Output -Force | Out-Null
@@ -67,6 +85,8 @@ New-Item -ItemType Directory -Path $Output -Force | Out-Null
 $include = @(
     'PSTerm.ps1'
     'PSTerm.cmd'
+    'PSTerm.psd1'
+    'PSTerm.psm1'
     'LICENSE'
     'README.md'
 )
@@ -137,21 +157,21 @@ and run offline. The folder package works without an .exe.
         $icon = Join-Path $Root 'src\icon.ico'
         $exePath = Join-Path $Output 'PSTerm.exe'
 
-        $args = @{
+        $exeArgs = @{
             inputFile   = Join-Path $Output 'PSTerm.ps1'
             outputFile  = $exePath
             title       = 'PSTerm'
             description = 'A native PowerShell serial, SSH and Telnet terminal'
             company     = ''
             product     = 'PSTerm'
-            version     = '2.0.0.0'
+            version     = "$Version.0"
             noConsole   = $true       # it is a GUI application
             STA         = $true       # WinForms requires a single-threaded apartment
             DPIAware    = $true
         }
-        if (Test-Path -LiteralPath $icon) { $args['iconFile'] = $icon }
+        if (Test-Path -LiteralPath $icon) { $exeArgs['iconFile'] = $icon }
 
-        Invoke-ps2exe @args
+        Invoke-ps2exe @exeArgs
         Write-Host "Produced $exePath" -ForegroundColor Green
     }
 }

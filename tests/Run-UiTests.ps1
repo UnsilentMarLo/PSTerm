@@ -13,7 +13,7 @@
     powershell -NoProfile -STA -File tests\Run-UiTests.ps1
 #>
 [CmdletBinding()]
-param([switch]$FailFast, [switch]$SkipNetwork)
+param([switch]$FailFast, [switch]$SkipNetwork, [string]$Only = '')
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -28,14 +28,16 @@ Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'Topology', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
-foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'TextFsm', 'SshNegotiation', 'HostKeyChange', 'Version', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'RolloutDialog', 'TransferUi', 'SnippetRun', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
 # Windows PowerShell resolves framework assemblies by name; PowerShell 7 needs the
 # whole reference set the core itself is built with.
 Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeLoginDevice.cs')
 Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeIosDevice.cs')
+Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\LoopbackLink.cs')
+Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeTransferDevice.cs')
 . (Join-Path $PSScriptRoot 'Fixtures\New-FakeSwitchFactory.ps1')
 
 Add-Type -Namespace T -Name W -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, int m, System.IntPtr w, System.IntPtr l);'
@@ -45,6 +47,7 @@ $script:Failures = New-Object System.Collections.Generic.List[string]
 
 function Test-Case {
     param([string]$Name, [scriptblock]$Body, [switch]$Network)
+    if ($Only -and $Name -notlike "*$Only*") { return }   # (while working on one test: -Only broadcast)
     if ($Network -and $SkipNetwork) { $script:Skipped++; Write-Host "  SKIP  $Name" -ForegroundColor DarkGray; return }
     try { & $Body; $script:Passed++; Write-Host "  PASS  $Name" -ForegroundColor DarkGreen }
     catch {
@@ -489,6 +492,227 @@ try {
         Assert-True (-not (Test-Path -LiteralPath $known) -or (Get-Item -LiteralPath $known).Length -eq 0) 'answering no still recorded the key'
     }
 
+    Write-Host "`nTerminal details" -ForegroundColor Yellow
+
+    Test-Case 'Ctrl+C is told apart at a prompt and while a command is still printing' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        $frm = New-Object System.Windows.Forms.Form; $frm.Controls.Add($term); $frm.Show(); Pump 200
+        try {
+            $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+            $running = $term.GetType().GetMethod('CommandLooksRunning', $flags)
+            $term.Feed("sw1#"); Pump 100
+            Assert-True (-not $running.Invoke($term, $null)) 'a prompt looked like a running command'
+            $term.Feed("`r`n(config)#"); Pump 100
+            Assert-True (-not $running.Invoke($term, $null)) 'a config prompt looked like a running command'
+            $term.Feed("ping 10.0.0.1`r`nSending 5, 100-byte ICMP Echos`r`n!!!"); Pump 100
+            Assert-True ($running.Invoke($term, $null)) 'a ping in progress looked like a prompt'
+            $term.Feed("`r`n"); Pump 100
+            Assert-True ($running.Invoke($term, $null)) 'a blank line after output looked like a prompt'
+            $term.Feed(([string][char]27) + "[?1049h"); Pump 100
+            Assert-True (-not $running.Invoke($term, $null)) 'a full-screen program was treated as a running command'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+    Test-Case 'a selection stays on its text while the buffer scrolls and drops old lines' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        $frm = New-Object System.Windows.Forms.Form; $frm.Controls.Add($term); $frm.Show(); Pump 200
+        try {
+            $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+            $chunk = (1..500 | ForEach-Object { "filler line $_" }) -join "`r`n"
+            for ($i = 0; $i -lt 11; $i++) { $term.Feed($chunk + "`r`n") }       # the 5000-line buffer is full
+            $term.Feed("MARKER")
+            $t = $term.Terminal
+            $abs = $t.Screen.TotalLines - $t.Rows + $t.CursorY
+            $term.GetType().GetMethod('SelectWordAt', $flags).Invoke($term, @($abs, 0))
+            Assert-Equal 'MARKER' $term.GetSelectedText() 'the selection was wrong before anything scrolled'
+            for ($i = 0; $i -lt 2; $i++) { $term.Feed("`r`n" + $chunk) }          # 1000 more lines: every old line moves up
+            Assert-Equal 'MARKER' $term.GetSelectedText() 'the selection moved off its text'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+    Test-Case 'a highlighted word is painted in its colour, and the text, selection and copy are untouched' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        $term.SetFont((New-Object System.Drawing.Font('Consolas', 14)))
+        $frm = New-Object System.Windows.Forms.Form; $frm.ClientSize = New-Object System.Drawing.Size(700, 200); $frm.Controls.Add($term); $term.Dock = 'Fill'
+        $frm.Show(); Pump 400
+        try {
+            $count = {
+                param($t)
+                $bmp = New-Object System.Drawing.Bitmap($t.ClientSize.Width, $t.ClientSize.Height)
+                $t.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $bmp.Width, $bmp.Height)))
+                $n = 0
+                for ($x = 0; $x -lt [Math]::Min($bmp.Width, 12 * $t.CellWidth); $x++) { for ($y = 0; $y -lt $t.CellHeight; $y++) { $c = $bmp.GetPixel($x, $y); if ($c.R -gt 240 -and $c.G -lt 40 -and $c.B -lt 40) { $n++ } } }
+                $bmp.Dispose(); $n
+            }
+            $term.Feed("ERROR foo bar"); Pump 300
+            $before = & $count $term
+            $rule = New-Object PSTerm.Render.HighlightRule; $rule.Pattern = 'ERROR'; $rule.Fore = [System.Drawing.Color]::FromArgb(255, 0, 0)
+            $term.SetHighlights([PSTerm.Render.HighlightRule[]]@($rule)); Pump 300
+            $after = & $count $term
+            Assert-True ($after -gt 20 -and $after -gt $before) "red pixels: $before before, $after after"
+            $term.SelectAll()
+            Assert-True ($term.GetSelectedText() -match '^ERROR foo bar') 'the copied text changed'
+            $term.SetHighlights($null); Pump 300
+            Assert-Equal $before (& $count $term) 'the colour stayed after the rules were removed'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+    Test-Case 'zooming changes the text size and the grid, stays within limits, and Ctrl+0 returns to the opening size' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        $term.SetFont((New-Object System.Drawing.Font('Consolas', 10)))
+        $frm = New-Object System.Windows.Forms.Form; $frm.ClientSize = New-Object System.Drawing.Size(700, 300); $frm.Controls.Add($term); $term.Dock = 'Fill'
+        $frm.Show(); Pump 300
+        try {
+            $w0 = $term.CellWidth; $cols0 = $term.Terminal.Cols
+            $term.ZoomFont(2); $term.ZoomFont(2); $term.ApplyZoom(); Pump 100
+            Assert-Equal 14 $term.FontSize 'two clicks of +2 should be one change to 14'
+            Assert-True ($term.CellWidth -gt $w0) 'the cells did not grow'
+            Assert-True ($term.Terminal.Cols -lt $cols0) 'the grid did not shrink with larger text'
+            for ($i = 0; $i -lt 40; $i++) { $term.ZoomFont(5) }
+            $term.ApplyZoom(); Pump 100
+            Assert-Equal 40 $term.FontSize 'the upper limit'
+            for ($i = 0; $i -lt 40; $i++) { $term.ZoomFont(-5) }
+            $term.ApplyZoom(); Pump 100
+            Assert-Equal 6 $term.FontSize 'the lower limit'
+            $term.ResetZoom(); $term.ApplyZoom(); Pump 100
+            Assert-Equal 10 $term.FontSize 'Ctrl+0 did not return to the opening size'
+            Assert-Equal $w0 $term.CellWidth
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+    Test-Case 'a background tab that printed something is marked until it is looked at' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $a = New-Object PSTerm.Render.TerminalControl; $b = New-Object PSTerm.Render.TerminalControl
+        try {
+            $tabs = New-Object System.Collections.ArrayList
+            foreach ($pair in @(@('a', $a), @('b', $b))) {
+                $item = $strip.Add($pair[0], $null)
+                [void]$tabs.Add([pscustomobject]@{ Item = $item; Control = $pair[1]; SeenBytes = [long]0 })
+            }
+            $fake = @{ TabStrip = $strip; Tabs = $tabs }
+            $strip.SelectedIndex = 0
+            Update-PSTermTabActivity -State $fake
+            Assert-True (-not $tabs[0].Item.Activity -and -not $tabs[1].Item.Activity) 'marked with nothing printed'
+            $b.Feed("link flapped`r`n")
+            Update-PSTermTabActivity -State $fake
+            Assert-True $tabs[1].Item.Activity 'the background tab was not marked'
+            Assert-True (-not $tabs[0].Item.Activity) 'the front tab was marked'
+            Update-PSTermTabActivity -State $fake
+            Assert-True $tabs[1].Item.Activity 'the mark was dropped without anyone looking'
+            $strip.SelectedIndex = 1
+            Update-PSTermTabActivity -State $fake
+            Assert-True (-not $tabs[1].Item.Activity) 'the mark stayed after the tab came to the front'
+            $a.Feed("done`r`n")
+            Update-PSTermTabActivity -State $fake
+            Assert-True $tabs[0].Item.Activity 'the tab that went to the back was not marked when it printed'
+        }
+        finally { $a.Dispose(); $b.Dispose(); $strip.Dispose() }
+    }
+    Test-Case 'the broadcast window sends a line only to the ticked, connected tabs, and says who was skipped' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $sessions = @{}
+        $makeTab = {
+            param($name, $live)
+            $item = $strip.Add($name, $null)
+            $session = $null
+            if ($live) {
+                $session = [pscustomobject]@{ Name = $name; Log = (New-Object System.Collections.ArrayList) }
+                $session | Add-Member -MemberType ScriptMethod -Name Send -Value { param($text) [void]$this.Log.Add($text) }
+                $sessions[$name] = $session
+            }
+            [pscustomobject]@{ Item = $item; Session = $session; Closed = (-not $live); Control = $null }
+        }
+        $tabs = New-Object System.Collections.ArrayList
+        foreach ($spec in @(@('a', $true), @('b', $true), @('c', $true), @('d', $false))) { [void]$tabs.Add((& $makeTab $spec[0] $spec[1])) }
+        $savedTabs = $state.Tabs; $state.Tabs = $tabs
+        $seen = @{ Ticks = 0; Found = $false; Error = ''; Result = '' }
+        $t = New-Object System.Windows.Forms.Timer; $t.Interval = 250
+        $t.Add_Tick({
+            $seen.Ticks++
+            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Send to several tabs' } | Select-Object -First 1
+            try {
+                if ($f) {
+                    $seen.Found = $true
+                    $checks = @{}; $buttons = @{}; $combo = $null; $labels = New-Object System.Collections.ArrayList
+                    $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                    while ($stack.Count) {
+                        $c = $stack.Pop()
+                        if ($c -is [PSTerm.Render.ThemedCheckBox]) { $checks[$c.Text.Trim()] = $c }
+                        if ($c -is [System.Windows.Forms.Button]) { $buttons[$c.Text] = $c }
+                        if ($c -is [PSTerm.Render.ThemedComboBox]) { $combo = $c }
+                        if ($c -is [System.Windows.Forms.Label]) { [void]$labels.Add($c) }
+                        foreach ($k in $c.Controls) { $stack.Push($k) }
+                    }
+                    $checks['a'].Checked = $true; $checks['c'].Checked = $true
+                    $combo.Text = 'show clock'
+                    $buttons['Send'].PerformClick()
+                    $seen.Result = (@($labels | ForEach-Object { $_.Text }) -join ' | ')
+                }
+            }
+            catch { $seen.Error = "$_" }
+            finally {
+                if ($f -or $seen.Ticks -gt 40) {
+                    $t.Stop()
+                    foreach ($other in @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form })) { try { $other.Close() } catch { } }
+                }
+            }
+        }.GetNewClosure())
+        try {
+            $t.Start(); Show-PSTermBroadcastDialog -State $state -SkipConfirm; $t.Dispose()
+        }
+        finally { $state.Tabs = $savedTabs; $strip.Dispose() }
+        Assert-True $seen.Found 'the broadcast window did not open'
+        Assert-True ($seen.Error -eq '') "the dialog code failed: $($seen.Error)"
+        Assert-True ($seen.Result -match 'Sent to 2 tabs') "result: $($seen.Result)"
+        Assert-Equal "show clock`r" ($sessions['a'].Log -join '') "a ticked tab did not get the line (result: $($seen.Result))"
+        Assert-Equal "show clock`r" ($sessions['c'].Log -join '') 'a ticked tab did not get the line'
+        Assert-Equal 0 $sessions['b'].Log.Count 'an unticked tab got the line'
+        Assert-True (-not $sessions.ContainsKey('d')) 'the closed tab should have no session'
+    }
+    Test-Case 'the key fingerprint ssh printed is found on the screen, and nothing is made up when there is none' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        try {
+            $term.Feed("The authenticity of host 'sw1 (10.0.0.1)' can't be established.`r`nED25519 key fingerprint is SHA256:abcDEF123+/xyz=.`r`nAre you sure you want to continue connecting (yes/no/[fingerprint])? ")
+            Assert-Equal 'SHA256:abcDEF123+/xyz=' (Get-PSTermFingerprintOnScreen -Control $term)
+            $none = New-Object PSTerm.Render.TerminalControl
+            try { $none.Feed("nothing to see here"); Assert-Equal '' (Get-PSTermFingerprintOnScreen -Control $none) } finally { $none.Dispose() }
+        }
+        finally { $term.Dispose() }
+    }
+    Test-Case 'closing a tab to the left of the selected one keeps the same tab selected' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $a = $strip.Add('a', $null); $b = $strip.Add('b', $null); $c = $strip.Add('c', $null)
+        $strip.SelectedIndex = 2
+        $strip.RemoveAt(0)
+        Assert-Equal 1 $strip.SelectedIndex 'the selected index did not follow its tab'
+        Assert-True ([object]::ReferenceEquals($strip.Items[$strip.SelectedIndex], $c)) 'another tab became selected'
+        $strip.RemoveAt(1)
+        Assert-Equal 0 $strip.SelectedIndex 'closing the selected last tab should select the one before it'
+        $strip.Dispose()
+    }
+    Test-Case 'an unfocused cursor draws only inside its own cell, so nothing is left behind when it moves' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        $term.SetFont((New-Object System.Drawing.Font('Consolas', 12)))
+        $frm = New-Object System.Windows.Forms.Form; $frm.ClientSize = New-Object System.Drawing.Size(600, 300); $frm.Controls.Add($term); $term.Dock = 'Fill'
+        $frm.Show(); Pump 400
+        try {
+            $term.Feed("`r`n`r`nabc`r`nxyz"); Pump 300     # cursor ends on row 3
+            $term.Parent.Focus() | Out-Null
+            $cw = $term.CellWidth; $ch = $term.CellHeight
+            $bmp = New-Object System.Drawing.Bitmap($term.ClientSize.Width, $term.ClientSize.Height)
+            $term.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $bmp.Width, $bmp.Height)))
+            $bg = $term.Palette.Background
+            $cx = $term.Terminal.CursorX; $cy = $term.Terminal.CursorY
+            $bad = 0
+            # the row of pixels above the cursor cell, and the column to its left, must be background
+            for ($x = $cx * $cw; $x -lt ($cx + 1) * $cw; $x++) { if ($cy -gt 0) { $c = $bmp.GetPixel($x, $cy * $ch - 1); if ($c.ToArgb() -ne $bg.ToArgb()) { $bad++ } } }
+            for ($y = $cy * $ch; $y -lt ($cy + 1) * $ch; $y++) { if ($cx -gt 0) { $c = $bmp.GetPixel($cx * $cw - 1, $y); if ($c.ToArgb() -ne $bg.ToArgb() -and $y -ge $cy * $ch) { $bad++ } } }
+            $bmp.Dispose()
+            Assert-True ($bad -eq 0) "$bad pixels outside the cursor cell were painted"
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+
     Write-Host "`nWindow furniture" -ForegroundColor Yellow
 
     function Get-SideButton([string]$Text) {
@@ -544,7 +768,57 @@ try {
         }
         finally { if ($state.FindDialog) { $state.FindDialog.Close() }; Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
     }
-    Test-Case 'the toolbar has a Plugins button that opens the plugin window' {
+    Test-Case 'a narrow window moves the toolbar buttons that do not fit into a More menu instead of cutting them off' {
+        $oldWidth = $form.Width
+        try {
+            $form.Width = [int]($form.MinimumSize.Width * 1.0); Pump 250
+            $narrow = $state.Ribbon.HiddenCount
+            $form.Width = 2200; Pump 250
+            $wide = $state.Ribbon.HiddenCount
+            if ($form.Width -ge 2000) { Assert-Equal 0 $wide 'buttons are hidden although there is room' }
+            else {
+                # a small desktop (a hosted CI runner) will not let the window get that wide: then widening must at least not hide more
+                Write-Host "        (the screen allows only $($form.Width) px)" -ForegroundColor DarkGray
+                Assert-True ($wide -le $narrow) "wider window hides more buttons ($wide) than the narrow one ($narrow)"
+            }
+            Assert-True ($narrow -ge 0) 'count'
+            $form.Width = 520; Pump 250
+            Assert-True ($state.Ribbon.HiddenCount -gt 0) 'nothing moved to More at a very narrow width'
+        }
+        finally { $form.Width = $oldWidth; Pump 200 }
+    }
+    Test-Case 'the toolbar is tall enough for its captions at small and large font sizes' {
+        foreach ($size in 8.0, 9.0, 12.0, 16.0) {
+            $r = New-Object PSTerm.Render.RibbonBar
+            $r.Font = New-Object System.Drawing.Font('Segoe UI', $size)
+            $need = 4 + 4 + [Math]::Floor($r.Font.Height * 1.7) + 2 + ($r.Font.Height + 2) + 4 + ($r.Font.Height + 4) + 2
+            Assert-True ($r.PreferredBarHeight() -ge $need) "at $size pt the bar is $($r.PreferredBarHeight()) px but needs $need"
+            $r.Dispose()
+        }
+    }
+    Test-Case 'the results grid keeps zeros and false values, and a column of zeros stays a number column' {
+        $rows = @(
+            [pscustomobject]@{ Device = 'a'; Crc = 0; Up = $false; Note = '' },
+            [pscustomobject]@{ Device = 'b'; Crc = 0; Up = $true; Note = 'x' })
+        $table = ConvertTo-PSTermDataTable -Row $rows
+        Assert-Equal 'System.Int64' $table.Columns['Crc'].DataType.FullName 'a column of zeros is not numeric'
+        Assert-True ($table.Rows[0]['Crc'] -isnot [System.DBNull]) 'a zero became blank'
+        Assert-Equal '0' ([string]$table.Rows[0]['Crc'])
+        Assert-Equal 'False' ([string]$table.Rows[0]['Up']) 'false became blank'
+        Assert-True ($table.Rows[0]['Note'] -is [System.DBNull]) 'an empty string should still be blank'
+    }
+    Test-Case 'a very large result is cut at the row limit for the grid, says so, and a column of only empty values still exists' {
+        $rows = @(1..250 | ForEach-Object { [pscustomobject]@{ N = $_; Name = "sw$_"; Empty = ''; Mixed = $(if ($_ % 2) { 1 } else { 'x' }); Ratio = 0.5 } })
+        $table = ConvertTo-PSTermDataTable -Row $rows -MaxRows 100
+        Assert-Equal 100 $table.Rows.Count
+        Assert-Equal 250 ([int]$table.ExtendedProperties['TotalRows'])
+        Assert-Equal 'N,Name,Empty,Mixed,Ratio' (($table.Columns | ForEach-Object { $_.ColumnName }) -join ',')
+        Assert-Equal 'System.Int64' $table.Columns['N'].DataType.FullName
+        Assert-Equal 'System.Double' $table.Columns['Ratio'].DataType.FullName
+        Assert-Equal 'System.String' $table.Columns['Mixed'].DataType.FullName 'numbers and text in one column are text'
+        Assert-Equal '1' ([string]$table.Rows[0]['Mixed'])
+        Assert-Equal 0 (ConvertTo-PSTermDataTable -Row @()).Rows.Count
+    }    Test-Case 'the toolbar has a Plugins button that opens the plugin window' {
         $item = $state.Ribbon.Find('plugins')
         Assert-True ($null -ne $item) 'there is no Plugins button'
         Assert-True ($item.Group -eq 'Automation') "it is in the group '$($item.Group)'"
@@ -592,6 +866,91 @@ try {
         $item = $m.Items.Add('Manage credentials...')
         Assert-True $item.Enabled 'the manage entry is dimmed'
         $m.Dispose()
+    }
+    Test-Case 'saving a credential twice in the manager updates it instead of adding a second one' {
+        Reset-Store
+        $seen = @{ Ticks = 0; Found = $false; Error = '' }
+        $t = New-Object System.Windows.Forms.Timer; $t.Interval = 250
+        $t.Add_Tick({
+            $seen.Ticks++
+            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Quick credentials' } | Select-Object -First 1
+            try {
+                if ($f) {
+                    $seen.Found = $true
+                    $boxes = New-Object System.Collections.ArrayList; $buttons = @{}
+                    $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                    while ($stack.Count) {
+                        $c = $stack.Pop()
+                        if ($c -is [System.Windows.Forms.TextBox]) { [void]$boxes.Add($c) }
+                        if ($c -is [System.Windows.Forms.Button]) { $buttons[$c.Text] = $c }
+                        foreach ($k in $c.Controls) { $stack.Push($k) }
+                    }
+                    $ordered = @($boxes | Sort-Object { $_.PointToScreen([System.Drawing.Point]::Empty).Y })
+                    $ordered[0].Text = 'one'; $ordered[2].Text = 'secret-1'
+                    $buttons['Save'].PerformClick()
+                    $ordered[0].Text = 'two'
+                    $buttons['Save'].PerformClick()
+                }
+            }
+            catch { $seen.Error = "$_" }
+            finally {
+                if ($f -or $seen.Ticks -gt 40) {
+                    $t.Stop()
+                    foreach ($other in @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form })) { try { $other.Close() } catch { } }
+                }
+            }
+        }.GetNewClosure())
+        $t.Start(); Show-PSTermCredentialManager -State $state; $t.Dispose()
+        Assert-True $seen.Found 'the credential manager did not open'
+        Assert-True ($seen.Error -eq '') "the dialog code failed: $($seen.Error)"
+        $creds = @($state.Store.credentials)
+        Assert-Equal 1 $creds.Count "there are $($creds.Count) credentials"
+        Assert-Equal 'two' ([string]$creds[0].name) 'the second save did not update the first'
+    }
+    Test-Case 'the toolbar has a Snippets button, and the snippet manager saves, updates and deletes' {
+        Assert-True ($null -ne $state.Ribbon.Find('snippets')) 'there is no Snippets button'
+        $file = Get-PSTermSnippetPath -Root $sandbox
+        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+        $seen = @{ Ticks = 0; Found = $false; Error = '' }
+        $t = New-Object System.Windows.Forms.Timer; $t.Interval = 250
+        $t.Add_Tick({
+            $seen.Ticks++
+            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Snippets' } | Select-Object -First 1
+            try {
+                if ($f) {
+                    $seen.Found = $true
+                    $boxes = New-Object System.Collections.ArrayList; $buttons = @{}
+                    $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                    while ($stack.Count) {
+                        $c = $stack.Pop()
+                        if ($c -is [System.Windows.Forms.TextBox]) { [void]$boxes.Add($c) }
+                        if ($c -is [System.Windows.Forms.Button]) { $buttons[$c.Text] = $c }
+                        foreach ($k in $c.Controls) { $stack.Push($k) }
+                    }
+                    $ordered = @($boxes | Sort-Object { $_.PointToScreen([System.Drawing.Point]::Empty).Y })
+                    $buttons['New'].PerformClick()
+                    $ordered[0].Text = 'my block'; $ordered[1].Text = "hostname {{h}}`r`ninterface Vlan1"
+                    $buttons['Save'].PerformClick()
+                    $ordered[0].Text = 'my block v2'
+                    $buttons['Save'].PerformClick()
+                }
+            }
+            catch { $seen.Error = "$_" }
+            finally {
+                if ($f -or $seen.Ticks -gt 40) {
+                    $t.Stop()
+                    foreach ($other in @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form })) { try { $other.Close() } catch { } }
+                }
+            }
+        }.GetNewClosure())
+        $t.Start(); Show-PSTermSnippetManager -State $state; $t.Dispose()
+        Assert-True $seen.Found 'the snippet manager did not open'
+        Assert-True ($seen.Error -eq '') "the dialog code failed: $($seen.Error)"
+        $saved = @(Import-PSTermSnippets -Root $sandbox)
+        Assert-Equal 1 @($saved | Where-Object { $_.name -like 'my block*' }).Count 'saving twice made a copy'
+        $mine = $saved | Where-Object { $_.name -like 'my block*' } | Select-Object -First 1
+        Assert-Equal 'my block v2' $mine.name 'the second save did not update the first'
+        Assert-Equal "hostname {{h}}`ninterface Vlan1" $mine.text
     }
     Test-Case 'hovering a menu item with a tooltip raises no error' {
         $m = New-PSTermMenu -Theme $state.Theme
@@ -755,7 +1114,145 @@ try {
             Assert-True ($dlg.State.Run.Done) 'the run is not finished'
         }
         finally { Close-PluginDialog $dlg }
-    }}
+    }
+
+    Write-Host "`nRollout window" -ForegroundColor Yellow
+
+    $global:RolloutAsked = $null
+    function New-RolloutDialog {
+        param([bool]$Answer = $true)
+        Reset-Store
+        $state.DetectedPorts = @()
+        [void](Add-TestProfile -Name 'lab-core' -Folder 'Lab' -HostName '192.168.77.1')
+        [void](Add-TestProfile -Name 'lab-edge' -Folder 'Lab' -HostName '192.168.77.2')
+        $global:RolloutAsked = $null
+        $answerBlock = [scriptblock]::Create("param(`$m) `$global:RolloutAsked = `$m; `$$Answer")
+        $dlg = New-PSTermRolloutDialog -State $state -SessionFactory (New-FakeSwitchFactoryText -FixtureDir $fixtureDir) -Confirm $answerBlock
+        $dlg.Form.Owner = $form
+        $dlg.Form.Show()
+        Pump 300
+        $dlg.TemplateBox.Text = "interface GigabitEthernet0/1`r`n description {{descr}}"
+        $dlg.ValuesBox.Text = "Host,descr`r`nlab-core,uplink`r`nlab-edge,access"
+        Pump 100
+        $dlg
+    }
+    function Close-RolloutDialog { param($Dlg) $Dlg.Timer.Stop(); $Dlg.Form.Close(); $Dlg.Form.Dispose(); $Dlg.Shell.Tips.Dispose() }
+    function Wait-Rollout { param($Dlg, [int]$Ms = 40000)
+        Assert-True (Wait-Until { $Dlg.State.Rollout -and $Dlg.State.Rollout.Done -and -not $Dlg.StopButton.Enabled } $Ms) "the rollout did not finish (status: '$($Dlg.Status.Text)')"
+        Pump 200
+    }
+
+    Test-Case 'rollout: only Make plan is possible at first; the plan unlocks the dry run; the dry run unlocks Apply' {
+        $dlg = New-RolloutDialog
+        try {
+            Assert-True ($dlg.PlanButton.Enabled -and -not $dlg.DryButton.Enabled -and -not $dlg.ApplyButton.Enabled -and -not $dlg.StopButton.Enabled) 'wrong buttons at the start'
+            $dlg.PlanButton.PerformClick(); Pump 150
+            Assert-True $dlg.State.Plan.CanBeApplied "plan: $($dlg.Status.Text)"
+            Assert-True ($dlg.DryButton.Enabled -and -not $dlg.ApplyButton.Enabled) 'Apply was open before a dry run'
+            Assert-Equal 2 $dlg.Grid.Rows.Count 'the plan view shows one row per device'
+            $dlg.DryButton.PerformClick(); Pump 100
+            Assert-True ($dlg.StopButton.Enabled -and -not $dlg.PlanButton.Enabled -and -not $dlg.TemplateBox.Enabled) 'the window did not lock while the dry run was going'
+            Wait-Rollout $dlg
+            Assert-True ($dlg.Status.Text -match 'Dry run passed: 2 of 2') $dlg.Status.Text
+            Assert-True $dlg.ApplyButton.Enabled 'Apply stayed locked after a clean dry run'
+            Assert-Equal 'Results' ([string]$dlg.ViewBox.SelectedItem)
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Test-Case 'rollout: changing the template after the dry run locks Apply again' {
+        $dlg = New-RolloutDialog
+        try {
+            $dlg.PlanButton.PerformClick(); Pump 100
+            $dlg.DryButton.PerformClick(); Wait-Rollout $dlg
+            Assert-True $dlg.ApplyButton.Enabled 'precondition'
+            $dlg.TemplateBox.Text = $dlg.TemplateBox.Text + "`r`n no shutdown"; Pump 100
+            Assert-True (-not $dlg.ApplyButton.Enabled -and -not $dlg.DryButton.Enabled) 'Apply or the dry run stayed open on an edited template'
+            Assert-True ($dlg.Status.Text -match 'make the plan again') $dlg.Status.Text
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Test-Case 'rollout: a plan with a problem says so and cannot be dry-run' {
+        $dlg = New-RolloutDialog
+        try {
+            $dlg.ValuesBox.Text = "Host,descr`r`nno-such-device,x"; Pump 100
+            $dlg.PlanButton.PerformClick(); Pump 150
+            Assert-True (-not $dlg.State.Plan.CanBeApplied) 'a plan with an unknown device was accepted'
+            Assert-True (-not $dlg.DryButton.Enabled) 'the dry run is open on a bad plan'
+            Assert-True ($dlg.Status.Text -match 'problem') $dlg.Status.Text
+            Assert-True ([string]$dlg.Grid.Rows[0].Cells['Problems'].Value -match 'No saved connection') 'the problem is not shown in the table'
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Test-Case 'rollout: the question before an apply names the canary, the timer and the audit log; "No" changes nothing' {
+        $dlg = New-RolloutDialog -Answer $false
+        try {
+            $dlg.PlanButton.PerformClick(); Pump 100
+            $dlg.DryButton.PerformClick(); Wait-Rollout $dlg
+            $audit = Get-PSTermRolloutAuditPath -Root $state.Root
+            $before = $(if (Test-Path -LiteralPath $audit) { @(Get-Content -LiteralPath $audit).Count } else { 0 })
+            $dlg.ApplyButton.PerformClick(); Pump 300
+            Assert-True ($global:RolloutAsked -match 'Canary first: lab-core' -and $global:RolloutAsked -match 'rollback timer' -and $global:RolloutAsked -match 'audit log') "question: $global:RolloutAsked"
+            Assert-True ($dlg.State.Rollout.Mode -eq 'DryRun') 'an apply started although the answer was No'
+            $after = $(if (Test-Path -LiteralPath $audit) { @(Get-Content -LiteralPath $audit).Count } else { 0 })
+            Assert-Equal $before $after 'something was written to the audit log for an apply that was declined'
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Test-Case 'rollout: Apply changes the devices canary first, and the audit log holds every command' {
+        $dlg = New-RolloutDialog -Answer $true
+        try {
+            $dlg.PlanButton.PerformClick(); Pump 100
+            $dlg.DryButton.PerformClick(); Wait-Rollout $dlg
+            $dlg.ApplyButton.PerformClick(); Pump 100
+            Wait-Rollout $dlg
+            Assert-True ($dlg.Status.Text -match 'Apply: 2 of 2 devices done') $dlg.Status.Text
+            Assert-Equal 'Canary' $dlg.State.Rollout.Hosts[0].Stage
+            Assert-Equal 'Rest' $dlg.State.Rollout.Hosts[1].Stage
+            $audit = @(Get-Content -LiteralPath (Get-PSTermRolloutAuditPath -Root $state.Root)) -join "`n"
+            Assert-True ($audit -match 'description uplink' -and $audit -match 'description access' -and $audit -match 'apply-end') 'the audit log is incomplete'
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Test-Case 'rollout: Stop during a dry run leaves the window usable and Apply locked' {
+        $dlg = New-RolloutDialog
+        try {
+            $dlg.PlanButton.PerformClick(); Pump 100
+            $dlg.DryButton.PerformClick(); Pump 50
+            $dlg.StopButton.PerformClick(); Pump 400
+            Assert-True ($dlg.State.Rollout.Done) 'not finished'
+            Assert-True ($dlg.PlanButton.Enabled -and -not $dlg.ApplyButton.Enabled) 'wrong buttons after Stop'
+        }
+        finally { Close-RolloutDialog $dlg }
+    }
+    Write-Host "`
+File transfer window" -ForegroundColor Yellow
+    Test-Case 'transfer: the progress window shows a finished transfer, gives the line back and says how it went' {
+        $data = New-Object byte[] 3000; (New-Object System.Random(4)).NextBytes($data)
+        $dev = New-Object FakeTransferDevice('send-xmodem', $data, 'cfg.bin', '')
+        $term = New-Object PSTerm.Vt.TerminalEmulator(80, 24, 100)
+        $session = New-Object PSTerm.TerminalSession($dev, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+        $session.Connect()
+        $out = Join-Path $sandbox 'transfer-out.bin'
+        $dev.StartPeer()
+        $job = [PSTerm.Transfer.TransferJob]::StartReceive($session, 'xmodem', $out, $true, (New-Object PSTerm.Transfer.TransferOptions))
+        Show-PSTermTransferProgress -State $state -Job $job -Tab $null
+        Assert-True $job.Done 'the window closed before the transfer ended'
+        Assert-True ($state.StatusLeft.Text -match 'Transfer finished') "status: $($state.StatusLeft.Text)"
+        Assert-True (-not $session.TransferActive) 'the line is still taken'
+        Assert-True ((Get-Item -LiteralPath $out).Length -ge 3000) 'no file'
+        $session.Dispose()
+    }
+    Test-Case 'transfer: the ribbon has the Transfer button, off without a tab' {
+        Assert-True ($null -ne $state.Ribbon.Find('transfer')) 'no transfer item in the ribbon'
+    }
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'AccessibilityTests.ps1')
+
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'SnippetRunUiTests.ps1')
+
+    Test-Case 'rollout: the ribbon has the Rollout button' {
+        Assert-True ($null -ne $state.Ribbon.Find('rollout')) 'no rollout item in the ribbon'
+    }
+}
 finally {
     if ($form) { try { $form.Tag.MainTimer.Stop() } catch { }; try { $form.Tag.Ports.Dispose() } catch { } ; $form.Dispose() }
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue

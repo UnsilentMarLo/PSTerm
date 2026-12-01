@@ -1,0 +1,48 @@
+name: release
+
+# Push a tag such as v2.0.0 (the number must be the one in src/version.txt) and this tests the code, builds the
+# package, and puts the zip and its checksum on a GitHub Release. Nothing is signed here: see docs/RELEASING.md.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag must be the version in the source
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw src/version.txt).Trim()
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag $env:GITHUB_REF_NAME does not match src/version.txt ($version). Fix one of them and tag again." }
+
+      - name: Tests on both editions
+        shell: pwsh
+        run: ./tests/Run-AllTests.ps1 -BothEditions -Only Core,Profiles,Integration,Device,Plugins
+
+      - name: Build the package
+        shell: pwsh
+        run: ./build/Build.ps1 -Zip
+
+      - name: Name the zip and write the checksums
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw src/version.txt).Trim()
+          Move-Item dist/PSTerm.zip "dist/PSTerm-$version.zip"
+          $hash = (Get-FileHash "dist/PSTerm-$version.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  PSTerm-$version.zip" | Set-Content -Encoding ascii dist/SHA256SUMS
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content -Raw src/version.txt).Trim()
+          gh release create $env:GITHUB_REF_NAME "dist/PSTerm-$version.zip" dist/SHA256SUMS --title "PSTerm $version" --generate-notes

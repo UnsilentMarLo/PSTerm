@@ -14,6 +14,9 @@
 
 Set-StrictMode -Version Latest
 
+# Comparing two copies of a configuration (by block) is used by the backup below.
+. (Join-Path $PSScriptRoot 'ConfigDiff.ps1')
+
 function Get-PSTermDriver {
     <#
     .SYNOPSIS
@@ -39,6 +42,44 @@ function Get-PSTermDriver {
     $driver
 }
 
+function Get-PSTermDriverList {
+    <#
+    .SYNOPSIS
+        The device drivers there are (built in and in a Drivers folder next to PSTerm.ps1): Name and Description.
+    #>
+    [CmdletBinding()]
+    param([string]$Root = '')
+
+    $seen = @{}
+    $folders = @()
+    if ($Root) { $folders += (Join-Path $Root 'Drivers') }
+    $folders += (Join-Path $PSScriptRoot 'Drivers')
+    foreach ($folder in $folders) {
+        if (-not (Test-Path -LiteralPath $folder)) { continue }
+        foreach ($f in (Get-ChildItem -LiteralPath $folder -Filter '*.json' -File | Sort-Object Name)) {
+            $name = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
+            if ($seen.ContainsKey($name) -or $name -notmatch '^[A-Za-z0-9_-]+$') { continue }
+            $seen[$name] = $true
+            $description = $name
+            try { $d = Get-Content -Raw -LiteralPath $f.FullName -Encoding UTF8 | ConvertFrom-Json; if ($d.PSObject.Properties['description'] -and $d.description) { $description = [string]$d.description } } catch { }
+            [pscustomobject]@{ Name = $name; Description = $description }
+        }
+    }
+}
+
+function Get-PSTermProfilePreset {
+    <#
+    .SYNOPSIS
+        The driver name a connection is set up for; the default (Cisco IOS) when it names none, and for a file
+        saved before the setting existed.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Profile, [string]$Default = 'cisco-ios')
+    $p = $Profile.PSObject.Properties['devicePreset']
+    if ($p -and [string]$p.Value -match '^[A-Za-z0-9_-]+$') { return [string]$p.Value }
+    $Default
+}
+
 function Connect-PSTermDevice {
     <#
     .SYNOPSIS
@@ -60,13 +101,15 @@ function Connect-PSTermDevice {
         [Parameter(Mandatory)][string]$Root,
         [string]$Credential = '',
         [string]$EnableCredential = '',
-        [string]$DriverName = 'cisco-ios',
+        # Empty: the device type the connection is set up for.
+        [string]$DriverName = '',
         [switch]$Enter,
         [switch]$AcceptHostKey,
         [int]$TimeoutSec = 30
     )
 
     $login = Resolve-PSTermDeviceLogin -Profile $Profile -Store $Store -Root $Root -Credential $Credential -EnableCredential $EnableCredential
+    if (-not $DriverName) { $DriverName = Get-PSTermProfilePreset -Profile $Profile }
     $driver = Get-PSTermDriver -Name $DriverName -Root $Root
     Open-PSTermDeviceSession -Profile $Profile -Login $login -Driver $driver -Enter:$Enter -AcceptHostKey:$AcceptHostKey -TimeoutSec $TimeoutSec
 }
@@ -96,6 +139,9 @@ function Resolve-PSTermDeviceLogin {
         if (-not $cred) { throw "There is no quick credential called '$Credential'." }
         if ($cred.username) { $user = [string]$cred.username }
         $password = Get-PSTermSecret -Root $Root -Key ([string]$cred.secretKey)
+        # A credential whose secret cannot be read (another Windows account, a damaged store) must say so;
+        # quietly using the connection's own password instead would try the wrong one on every device.
+        if ($null -eq $password -and [string]$cred.secretKey) { throw "The secret of the quick credential '$Credential' could not be read." }
     }
 
     $enablePassword = $null
@@ -140,19 +186,29 @@ function Open-PSTermDeviceSession {
     # A wide virtual screen, so a long line is not broken by the pseudo-console.
     $backend = New-PSTermBackend -Profile $Profile -Cols 250 -Rows 60 -User $user
     $encoding = if ($Profile.type -eq 'Serial') { [PSTerm.Vt.TerminalEncoding]::Latin1 } else { [PSTerm.Vt.TerminalEncoding]::Utf8 }
-    $session = New-Object PSTerm.Automation.DeviceSession($backend, $Driver, $encoding)
-    if ($ReadOnly) { $session.MakeReadOnly() }
-    if ($Publish) { $Publish['Session'] = $session }
+    $session = $null
+    try {
+        $session = New-Object PSTerm.Automation.DeviceSession($backend, $Driver, $encoding)
+        if ($ReadOnly) { $session.MakeReadOnly() }
+        # Only a serial console is woken after a fraction of a second of silence. A network device that is
+        # slow to show its login prompt would take that Enter for an empty user name.
+        if ($Profile.type -ne 'Serial') { $session.WakeAfterMs = 4000; $session.WakeEveryMs = 4000 }
+        # ssh runs in a pseudo-console, which starts a new line with an absolute cursor move, not a line break.
+        # It was created 60 rows high just above.
+        if ($Profile.type -eq 'SSH') { $session.ScreenRows = 60 }
+        if ($Publish) { $Publish['Session'] = $session }
 
-    try { $session.Connect() }
-    catch { $session.Dispose(); throw }
-
-    $problem = $session.Open($user, $Login.Password, $Login.EnablePassword, [bool]$Enter, $TimeoutSec * 1000)
-    if ($problem) {
-        $session.Dispose()
-        throw "Could not log in to '$($Profile.name)': $problem"
+        $session.Connect()
+        $problem = $session.Open($user, $Login.Password, $Login.EnablePassword, [bool]$Enter, $TimeoutSec * 1000)
+        if ($problem) { throw "Could not log in to '$($Profile.name)': $problem" }
+        $session.DisablePager()
     }
-    $session.DisablePager()
+    catch {
+        # Whatever went wrong, the ssh process or the serial port is not left open behind the error.
+        if ($session) { try { $session.Dispose() } catch { } }
+        else { try { $backend.Dispose() } catch { } }
+        throw
+    }
     $session
 }
 function Get-PSTermSessionHostname {
@@ -187,7 +243,12 @@ function Invoke-PSTermCommand {
         [switch]$Confirm,
         # What to answer a "[yes/no]" question with, when -Confirm is given.
         [ValidateSet('no', 'yes')][string]$YesNo = 'no',
-        [switch]$ThrowOnError
+        [switch]$ThrowOnError,
+        # Also parse the output into a table with the bundled TextFSM templates (ntc-templates), for the platform of the
+        # session's driver. The result then has Rows (one object per record) and Template (its file name); Rows is empty
+        # and Template is empty when no template knows the command.
+        [switch]$Parse,
+        [string]$Root = ''
     )
     process {
         foreach ($c in $Command) {
@@ -196,9 +257,144 @@ function Invoke-PSTermCommand {
                 $why = if ($result.TimedOut) { 'it did not finish' } else { $result.Error }
                 throw "'$c' failed: $why"
             }
+            if ($Parse) {
+                $rows = @()
+                $templateName = ''
+                $platform = [string]$Session.Driver.Platform
+                if ($result.Succeeded -and $platform) {
+                    $template = Find-PSTermTextFsmTemplate -Platform $platform -Command $c -Root $Root
+                    if ($template) {
+                        $templateName = (@($template) | ForEach-Object { Split-Path -Leaf $_ }) -join ':'
+                        $rows = @(ConvertFrom-PSTermTextFsmSet -TemplatePath @($template) -Text $result.Text)
+                    }
+                }
+                $result = $result | Add-Member -NotePropertyName Rows -NotePropertyValue $rows -PassThru |
+                    Add-Member -NotePropertyName Template -NotePropertyValue $templateName -PassThru -Force
+            }
             $result
         }
     }
+}
+
+function Get-PSTermRollbackMinutes {
+    <#
+    .SYNOPSIS
+        How long the rollback timer has to run for a block of this many lines.
+    .DESCRIPTION
+        The timer starts before the first line, so it also has to cover the time the lines take. The minutes asked for
+        are the time left for checking the result; every 20 lines add a minute (3 seconds a line), up to an hour. A
+        timer shorter than the change itself would reload the device in the middle of it.
+    #>
+    [CmdletBinding()]
+    param([int]$Lines, [int]$Requested = 5)
+    [int][Math]::Min(60, [Math]::Max($Requested, 1) + [Math]::Floor([Math]::Max($Lines, 0) * 3 / 60))
+}
+
+function Send-PSTermConfigCommit {
+    <#
+    .SYNOPSIS
+        Send-PSTermConfig for devices that work with a candidate configuration (Junos, VyOS, EOS sessions).
+    .DESCRIPTION
+        The lines go into the candidate. Only when all of them were accepted is it committed, and with -Safe it is
+        committed with a timer: unless it is confirmed in time the device takes the change back by itself. A refused
+        line therefore leaves the device exactly as it was (the candidate is thrown away), which is stricter than on
+        IOS, where the lines before the refused one are already in force.
+    #>
+    [CmdletBinding()]
+    param($Session, [string[]]$Clean, $Result, [switch]$Safe, [int]$RollbackMinutes, [scriptblock]$Verify, [switch]$Save)
+
+    $driver = $Session.Driver
+    $enter = ([string]$driver.ConfigureCommand) -replace '\{id\}', ([guid]::NewGuid().ToString('N').Substring(0, 6))
+    $r = $Session.Invoke($enter, 10000)
+    if (-not $r.Succeeded -or $Session.Mode -notmatch 'Config') {
+        throw "The device did not enter configuration mode: $(if ($r.TimedOut) { 'it did not answer' } else { $r.Error })"
+    }
+
+    foreach ($text in $Clean) {
+        $r = $Session.Invoke($text, 20000, $true)
+        if (-not $r.Succeeded) {
+            $Result.Failed = $text
+            $Result.Error = if ($r.TimedOut) { 'The device did not answer.' } else { $r.Error }
+            break
+        }
+        $Result.Applied++
+        $Result.Sent += $text
+    }
+
+    $leave = {
+        if ($Session.Mode -match 'Config') {
+            $x = $Session.Invoke($driver.EndConfigCommand, 10000, $true)
+            if (-not $x.Succeeded -or $Session.Mode -match 'Config') { $null = $Session.Invoke($driver.EndConfigCommand, 10000, $true) }
+        }
+        if ($Session.Mode -match 'Config') {
+            $Result.StillInConfigMode = $true
+            if (-not $Result.Error) { $Result.Error = 'The device is still in configuration mode.' }
+        }
+    }
+
+    if ($null -ne $Result.Failed) {
+        # Nothing was committed: the candidate is dropped and the device is as it was.
+        $null = $Session.Invoke($driver.DiscardCommand, 15000, $true)
+        if ($Session.Mode -match 'Config' -and [string]$driver.ExitDiscardCommand) { $null = $Session.Invoke($driver.ExitDiscardCommand, 15000, $true) }
+        & $leave
+        $Result.Discarded = $true
+        return $Result
+    }
+
+    $minutes = $RollbackMinutes
+    if ($Safe) {
+        $minutes = Get-PSTermRollbackMinutes -Lines $Clean.Count -Requested $RollbackMinutes
+        $Result.RollbackMinutes = $minutes
+        $cmd = ([string]$driver.CommitConfirmedCommand) -replace '\{minutes\}', $minutes -replace '\{hhmmss\}', ('{0:00}:{1:00}:00' -f [Math]::Floor($minutes / 60), ($minutes % 60))
+    }
+    else { $cmd = [string]$driver.CommitCommand }
+
+    # A question such as VyOS's "Proceed? [Y/n]" before a commit with a timer is answered yes: it is the command asked for.
+    $r = $Session.Invoke($cmd, 60000, $true, 'yes')
+    if (-not $r.Succeeded) {
+        $Result.Failed = $cmd
+        $Result.Error = if ($r.TimedOut) { 'The device did not answer the commit.' } else { $r.Error }
+        $null = $Session.Invoke($driver.DiscardCommand, 15000, $true)
+        & $leave
+        $Result.Discarded = $true
+        return $Result
+    }
+    $Result.Committed = $true
+
+    if ($Safe) {
+        $healthy = $true
+        if ($Verify) { try { $healthy = [bool](& $Verify) } catch { $healthy = $false } }
+        if ($healthy) {
+            $c = $Session.Invoke($driver.ConfirmCommitCommand, 30000, $true)
+            if (-not $c.Succeeded) {
+                $Result.TimerStillArmed = $true
+                $Result.Error = (@($Result.Error, "The change could NOT be confirmed and the device will take it back in $minutes minutes: $($c.Error)") | Where-Object { $_ }) -join ' '
+            }
+        }
+        else {
+            # Not confirmed on purpose: the timer runs out and the device returns to the configuration it had.
+            $Result.RolledBack = $true
+            return $Result
+        }
+    }
+
+    $saveHere = ($Save -and -not $Result.TimerStillArmed -and [string]$driver.SaveCommand -and $driver.SaveMode -eq 'config')
+    if ($saveHere) {
+        $r = $Session.Invoke($driver.SaveCommand, 60000, $true, 'yes')
+        $Result.Saved = $r.Succeeded
+        if (-not $r.Succeeded -and -not $Result.Error) { $Result.Error = "The configuration could not be saved: $(if ($r.TimedOut) { 'the device did not answer' } else { $r.Error })" }
+    }
+
+    & $leave
+
+    if ($Save -and -not $saveHere -and -not $Result.StillInConfigMode -and -not $Result.TimerStillArmed) {
+        if ([string]$driver.SaveCommand) {
+            $r = $Session.Invoke($driver.SaveCommand, 60000, $true, 'yes')
+            $Result.Saved = $r.Succeeded
+        }
+        else { $Result.Saved = $true }     # the commit is the save (Junos)
+    }
+    $Result
 }
 
 function Send-PSTermConfig {
@@ -226,7 +422,7 @@ function Send-PSTermConfig {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]$Session,
-        [Parameter(Mandatory)][string[]]$Line,
+        [Parameter(Mandatory)][AllowEmptyString()][string[]]$Line,
         [switch]$Safe,
         [int]$RollbackMinutes = 5,
         [scriptblock]$Verify,
@@ -235,21 +431,36 @@ function Send-PSTermConfig {
     )
 
     $driver = $Session.Driver
-    $result = [pscustomobject]@{ Applied = 0; Failed = $null; Error = ''; RolledBack = $false; Saved = $false; Sent = @() }
+    $result = [pscustomobject]@{ Applied = 0; Failed = $null; Error = ''; RolledBack = $false; Saved = $false; Sent = @(); TimerStillArmed = $false; StillInConfigMode = $false; RollbackMinutes = 0; Committed = $false; Discarded = $false }
 
     $clean = @($Line | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ -and -not $_.TrimStart().StartsWith('!') })
     if ($DryRun) { $result.Sent = $clean; return $result }
 
     if ($Session.Mode -eq 'User') { throw 'The session is not in privileged mode.' }
 
+    if ($Safe -and $driver.RollbackModel -eq 'none') {
+        throw "The driver '$($driver.Name)' has no rollback timer: this kind of device cannot undo a change by itself when the way in is lost. Turn the rollback timer off for it (the change is then recorded as unprotected), or use a device type that has one."
+    }
+    if ($driver.RollbackModel -eq 'commit') {
+        return (Send-PSTermConfigCommit -Session $Session -Clean $clean -Result $result -Safe:$Safe -RollbackMinutes $RollbackMinutes -Verify $Verify -Save:$Save)
+    }
+
     $armed = $false
     if ($Safe) {
+        $RollbackMinutes = Get-PSTermRollbackMinutes -Lines $clean.Count -Requested $RollbackMinutes
+        $result.RollbackMinutes = $RollbackMinutes
         $r = $Session.Invoke(($driver.ReloadInCommand -replace '\{minutes\}', $RollbackMinutes), 15000, $true)
         if (-not $r.Succeeded) { throw "The rollback timer could not be armed: $($r.Error)" }
         $armed = $true
     }
 
-    $null = $Session.Invoke($driver.ConfigureCommand, 10000)
+    $r = $Session.Invoke($driver.ConfigureCommand, 10000)
+    if (-not $r.Succeeded -or $Session.Mode -notmatch 'Config') {
+        # Not in configuration mode: the lines would run as ordinary commands. Nothing was changed, so
+        # a timer that was armed is taken off again.
+        if ($armed) { $null = $Session.Invoke($driver.ReloadCancelCommand, 10000, $true) }
+        throw "The device did not enter configuration mode: $(if ($r.TimedOut) { 'it did not answer' } else { $r.Error })"
+    }
     foreach ($text in $clean) {
         $r = $Session.Invoke($text, 20000, $true)
         if (-not $r.Succeeded) {
@@ -260,20 +471,32 @@ function Send-PSTermConfig {
         $result.Applied++
         $result.Sent += $text
     }
-    $null = $Session.Invoke($driver.EndConfigCommand, 10000)
+    # Leaving configuration mode is checked, not assumed: the reload timer is cancelled with a command
+    # that only works outside it.
+    $r = $Session.Invoke($driver.EndConfigCommand, 10000)
+    if (-not $r.Succeeded -or $Session.Mode -match 'Config') { $r = $Session.Invoke($driver.EndConfigCommand, 10000) }
+    if ($Session.Mode -match 'Config') {
+        $result.StillInConfigMode = $true
+        if (-not $result.Error) { $result.Error = 'The device is still in configuration mode.' }
+    }
 
     if ($armed) {
-        $healthy = ($null -eq $result.Failed)
+        $healthy = ($null -eq $result.Failed -and -not $result.StillInConfigMode)
         if ($healthy -and $Verify) { try { $healthy = [bool](& $Verify) } catch { $healthy = $false } }
         if ($healthy -or $null -ne $result.Failed) {
-            $null = $Session.Invoke($driver.ReloadCancelCommand, 10000, $true)
+            $cancel = $Session.Invoke($driver.ReloadCancelCommand, 10000, $true)
+            if (-not $cancel.Succeeded) {
+                # The device may still reload by itself: said loudly, never only in a flag nobody reads.
+                $result.TimerStillArmed = $true
+                $result.Error = (@($result.Error, "The rollback timer ($RollbackMinutes minutes) could NOT be cancelled and may still reload the device: $($cancel.Error)") | Where-Object { $_ }) -join ' '
+            }
         }
         else {
             $result.RolledBack = $true
         }
     }
 
-    if ($Save -and -not $result.RolledBack -and $null -eq $result.Failed) {
+    if ($Save -and -not $result.RolledBack -and $null -eq $result.Failed -and -not $result.StillInConfigMode) {
         $r = $Session.Invoke($driver.SaveCommand, 60000, $true, 'yes')
         $result.Saved = $r.Succeeded
     }
@@ -297,19 +520,18 @@ function Get-PSTermRunningConfig {
     # so a copy that saw one is taken again. A configuration never contains such a line itself.
     $result = $null
     for ($attempt = 1; $attempt -le 4; $attempt++) {
-        $result = $Session.Invoke('show running-config', 120000)
-        if (-not $result.Succeeded) { throw "show running-config failed: $(if ($result.TimedOut) { 'it did not finish' } else { $result.Error })" }
+        $result = $Session.Invoke($Session.Driver.ShowConfigCommand, 120000)
+        if (-not $result.Succeeded) { throw "$($Session.Driver.ShowConfigCommand) failed: $(if ($result.TimedOut) { 'it did not finish' } else { $result.Error })" }
         if (-not $result.NoiseSeen) { break }
         if ($attempt -eq 4) { throw 'The device kept printing log messages into the configuration, so no clean copy could be taken. Try again in a moment.' }
         Start-Sleep -Milliseconds 1500
     }
 
-    if (-not $Volatile) {
-        $Volatile = @('^Building configuration', '^Current configuration\s*:', '^! Last configuration change', '^! NVRAM config last updated', '^! No configuration change since', '^ntp clock-period')
-    }
+    # What changes by itself is the driver's to say: an ASA has other lines than IOS.
+    if (-not $Volatile) { $Volatile = @([string]$Session.Driver.VolatileConfigPattern) }
     @($result.Lines | Where-Object {
         $line = $_
-        -not ($Volatile | Where-Object { $line -match $_ })
+        -not ($Volatile | Where-Object { $_ -and $line -match $_ })
     })
 }
 
@@ -319,7 +541,8 @@ function Save-PSTermConfigBackup {
         Write the running configuration to a dated file and say how it differs from the
         previous copy.
     .OUTPUTS
-        Path, Changed, Added, Removed, Previous.
+        Path, Changed, Added, Removed, Changes, DiffText, Previous. A line counts as the same only in its own block, and noise that changes on
+        every look (clock stamps, byte counts) is ignored (see ConfigDiff.ps1).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Name)
@@ -332,21 +555,24 @@ function Save-PSTermConfigBackup {
     if ($config.Count -lt 3) { throw 'The configuration that came back is too short to be a configuration.' }
 
     $previous = Get-ChildItem -LiteralPath $dir -Filter '*.cfg' -File | Sort-Object Name | Select-Object -Last 1
-    $path = Join-Path $dir ("{0}-{1}.cfg" -f $safeName, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    $path = Join-Path $dir ("{0}-{1}.cfg" -f $safeName, ((Get-Date).ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture)))
     [System.IO.File]::WriteAllLines($path, $config, (New-Object System.Text.UTF8Encoding($false)))
 
-    $added = @(); $removed = @()
+    $changes = @()
     if ($previous) {
         $old = @(Get-Content -LiteralPath $previous.FullName -Encoding UTF8)
-        foreach ($d in (Compare-Object -ReferenceObject $old -DifferenceObject $config)) {
-            if ($d.SideIndicator -eq '=>') { $added += $d.InputObject } else { $removed += $d.InputObject }
-        }
+        $changes = @(Compare-PSTermConfig -Old $old -New $config)
     }
+    $added = @($changes | Where-Object { $_.Change -eq 'Added' } | ForEach-Object { $_.Line })
+    $removed = @($changes | Where-Object { $_.Change -eq 'Removed' } | ForEach-Object { $_.Line })
     [pscustomobject]@{
         Path     = $path
         Changed  = ($added.Count + $removed.Count) -gt 0
         Added    = $added
         Removed  = $removed
+        # The same changes with the block each one is in (Path), and as text to read.
+        Changes  = $changes
+        DiffText = (Format-PSTermConfigDiff -Change $changes)
         Previous = if ($previous) { $previous.FullName } else { $null }
     }
 }

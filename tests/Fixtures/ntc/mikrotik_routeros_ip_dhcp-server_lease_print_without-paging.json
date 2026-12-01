@@ -1,0 +1,24 @@
+[
+ {
+  "index": "0",
+  "flags": "",
+  "ip_address": "",
+  "mac_address": "AF:D6:C8:F2:36:16",
+  "hostname": "",
+  "server": "",
+  "rate_limit": "",
+  "status": "waiting",
+  "last_seen": "never"
+ },
+ {
+  "index": "1",
+  "flags": "X",
+  "ip_address": "192.168.1.56",
+  "mac_address": "",
+  "hostname": "",
+  "server": "",
+  "rate_limit": "15",
+  "status": "waiting",
+  "last_seen": "never"
+ }
+]

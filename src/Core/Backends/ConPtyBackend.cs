@@ -142,10 +142,15 @@ namespace PSTerm.Backends
 
             try
             {
-                while (!_closing)
+                // Reading goes on after a disconnect has begun, and the data is thrown away: closing a
+                // pseudo-console can wait until its last output has been read, and a program that is
+                // still printing (cat of a big file, show tech) has filled the pipe. A reader that had
+                // stopped would leave the close, and the window thread that asked for it, waiting for ever.
+                while (true)
                 {
                     int read = _output.Read(buffer, 0, buffer.Length);
                     if (read <= 0) break;       // the pseudo-console closed: the child exited
+                    if (_closing) continue;
 
                     EventHandler<DataReceivedEventArgs> handler = DataReceived;
                     if (handler != null) handler(this, new DataReceivedEventArgs(buffer, 0, read));
@@ -201,22 +206,19 @@ namespace PSTerm.Backends
             if (_closing) return;
             _closing = true;
 
-            // Closing the pseudo-console lets the client shut down on its own and
-            // flush its final output; only kill it if it refuses to go.
+            // The client is ended first: closing the pseudo-console also closes the process handle, so a
+            // kill after it would find nothing to kill and a program that ignores the close would be
+            // left running with nobody watching it. The reader drains whatever it still prints.
             if (_console != null)
             {
+                try { _console.Kill(); }
+                catch (Exception) { }
                 try { _console.Dispose(); }
                 catch (Exception) { }
             }
 
-            if (_readerThread != null && _readerThread.IsAlive)
-            {
-                if (!_readerThread.Join(1500))
-                {
-                    if (_console != null) _console.Kill();
-                    _readerThread.Join(500);
-                }
-            }
+            if (_readerThread != null && _readerThread.IsAlive && _readerThread != Thread.CurrentThread)
+                _readerThread.Join(2000);
 
             if (_exitWatcher != null && _exitWatcher.IsAlive) _exitWatcher.Join(500);
 
@@ -359,7 +361,7 @@ namespace PSTerm.Backends
             // A destination that starts with '-' would be read by ssh as an option -
             // "-oProxyCommand=..." runs a program - and profiles are plain files that
             // get shared, imported and edited by hand.
-            if (options.Host.StartsWith("-") || (options.User != null && options.User.StartsWith("-")))
+            if (options.Host.StartsWith("-", StringComparison.Ordinal) || (options.User != null && options.User.StartsWith("-", StringComparison.Ordinal)))
                 throw new ArgumentException("The SSH host and user name cannot start with '-'.");
 
             string ssh = FindSsh();
@@ -409,8 +411,16 @@ namespace PSTerm.Backends
 
             foreach (string extra in options.ExtraOptions)
             {
-                if (!string.IsNullOrEmpty(extra))
-                    sb.Append(" -o ").Append(Quote(extra));
+                if (string.IsNullOrEmpty(extra)) continue;
+                // These make ssh run a program on this computer. A profile is a file that gets shared and
+                // imported, so it may not carry them (ProxyJump is the way to reach a device through another).
+                string key = extra.Trim().Split(new char[] { '=', ' ', '\t' }, 2)[0];
+                foreach (string banned in new string[] { "ProxyCommand", "LocalCommand", "PermitLocalCommand", "KnownHostsCommand", "SecurityKeyProvider", "PKCS11Provider" })
+                {
+                    if (string.Equals(key, banned, StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException("The SSH option '" + key + "' can run a program on this computer and is not allowed in a connection.");
+                }
+                sb.Append(" -o ").Append(Quote(extra));
             }
 
             // "--" ends option parsing, so nothing after it can be taken for a flag.

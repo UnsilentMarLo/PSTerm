@@ -150,7 +150,16 @@ namespace PSTerm
 
         public void Connect()
         {
+            TellLoggerTheScreenHeight(_term.Rows);
             _backend.Connect();
+        }
+
+        // A pseudo-console moves to the next line with an absolute cursor position, not a line break; the
+        // logger needs the screen height to read that as the line break it is (see LineAssembler).
+        private void TellLoggerTheScreenHeight(int rows)
+        {
+            SessionLogger logger = _logger;
+            if (logger != null && _backend is PSTerm.Backends.ConPtyBackend) logger.ScreenRows = rows;
         }
 
         // =====================================================================
@@ -161,6 +170,10 @@ namespace PSTerm
         {
             _lastDataTick = Environment.TickCount;
             Interlocked.Increment(ref _dataChunks);
+
+            // During a file transfer the bytes are the file's, not the screen's.
+            PSTerm.Transfer.QueueLink transfer = _transferLink;
+            if (transfer != null) { transfer.Feed(e.Buffer, e.Offset, e.Count); return; }
 
             SessionLogger logger = _logger;
             if (logger != null) logger.WriteFromHost(e.Buffer, e.Offset, e.Count);
@@ -175,6 +188,42 @@ namespace PSTerm
                 if (expect != null) expect.Feed(chars, 0, charCount);
             }
         }
+
+        // =====================================================================
+        // File transfer
+        // =====================================================================
+
+        private volatile PSTerm.Transfer.QueueLink _transferLink;
+
+        /// <summary>True while an XMODEM or YMODEM transfer owns the line.</summary>
+        public bool TransferActive { get { return _transferLink != null; } }
+
+        /// <summary>
+        /// Take the line for a file transfer: what the device sends no longer reaches the screen, it is
+        /// read from the returned link, and what the link writes goes to the device. Typing and pasting
+        /// are ignored meanwhile, since a stray key would damage a block. EndTransfer gives the line back.
+        /// </summary>
+        public PSTerm.Transfer.QueueLink BeginTransfer()
+        {
+            PSTerm.Transfer.QueueLink link = new PSTerm.Transfer.QueueLink(
+                delegate (byte[] data, int offset, int count) { _backend.Write(data, offset, count); });
+            lock (_pacingGate)
+            {
+                if (_transferLink != null) throw new InvalidOperationException("A file transfer is already running on this connection.");
+                if (IsPacing) throw new InvalidOperationException("A paste is still being sent to this connection.");
+                _transferLink = link;
+            }
+            return link;
+        }
+
+        public void EndTransfer()
+        {
+            PSTerm.Transfer.QueueLink link = _transferLink;
+            _transferLink = null;
+            if (link != null) link.Close();
+        }
+
+        private readonly object _pacingGate = new object();
 
         // =====================================================================
         // Paced sending
@@ -211,8 +260,12 @@ namespace PSTerm
             if (blockLines < 1) blockLines = 1;
 
             List<string> lines = new List<string>(text.Replace("\r\n", "\r").Replace("\n", "\r").Split(new char[] { (char)13 }));
-            bool endsWithBreak = text.EndsWith("\r") || text.EndsWith("\n");
+            // Ordinal: a culture-sensitive EndsWith("\n") is false for text that ends in "\r\n" under ICU (PowerShell 7).
+            bool endsWithBreak = text.EndsWith("\r", StringComparison.Ordinal) || text.EndsWith("\n", StringComparison.Ordinal);
             if (endsWithBreak && lines.Count > 0) lines.RemoveAt(lines.Count - 1);
+
+            // A file transfer owns the line; nothing typed or pasted may reach it.
+            if (_transferLink != null) return;
 
             if (lines.Count <= 1)
             {
@@ -289,11 +342,20 @@ namespace PSTerm
             {
                 if (_cancelPacing || _hasClosed) return;
                 if (IdleMilliseconds >= 200 && CursorLineLooksLikePrompt()) return;
+                // A device that has said nothing for a while and whose last real line is a prompt is
+                // waiting, even if a message of a kind we do not recognise was printed after it.
+                if (IdleMilliseconds >= 2500 && LastRealLineLooksLikePrompt()) return;
                 Thread.Sleep(20);
             }
         }
 
-        private static readonly Regex NoiseLine = new Regex(new DeviceDriver().NoisePattern);
+        private static readonly Regex NoiseLine = new Regex(new DeviceDriver().NoisePattern, RegexOptions.None, TimeSpan.FromSeconds(1));
+
+        private static bool NoiseHit(string text)
+        {
+            try { return NoiseLine.IsMatch(text); }
+            catch (RegexMatchTimeoutException) { return false; }
+        }
 
         /// <summary>
         /// True when the device is waiting at a prompt. A device may print a log message
@@ -306,6 +368,7 @@ namespace PSTerm
             {
                 ScreenBuffer screen = _term.Screen;
                 int abs = screen.HistoryCount + _term.CursorY;
+                bool blankCursor = false, sawMessage = false;
                 for (int k = 0; k < 10 && abs - k >= 0; k++)
                 {
                     int row = abs - k;
@@ -313,12 +376,35 @@ namespace PSTerm
                     string line = screen.GetLineText(row).TrimEnd();
                     if (line.Length == 0)
                     {
-                        // An empty cursor line is a device still working; an empty line above
-                        // a log message is just spacing.
-                        if (k == 0) return false;
+                        // An empty cursor line is a device still working - unless a log message
+                        // was printed there on its own: the device does not always draw the
+                        // prompt again after one. An empty line above a message is just spacing.
+                        if (k == 0) blankCursor = true;
                         continue;
                     }
-                    if (NoiseLine.IsMatch(line.TrimStart())) continue;
+                    if (NoiseHit(line.TrimStart())) { sawMessage = true; continue; }
+                    if (blankCursor && !sawMessage) return false;
+                    return EndsLikePrompt(line);
+                }
+                return false;
+            }
+        }
+
+        /// <summary>The newest line that is neither empty nor a message beginning with %, and whether it ends like a prompt.</summary>
+        private bool LastRealLineLooksLikePrompt()
+        {
+            lock (_sink.SyncRoot)
+            {
+                ScreenBuffer screen = _term.Screen;
+                int abs = screen.HistoryCount + _term.CursorY;
+                for (int k = 0; k < 12 && abs - k >= 0; k++)
+                {
+                    int row = abs - k;
+                    if (row >= screen.TotalLines) continue;
+                    string line = screen.GetLineText(row).TrimEnd();
+                    if (line.Length == 0) continue;
+                    string t = line.TrimStart();
+                    if (NoiseHit(t) || t.StartsWith("%", StringComparison.Ordinal) || t.StartsWith("*", StringComparison.Ordinal)) continue;
                     return EndsLikePrompt(line);
                 }
                 return false;
@@ -374,7 +460,7 @@ namespace PSTerm
         {
             ExpectRule rule = new ExpectRule();
             rule.Name = name;
-            rule.Pattern = new Regex(pattern, RegexOptions.IgnoreCase);
+            rule.Pattern = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
             rule.Reply = reply;
             rule.DelayMs = delayMs;
             rule.Once = once;
@@ -414,6 +500,7 @@ namespace PSTerm
         public void SendBytes(byte[] data, int offset, int count)
         {
             if (data == null || count <= 0) return;
+            if (_transferLink != null) return;
 
             SessionLogger logger = _logger;
             if (logger != null) logger.WriteFromUser(data, offset, count);
@@ -423,6 +510,7 @@ namespace PSTerm
 
         public void Resize(int cols, int rows)
         {
+            TellLoggerTheScreenHeight(rows);
             _backend.Resize(cols, rows);
         }
 
@@ -458,6 +546,8 @@ namespace PSTerm
 
         private void OnBackendClosed(object sender, BackendClosedEventArgs e)
         {
+            PSTerm.Transfer.QueueLink transfer = _transferLink;
+            if (transfer != null) transfer.Close();
             SessionLogger logger = _logger;
             if (logger != null) logger.Close();
 

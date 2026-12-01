@@ -1,0 +1,31 @@
+[
+ {
+  "vlan_id": "1",
+  "vlan_name": "default",
+  "status": "active",
+  "interfaces": [
+   "Et1"
+  ]
+ },
+ {
+  "vlan_id": "10",
+  "vlan_name": "Test1",
+  "status": "active",
+  "interfaces": [
+   "Et1",
+   "Et2"
+  ]
+ },
+ {
+  "vlan_id": "20",
+  "vlan_name": "Test2",
+  "status": "suspended",
+  "interfaces": []
+ },
+ {
+  "vlan_id": "30",
+  "vlan_name": "VLAN0030",
+  "status": "suspended",
+  "interfaces": []
+ }
+]

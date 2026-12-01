@@ -1,0 +1,11 @@
+{
+  "title": "Config drift",
+  "description": "Compares each device's running configuration right now with its newest saved copy (the ones Config backup writes) and says whether it drifted, with the lines that were added and removed and the block each is in. Nothing is saved or changed.",
+  "version": "1.0",
+  "driver": "any",
+  "timeoutSec": 120,
+  "parameters": {
+    "Folder": { "label": "Backups in", "tip": "The folder Config backup saved its copies in (a sub-folder per device). Empty uses PSTerm Backups in your Documents folder." },
+    "MaskSecrets": { "label": "Mask passwords and keys", "tip": "Mask passwords, secrets and keys on both sides before comparing, as Config backup does when it saves, so a masked copy does not differ from the device on every secret. Turn it off only if the copies were saved unmasked." }
+  }
+}

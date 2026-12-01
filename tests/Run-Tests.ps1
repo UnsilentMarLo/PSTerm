@@ -374,6 +374,64 @@ Test-Case 'SGR 48;2 colon sub-parameter form does not corrupt the screen' {
     Assert-Equal 'X' (Get-Row $t 0)
 }
 
+Test-Case 'SGR colon forms: undercurl is an underline only, truecolor keeps its values, the underline colour is ignored' {
+    $t = New-Term
+    $underline = [int][PSTerm.Vt.CellFlags]::Underline; $italic = [int][PSTerm.Vt.CellFlags]::Italic
+    Write-Term $t "$ESC[4:3mA$ESC[0m"
+    $c = $t.Screen.GetCell(0, 0)
+    Assert-True (([int]$c.Flags -band $underline) -ne 0) 'no underline'
+    Assert-True (([int]$c.Flags -band $italic) -eq 0) 'italic came with it'
+    $t = New-Term
+    Write-Term $t "$ESC[38:2::10:20:30mX$ESC[38:2:40:50:60mY$ESC[38:5:196mZ"
+    $x = $t.Screen.GetCell(0, 0); $y = $t.Screen.GetCell(0, 1); $z = $t.Screen.GetCell(0, 2)
+    Assert-True ($x.Fg.IsRgb -and $x.Fg.R -eq 10 -and $x.Fg.G -eq 20 -and $x.Fg.B -eq 30) 'with a colour space slot'
+    Assert-True ($y.Fg.IsRgb -and $y.Fg.R -eq 40 -and $y.Fg.G -eq 50 -and $y.Fg.B -eq 60) 'without a colour space slot'
+    Assert-Equal 196 $z.Fg.Index
+    $t = New-Term
+    Write-Term $t "$ESC[58:2::31:32:33mQ"
+    Assert-True $t.Screen.GetCell(0, 0).Fg.IsDefault 'the underline colour changed the foreground'
+}
+
+Test-Case 'private CSI markers other than ? are ignored, not run as ordinary sequences' {
+    $t = New-Term
+    $replies = New-Object System.Collections.ArrayList
+    $t.add_Respond([Action[string]]{ param($s) [void]$replies.Add($s) }.GetNewClosure())
+    Write-Term $t "ab$ESC[>4;2mcd$ESC[>0c$ESC[>1u$ESC[<ue"
+    $flags = [int]$t.Screen.GetCell(0, 2).Flags
+    Assert-Equal 0 $flags 'modifyOtherKeys switched attributes on'
+    Assert-Equal 'abcde' (Get-Row $t 0) 'the cursor moved or text was lost'
+    Assert-Equal 0 $replies.Count "a reply was sent: $($replies -join '|')"
+}
+
+Test-Case 'a huge tab count returns at once' {
+    $t = New-Term -Cols 80
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Write-Term $t "$ESC[999999999I$ESC[999999999Zx"
+    Assert-True ($sw.Elapsed.TotalSeconds -lt 2) "took $($sw.Elapsed.TotalSeconds) s"
+    Assert-Equal 'x' (Get-Row $t 0)
+}
+
+Test-Case 'OSC ended by ESC backslash sets the title and a hyperlink ends cleanly' {
+    $t = New-Term
+    $script:title2 = $null
+    $t.add_TitleChanged([Action[string]]{ param($s) $script:title2 = $s })
+    Write-Term $t "$ESC]0;core-1$ESC\"
+    Assert-Equal 'core-1' $script:title2
+    Write-Term $t "$ESC]8;;http://example.test$ESC\link$ESC]8;;$ESC\plain"
+    Assert-True ($t.Screen.GetCell(0, 0).LinkId -ne 0) 'the link text has no link'
+    Assert-Equal 0 $t.Screen.GetCell(0, 5).LinkId 'text after the link end is still a link'
+}
+
+Test-Case 'a colour query is answered, a colour set is not' {
+    $t = New-Term
+    $replies = New-Object System.Collections.ArrayList
+    $t.add_Respond([Action[string]]{ param($s) [void]$replies.Add($s) }.GetNewClosure())
+    Write-Term $t "$ESC]11;?$([char]7)"
+    Assert-Equal 1 $replies.Count 'the query got no reply'
+    Write-Term $t "$ESC]11;rgb:0000/0000/0000$([char]7)"
+    Assert-Equal 1 $replies.Count 'a set command was answered like a query'
+}
+
 Test-Case 'bright colour codes 90-97 map to the upper palette' {
     $t = New-Term
     Write-Term $t "$ESC[92mX"
@@ -586,6 +644,99 @@ Test-Case 'DSR 5 reports terminal OK' {
 
 # ------------------------------------------------------------ key encoding --
 
+Write-Host "`nKeyword highlighting" -ForegroundColor Yellow
+
+Add-Type -AssemblyName System.Drawing
+function New-Rule { param([string]$Pattern, [string]$Colour = '#ff0000', [bool]$IgnoreCase = $true)
+    $r = New-Object PSTerm.Render.HighlightRule; $r.Pattern = $Pattern; $r.Fore = [System.Drawing.ColorTranslator]::FromHtml($Colour); $r.IgnoreCase = $IgnoreCase; $r }
+function Get-HitMap { param($Highlighter, [string]$Text)
+    $map = New-Object 'int[]' $Text.Length
+    [void]$Highlighter.Map($Text, $map)
+    ,$map }
+
+Test-Case 'a rule colours exactly the characters it matches' {
+    $h = New-Object PSTerm.Render.Highlighter(,[PSTerm.Render.HighlightRule[]]@((New-Rule '\bdown\b')))
+    $text = 'Gi1/0/1 is down, line protocol is down'
+    $map = Get-HitMap $h $text
+    $first = $text.IndexOf('down')
+    foreach ($i in $first..($first + 3)) { Assert-Equal 0 $map[$i] "at $i" }
+    Assert-Equal -1 $map[0] 'the start of the row'
+    Assert-Equal -1 ($map[$first + 4]) 'the comma'
+    Assert-Equal 0 $map[$text.LastIndexOf('down')] 'the second match'
+    $none = Get-HitMap $h 'shutdown countdown'
+    Assert-True (-not ($none -ne -1).Count) 'a word that merely contains down was coloured'
+}
+
+Test-Case 'where rules overlap the earlier one wins, and a blank row is skipped' {
+    $rules = [PSTerm.Render.HighlightRule[]]@((New-Rule 'err-disabled' '#ff0000'), (New-Rule 'err' '#00ff00'))
+    $h = New-Object PSTerm.Render.Highlighter(,$rules)
+    $map = Get-HitMap $h 'port err-disabled'
+    Assert-Equal 0 $map[5] 'the first rule did not win'
+    Assert-Equal -1 $map[0]
+    Assert-True (-not $h.Map('      ', (New-Object 'int[]' 6))) 'a blank row matched'
+}
+
+Test-Case 'an invalid pattern is skipped and reported, and a runaway pattern costs little' {
+    $rules = [PSTerm.Render.HighlightRule[]]@((New-Rule '(unclosed'), (New-Rule '(a+)+$'), (New-Rule 'ok'))
+    $h = New-Object PSTerm.Render.Highlighter(,$rules)
+    Assert-Equal 2 $h.Count 'the invalid rule was kept'
+    Assert-Equal 1 @($h.Errors).Count
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $text = ('a' * 40) + '!'
+    $map = Get-HitMap $h ($text + ' ok')
+    Assert-True ($sw.Elapsed.TotalSeconds -lt 2) "took $($sw.Elapsed.TotalSeconds) s"
+    Assert-Equal 1 $map[$text.Length + 1] 'the rule after the runaway one still worked'
+}
+
+Test-Case 'two hundred rows against ten rules take a small fraction of a second' {
+    $rules = [PSTerm.Render.HighlightRule[]]@(1..10 | ForEach-Object { New-Rule ("\b(down|err-disabled|notconnect|rule$_)\b") })
+    $h = New-Object PSTerm.Render.Highlighter(,$rules)
+    $row = 'Gi1/0/12   Uplink to core-1          connected    1         a-full a-1000 10/100/1000BaseTX'
+    $map = New-Object 'int[]' 160
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt 200; $i++) { [void]$h.Map($row, $map) }
+    Assert-True ($sw.Elapsed.TotalMilliseconds -lt 500) "took $($sw.Elapsed.TotalMilliseconds) ms"
+}
+
+Test-Case 'the text size is kept between 6 and 40 points' {
+    Assert-Equal 6 ([PSTerm.Render.TerminalControl]::ClampFontSize(2))
+    Assert-Equal 40 ([PSTerm.Render.TerminalControl]::ClampFontSize(400))
+    Assert-Equal 12.5 ([PSTerm.Render.TerminalControl]::ClampFontSize(12.5))
+}
+
+Test-Case 'a log file name built from a device name cannot climb out of its folder' {
+    $tokens = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+    $tokens['name'] = '..'; $tokens['host'] = '...'; $tokens['user'] = 'ops. '
+    $path = [PSTerm.Io.SessionLogger]::ExpandTemplate('Logs\{host}\{name}-{user}.log', $tokens)
+    Assert-True ($path -notmatch '(^|[\/])\.\.([\/]|$)') "path: $path"
+    Assert-Equal 'Logs\_\_-ops.log' $path
+    $tokens['name'] = 'core-1'; $tokens['host'] = '10.0.0.1'; $tokens['user'] = ''
+    Assert-Equal 'Logs\10.0.0.1\core-1-unknown.log' ([PSTerm.Io.SessionLogger]::ExpandTemplate('Logs\{host}\{name}-{user}.log', $tokens))
+}
+
+Write-Host "`nLine assembler limits" -ForegroundColor Yellow
+
+Test-Case 'a stream of cursor-forward sequences cannot grow a line without limit' {
+    $la = New-Object PSTerm.Io.LineAssembler
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt 2000; $i++) { $la.Feed("$ESC[10000C$ESC[10000@x", $lines) }
+    $la.Feed("end`n", $lines)
+    Assert-True ($sw.Elapsed.TotalSeconds -lt 10) "took $($sw.Elapsed.TotalSeconds) s"
+    Assert-True ($lines.Count -eq 1) "lines: $($lines.Count)"
+    Assert-True ($lines[0].Length -le 4096) "the line is $($lines[0].Length) characters"
+}
+
+Test-Case 'text with no line end is capped, and the next line is read normally' {
+    $la = New-Object PSTerm.Io.LineAssembler
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $la.Feed(('a' * 200000), $lines)
+    $la.Feed("`nnext`n", $lines)
+    Assert-Equal 2 $lines.Count
+    Assert-True ($lines[0].Length -le 4096) "first line is $($lines[0].Length) characters"
+    Assert-Equal 'next' $lines[1]
+}
+
 Write-Host "`nKey encoding" -ForegroundColor Yellow
 
 $ke = New-Object PSTerm.Vt.KeyEncoder(( New-Object PSTerm.Vt.KeyEncoderSettings ))
@@ -631,6 +782,14 @@ Test-Case 'function keys F1-F4 use SS3, F5+ use CSI tilde' {
     Assert-Equal "${ESC}OP"  ($ke.Encode($K::F1, [char]0, $M::None, $false, $false))
     Assert-Equal "$ESC[15~" ($ke.Encode($K::F5, [char]0, $M::None, $false, $false))
     Assert-Equal "$ESC[24~" ($ke.Encode($K::F12, [char]0, $M::None, $false, $false))
+}
+
+Test-Case 'Linux console function keys F1-F4 are ESC [ [ A..D, not the cursor keys' {
+    $s = New-Object PSTerm.Vt.KeyEncoderSettings
+    $s.FunctionKeys = [PSTerm.Vt.FunctionKeyMode]::LinuxConsole
+    $v = New-Object PSTerm.Vt.KeyEncoder($s)
+    Assert-Equal "$ESC[[A" ($v.Encode($K::F1, [char]0, $M::None, $false, $false))
+    Assert-Equal "$ESC[[D" ($v.Encode($K::F4, [char]0, $M::None, $false, $false))
 }
 
 Test-Case 'VT220 function key mode changes F1-F4' {
@@ -847,6 +1006,22 @@ Test-Case 'a 0xFF byte in user input is escaped' {
     Assert-Equal 4 $sent.Length
     Assert-Equal 255 $sent[1]
     Assert-Equal 255 $sent[2]
+}
+
+Test-Case 'a bare CR is sent as CR NUL until binary mode is agreed, and a CR LF is left alone' {
+    $t = New-Telnet
+    $t.Backend.TestWriteEscaped([byte[]]@(97, 13))
+    Assert-Equal '97,13,0' ((Get-Sent $t) -join ',')
+    $t2 = New-Telnet
+    $t2.Backend.TestWriteEscaped([byte[]]@(97, 13, 10, 98, 13, 99))
+    Assert-Equal '97,13,10,98,13,0,99' ((Get-Sent $t2) -join ',')
+    # the peer asks us for binary (DO BINARY) and we agree: from then on a CR is just a byte
+    $t3 = New-Telnet
+    [void](Invoke-Telnet $t3 ([byte[]]@($IAC, $DO, $O_BIN)))
+    $before = (Get-Sent $t3).Length
+    $t3.Backend.TestWriteEscaped([byte[]]@(97, 13))
+    $sent = Get-Sent $t3
+    Assert-Equal '97,13' (($sent[$before..($sent.Length - 1)]) -join ',')
 }
 
 Test-Case 'binary mode can be declined by configuration' {

@@ -26,6 +26,12 @@ public class FakeIosDevice : ITerminalBackend
     /// <summary>Output for exact commands ("show version"), as the lines a real device would print.</summary>
     public readonly Dictionary<string, string> Canned = new Dictionary<string, string>();
     public int CannedDelayMs = 0;
+    public int StartDelayMs = 0;         // how long a slow device takes before it shows its first prompt
+    public int AuthDelayMs = 0;         // how long checking a password takes (a TACACS+ or RADIUS server can need seconds)
+    /// <summary>What the "msg" command makes the device print on its own.</summary>
+    /// <summary>A command the device refuses with "Invalid input", whatever mode it is in (for testing how a caller copes).</summary>
+    public string Refuse = "";
+    public string MessageText = "*Nov 18 16:20:53.817: %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to up";
 
     private string _mode = "user";       // user, priv, config, config-if
     private string _stage = "";           // "", login, enable-pw, reload-save, reload-confirm, paging
@@ -56,8 +62,10 @@ public class FakeIosDevice : ITerminalBackend
     {
         _up = true;
         if (Status != null) Status(this, new BackendStatusEventArgs("up", true));
-        if (RequireLoginPassword) { _stage = "login"; Emit("\r\nPassword: "); }
-        else Emit("\r\n" + Prompt);
+        string first = RequireLoginPassword ? "\r\nPassword: " : "\r\n" + Prompt;
+        if (RequireLoginPassword) _stage = "login";
+        if (StartDelayMs > 0) { int wait = StartDelayMs; ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(wait); Emit(first); }); }
+        else Emit(first);
     }
 
     public void Emit(string s)
@@ -117,11 +125,21 @@ public class FakeIosDevice : ITerminalBackend
         switch (_stage)
         {
             case "login":
-                if (text == LoginPassword) { _stage = ""; o.Append(Prompt); }
+                if (text == LoginPassword)
+                {
+                    _stage = "";
+                    if (AuthDelayMs > 0) { int wait = AuthDelayMs; ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(wait); Emit(Prompt); }); }
+                    else o.Append(Prompt);
+                }
                 else o.Append("Password: ");
                 return;
             case "enable-pw":
-                if (text == EnableSecret) { _stage = ""; _mode = "priv"; o.Append(Prompt); }
+                if (text == EnableSecret)
+                {
+                    _stage = ""; _mode = "priv";
+                    if (AuthDelayMs > 0) { int wait = AuthDelayMs; ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(wait); Emit(Prompt); }); }
+                    else o.Append(Prompt);
+                }
                 else { _stage = ""; o.Append("% Access denied\r\n" + Prompt); }
                 return;
             case "reload-save":
@@ -139,8 +157,17 @@ public class FakeIosDevice : ITerminalBackend
 
         string[] w = text.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
         string cmd = w[0];
+        if (Refuse.Length > 0 && text == Refuse) { o.Append("% Invalid input detected at '^' marker.\r\n\r\n" + Prompt); return; }
 
         // A command that takes a while: the echo is immediate, the prompt comes later.
+        // A command that answers normally, and a moment later the device prints a log message of its
+        // own and does not draw the prompt again (IOS often does not).
+        if (cmd == "msg")
+        {
+            o.Append(Prompt);
+            ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(120); Syslog(MessageText, false); });
+            return;
+        }
         if (cmd == "slow" || (cmd == "show" && w.Length == 2 && w[1] == "slow"))
         {
             ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(1500); Emit(Prompt); });

@@ -38,7 +38,7 @@ $root = Split-Path -Parent $PSScriptRoot
 Add-Type -AssemblyName System.Windows.Forms
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Connect', 'Device', 'DeviceParsers', 'Topology', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'Connect', 'Device', 'DeviceParsers', 'Topology', 'Plugins') { . (Join-Path $root "src\$f.ps1") }
 [void](Test-PSTermDpapiAvailable)
 
 $script:Passed = 0; $script:Failed = 0

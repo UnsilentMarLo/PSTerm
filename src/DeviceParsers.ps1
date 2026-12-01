@@ -30,6 +30,20 @@ function Get-PSTermShortPort {
     $n
 }
 
+function Get-PSTermPortKey {
+    <#
+    .SYNOPSIS
+        A name for comparing ports across commands that write them differently: Ethernet0/0, Eth0/0 and
+        Et0/0 (CDP, a Nexus, the MAC table of IOS XE) are the same port. Not for display.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Name)
+
+    $short = Get-PSTermShortPort $Name
+    if ($short -match '^Eth?(?=\d)') { return 'Et' + $short.Substring($Matches[0].Length) }
+    $short
+}
+
 function Get-PSTermShortName {
     <#
     .SYNOPSIS
@@ -40,6 +54,9 @@ function Get-PSTermShortName {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Name)
     $n = $Name.Trim()
     if ($n -match '^\d{1,3}(\.\d{1,3}){3}$') { return $n }
+    # A MAC address (the chassis id LLDP falls back to) is not a name with a domain: cutting it at the first
+    # dot would make every device with a 0011.xxxx.xxxx address the same node.
+    if ($n -match '^[0-9a-fA-F]{4}(\.[0-9a-fA-F]{4}){2}$' -or $n -match '^[0-9a-fA-F]{2}([:-][0-9a-fA-F]{2}){5}$') { return $n }
     if ($n -match '^([^.]+)\.') { return $Matches[1] }
     $n
 }

@@ -52,6 +52,13 @@ function New-PSTermProfile {
         # Tab marking: '' or one of Red, Orange, Yellow, Green, Blue, Purple, Grey.
         mark = ''
 
+        # SSH and Telnet: open the connection again by itself when it drops (a reload, a flapping link).
+        # Never after a refused login or a logout; see Reconnect.ps1.
+        autoReconnect = $false
+
+        # The family of device this is (a driver in src\Drivers): '' means the default, Cisco IOS / IOS XE.
+        devicePreset = ''
+
         ssh = [pscustomobject]@{
             host                  = ''
             user                  = ''
@@ -100,6 +107,8 @@ function New-PSTermProfile {
             backspace     = 'Delete'
             functionKeys  = 'Xterm'
             altSendsEscape = $true
+            # Ctrl+C also sends Cisco's break key (Ctrl+Shift+6) while a command is running.
+            ctrlCAbort     = $true
             enterSendsCrLf = $false
             theme         = 'Dark'
             fontFamily    = 'Consolas'
@@ -164,17 +173,35 @@ function Import-PSTermProfiles {
         return $store
     }
 
+    $reason = ''; $backup = ''
     try {
         $raw = Get-Content -Raw -LiteralPath $path -Encoding UTF8
         if ([string]::IsNullOrWhiteSpace($raw)) { throw 'The profile file is empty.' }
         $data = $raw | ConvertFrom-Json
+        # A hand-edited file can hold a number or a string; everything below reads properties.
+        if ($null -ne $data -and $data -isnot [array] -and $data -isnot [System.Management.Automation.PSCustomObject]) { throw 'The profile file does not hold a connection list.' }
     }
     catch {
         # Never destroy the user's file on a parse error: move it aside so it can
         # be recovered, and carry on with a fresh store.
-        $backup = "$path.corrupt-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        $backup = "$path.corrupt-$((Get-Date).ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture))"
+        $reason = $_.Exception.Message
         try { Move-Item -LiteralPath $path -Destination $backup -Force } catch { }
-        Write-Warning "Could not read '$path' ($($_.Exception.Message)). It has been kept as '$backup' and a new profile file created."
+        # The copy kept by the last save is the next best thing.
+        $data = $null
+        if (Test-Path -LiteralPath "$path.bak") {
+            try {
+                $rawBackup = Get-Content -Raw -LiteralPath "$path.bak" -Encoding UTF8
+                if (-not [string]::IsNullOrWhiteSpace($rawBackup)) { $data = $rawBackup | ConvertFrom-Json }
+            }
+            catch { $data = $null }
+        }
+        if ($null -ne $data) {
+            Write-Warning "Could not read '$path' ($reason). It has been kept as '$backup'; the connections were restored from the previous save."
+        }
+    }
+    if ($null -eq $data) {
+        Write-Warning "Could not read '$path' ($reason). It has been kept as '$backup' and a new profile file created."
         $store = [pscustomobject]@{
             version  = $script:ProfileSchemaVersion
             folders  = @()
@@ -187,9 +214,12 @@ function Import-PSTermProfiles {
     }
 
     # v1 wrote a bare array of flat profile objects.
-    if ($data -is [array] -or -not ($data.PSObject.Properties.Name -contains 'version')) {
+    $names = @(if ($data -is [System.Management.Automation.PSCustomObject]) { $data.PSObject.Properties.Name })
+    if ($data -is [array] -or $names -notcontains 'version') {
         Write-Verbose 'Migrating a v1 profile file to the v2 schema.'
         $store = Convert-PSTermV1Profiles -Legacy $data
+        $renamed = @(Repair-PSTermDuplicateProfileNames -Store $store)
+        if ($renamed.Count -gt 0) { Write-Warning ("Connections with the same name were renamed so that each name is used once: " + ($renamed -join '; ') + '.') }
         $backup = "$path.v1-backup"
         try { Copy-Item -LiteralPath $path -Destination $backup -Force } catch { }
         Save-PSTermProfiles -Root $Root -Store $store
@@ -198,26 +228,65 @@ function Import-PSTermProfiles {
 
     # Fill in anything a newer version added, so an older file still loads.
     $profiles = @()
-    foreach ($p in @($data.profiles)) {
-        $profiles += (Merge-PSTermProfileDefaults -Profile $p)
+    # Every section is optional: a file edited by hand may lack any of them.
+    if ($names -contains 'profiles') {
+        foreach ($p in @($data.profiles)) {
+            if ($p -isnot [System.Management.Automation.PSCustomObject]) { continue }
+            $profiles += (Merge-PSTermProfileDefaults -Profile $p)
+        }
     }
 
     # Folders are records with their own default settings. Older files held plain
     # path strings (or nothing), which are upgraded in place.
     $folders = @()
-    if ($data.PSObject.Properties.Name -contains 'folders') {
+    if ($names -contains 'folders') {
         foreach ($f in @($data.folders)) {
             if ($null -eq $f) { continue }
+            if ($f -isnot [string] -and $f -isnot [System.Management.Automation.PSCustomObject]) { continue }
+            if ($f -is [System.Management.Automation.PSCustomObject] -and $f.PSObject.Properties.Name -notcontains 'path') { continue }
             $folders += (ConvertTo-PSTermFolderRecord -Value $f)
         }
     }
 
-    [pscustomobject]@{
+    $store = [pscustomobject]@{
         version     = $script:ProfileSchemaVersion
         folders     = $folders
-        pinned      = @(if ($data.PSObject.Properties.Name -contains 'pinned') { @($data.pinned) | Where-Object { $_ } } else { @() })
-        credentials = @(if ($data.PSObject.Properties.Name -contains 'credentials') { @($data.credentials) | Where-Object { $_ } } else { @() })
+        pinned      = @(if ($names -contains 'pinned') { @($data.pinned) | Where-Object { $_ } } else { @() })
+        credentials = @(if ($names -contains 'credentials') { @($data.credentials) | Where-Object { $_ } } else { @() })
         profiles    = $profiles
+    }
+    # A file written by an older version or edited by hand may hold two connections with one name.
+    $renamed = @(Repair-PSTermDuplicateProfileNames -Store $store)
+    if ($renamed.Count -gt 0) {
+        Write-Warning ("Connections with the same name were renamed so that each name is used once: " + ($renamed -join '; ') + '.')
+        try { Save-PSTermProfiles -Root $Root -Store $store } catch { Write-Warning "The new names could not be saved: $($_.Exception.Message)" }
+    }
+    $store
+}
+
+function Repair-PSTermDuplicateProfileNames {
+    <#
+    .SYNOPSIS
+        Give every connection with an already used name a new one ("name (2)") and report what changed.
+    .DESCRIPTION
+        The first connection keeps its name. Names are compared without regard to case. A connection
+        with no name at all is left alone. Returns one "old -> new" text per renamed connection.
+    #>
+    param([Parameter(Mandatory)]$Store)
+
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $later = @()
+    foreach ($p in @($Store.profiles)) {
+        if ($null -eq $p -or [string]::IsNullOrWhiteSpace([string]$p.name)) { continue }
+        if (-not $seen.Add([string]$p.name)) { $later += $p }
+    }
+    foreach ($p in $later) {
+        $old = [string]$p.name
+        $i = 2
+        while ($seen.Contains("$old ($i)")) { $i++ }
+        $p.name = "$old ($i)"
+        [void]$seen.Add([string]$p.name)
+        "$old -> $($p.name)"
     }
 }
 
@@ -289,15 +358,19 @@ function Convert-PSTermV1Profiles {
 
     $list = @()
     foreach ($old in @($Legacy)) {
-        if (-not $old) { continue }
+        if ($old -isnot [System.Management.Automation.PSCustomObject]) { continue }
 
-        $type = switch ([string]$old.Type) {
+        # A hand-edited file may lack either field; under strict mode a missing property is an error.
+        $oldType = ''; $oldName = ''
+        if ($old.PSObject.Properties['Type']) { $oldType = [string]$old.PSObject.Properties['Type'].Value }
+        if ($old.PSObject.Properties['Name']) { $oldName = [string]$old.PSObject.Properties['Name'].Value }
+        $type = switch ($oldType) {
             'Serial' { 'Serial' }
             'Telnet' { 'Telnet' }
             default  { 'SSH' }
         }
 
-        $p = New-PSTermProfile -Name ([string]$old.Name) -Type $type
+        $p = New-PSTermProfile -Name $oldName -Type $type
 
         function Get-Legacy($obj, $field, $fallback) {
             if ($obj.PSObject.Properties.Name -contains $field -and $null -ne $obj.$field -and "$($obj.$field)" -ne '') {
@@ -377,18 +450,8 @@ function Save-PSTermProfiles {
     )
 
     $path = Get-PSTermProfilePath -Root $Root
-    $dir = Split-Path -Parent $path
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
-
-    $json = $Store | ConvertTo-Json -Depth 8
-
-    # Write via a temporary file so an interrupted save cannot leave a truncated
-    # profile store behind.
-    $temp = "$path.tmp"
-    Set-Content -LiteralPath $temp -Value $json -Encoding UTF8
-    Move-Item -LiteralPath $temp -Destination $path -Force
+    # Written through a temporary file, so an interrupted save cannot leave a truncated store behind.
+    Write-PSTermFileAtomic -Path $path -Text ($Store | ConvertTo-Json -Depth 8)
 }
 
 function Get-PSTermProfileByName {
@@ -399,6 +462,35 @@ function Get-PSTermProfileByName {
 function Get-PSTermProfileById {
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Id)
     @($Store.profiles) | Where-Object { $_.id -eq $Id } | Select-Object -First 1
+}
+
+function Get-PSTermUniqueProfileName {
+    <#
+    .SYNOPSIS
+        A connection name no other connection uses: the name itself, or "name (2)", "name (3)" ...
+    .DESCRIPTION
+        Plugin results, backup files and the command line all identify a connection by its name,
+        so two connections with one name would be mixed up. The comparison ignores case, as file
+        names on Windows do. $ExceptId is the connection being renamed, which does not clash with itself.
+    #>
+    param(
+        [Parameter(Mandatory)]$Store,
+        [Parameter(Mandatory)][string]$Name,
+        [string]$ExceptId = '',
+        [string[]]$AlsoTaken = @()
+    )
+
+    $taken = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @($Store.profiles)) {
+        if ($null -eq $p -or [string]$p.id -eq $ExceptId) { continue }
+        [void]$taken.Add([string]$p.name)
+    }
+    foreach ($n in @($AlsoTaken)) { [void]$taken.Add([string]$n) }
+
+    if (-not $taken.Contains($Name)) { return $Name }
+    $i = 2
+    while ($taken.Contains("$Name ($i)")) { $i++ }
+    "$Name ($i)"
 }
 
 function Set-PSTermProfile {
@@ -546,41 +638,136 @@ function Import-SshConfigHosts {
 
     if (-not (Test-Path -LiteralPath $Path)) { return @() }
 
-    $result = @()
-    $current = $null
+    $lines = @(Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue)
+    $lines = @(Expand-PSTermSshConfigIncludes -Lines $lines -BaseDir (Split-Path -Parent $Path) -Visited @(,(Resolve-Path -LiteralPath $Path).ProviderPath))
+    @(ConvertFrom-PSTermSshConfig -Lines $lines -FolderName $FolderName)
+}
 
-    foreach ($line in Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue) {
-        $trimmed = $line.Trim()
-        if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+function Expand-PSTermSshConfigIncludes {
+    <#
+    .SYNOPSIS
+        The lines of an OpenSSH config file with every "Include" line replaced by the lines it names.
+    .DESCRIPTION
+        An Include line holds one or more patterns, each a file name or a wildcard such as "conf.d/*".
+        A relative pattern is looked up next to the config file, "~" is the user profile, and the files
+        of one pattern are taken in alphabetical order, as ssh does. The lines go in where the Include
+        stood, so an Include inside a Host block continues that block. A file that is already being
+        read is skipped (a loop), nesting stops at 16 levels (the limit ssh has), and a pattern with
+        a "%" token or no matching file is ignored.
+    #>
+    param(
+        [AllowEmptyCollection()][string[]]$Lines = @(),
+        [Parameter(Mandatory)][string]$BaseDir,
+        [string[]]$Visited = @(),
+        [int]$Depth = 0
+    )
 
-        # Keywords may be separated by whitespace or '='.
-        if ($trimmed -match '^(?<key>[A-Za-z]+)\s*=?\s+(?<value>.+)$') {
-            $key = $Matches['key'].ToLowerInvariant()
-            $value = $Matches['value'].Trim()
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($line in @($Lines)) {
+        $trimmed = ([string]$line).Trim()
+        if ($trimmed -notmatch '^(?i)include(?:\s*=\s*|\s+)(?<value>.+)$') { $out.Add([string]$line); continue }
+        if ($Depth -ge 16) { continue }
 
-            if ($key -eq 'host') {
-                # A pattern is not a connectable host.
-                if ($value -match '[*?]') { $current = $null; continue }
-                $current = New-PSTermProfile -Name $value -Type 'SSH'
-                $current.folder = $FolderName
-                $current.ssh.host = $value
-                $result += $current
-                continue
+        foreach ($m in [regex]::Matches($Matches['value'].Trim(), '"([^"]*)"|(\S+)')) {
+            $pattern = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+            if (-not $pattern -or $pattern.Contains('%')) { continue }
+            if ($pattern -eq '~' -or $pattern.StartsWith('~/') -or $pattern.StartsWith('~\')) { $pattern = $env:USERPROFILE + $pattern.Substring(1) }
+            if (-not [System.IO.Path]::IsPathRooted($pattern)) { $pattern = Join-Path $BaseDir $pattern }
+
+            $files = @()
+            try {
+                $dir = Split-Path -Parent $pattern; $leaf = Split-Path -Leaf $pattern
+                if ($dir -notmatch '[\*\?\[]') {
+                    if (Test-Path -LiteralPath $dir -PathType Container) {
+                        $files = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction Stop | Where-Object { $_.Name -like $leaf } | Sort-Object Name)
+                    }
+                }
+                else { $files = @(Get-ChildItem -Path $pattern -File -ErrorAction Stop | Sort-Object FullName) }
             }
+            catch { $files = @() }
 
-            if (-not $current) { continue }
-
-            switch ($key) {
-                'hostname'     { $current.ssh.host = $value }
-                'user'         { $current.ssh.user = $value }
-                'port'         { [int]$p = 0; if ([int]::TryParse($value, [ref]$p)) { $current.ssh.port = $p } }
-                'identityfile' { $current.ssh.identityFile = $value.Trim('"') }
-                'proxyjump'    { $current.ssh.proxyJump = $value }
-                'forwardagent' { $current.ssh.forwardAgent = ($value -match '^(yes|true)$') }
-                'compression'  { $current.ssh.compression = ($value -match '^(yes|true)$') }
+            foreach ($file in $files) {
+                if (@($Visited) -contains $file.FullName) { continue }
+                $inner = @(Get-Content -LiteralPath $file.FullName -ErrorAction SilentlyContinue)
+                foreach ($l in @(Expand-PSTermSshConfigIncludes -Lines $inner -BaseDir $BaseDir -Visited (@($Visited) + $file.FullName) -Depth ($Depth + 1))) { $out.Add([string]$l) }
             }
         }
     }
+    $out.ToArray()
+}
 
-    $result
+function ConvertFrom-PSTermSshConfig {
+    <#
+    .SYNOPSIS
+        The connectable hosts in the text of an OpenSSH config file, as profiles.
+    .DESCRIPTION
+        Understands "Key value" and "Key=value", quoted values, several aliases on one Host line,
+        and that ssh uses the first value it finds for a keyword. A Host line with a wildcard or a
+        negation is not a connectable host. A "Match" block depends on conditions that only ssh can
+        evaluate, so its settings are not applied. "Include" files are not followed here; Import-SshConfigHosts
+        reads them first (Expand-PSTermSshConfigIncludes).
+    #>
+    param(
+        [AllowEmptyCollection()][string[]]$Lines = @(),
+        [string]$FolderName = 'ssh_config'
+    )
+
+    $result = New-Object System.Collections.ArrayList
+    $known = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $block = @()
+    $seen = @{}
+
+    foreach ($line in @($Lines)) {
+        $trimmed = ([string]$line).Trim()
+        if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+
+        # Keywords may be separated by whitespace or by '=' (with or without spaces around it).
+        if ($trimmed -notmatch '^(?<key>[A-Za-z0-9]+)(?:\s*=\s*|\s+)(?<value>.*)$') { continue }
+        $key = $Matches['key'].ToLowerInvariant()
+        $value = $Matches['value'].Trim()
+        if (-not $value) { continue }
+
+        if ($key -eq 'host') {
+            $block = @(); $seen = @{}
+            foreach ($m in [regex]::Matches($value, '"([^"]*)"|(\S+)')) {
+                $alias = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+                # Patterns, negations and tokens are not names that can be connected to.
+                if (-not $alias -or $alias -match '[*?!%]') { continue }
+                if (-not $known.Add($alias)) { continue }
+                $p = New-PSTermProfile -Name $alias -Type 'SSH'
+                $p.folder = $FolderName
+                $p.ssh.host = $alias
+                [void]$result.Add($p)
+                $block += $p
+            }
+            continue
+        }
+
+        if ($key -eq 'match') { $block = @(); $seen = @{}; continue }
+        if ($block.Count -eq 0) { continue }
+
+        # ssh uses the first value it finds for a keyword.
+        if ($seen.ContainsKey($key)) { continue }
+        $unquoted = $value
+        if ($unquoted.Length -ge 2 -and $unquoted.StartsWith('"') -and $unquoted.EndsWith('"')) { $unquoted = $unquoted.Substring(1, $unquoted.Length - 2) }
+
+        switch ($key) {
+            'hostname' {
+                if ($unquoted -notmatch '%') { $seen[$key] = $true; foreach ($p in $block) { $p.ssh.host = $unquoted } }
+            }
+            'user' { $seen[$key] = $true; foreach ($p in $block) { $p.ssh.user = $unquoted } }
+            'port' {
+                $port = 0
+                if ([int]::TryParse($unquoted, [ref]$port) -and $port -ge 1 -and $port -le 65535) {
+                    $seen[$key] = $true; foreach ($p in $block) { $p.ssh.port = $port }
+                }
+            }
+            'identityfile' { $seen[$key] = $true; foreach ($p in $block) { $p.ssh.identityFile = $unquoted } }
+            'proxyjump'    { $seen[$key] = $true; foreach ($p in $block) { $p.ssh.proxyJump = $unquoted } }
+            'forwardagent' { $seen[$key] = $true; foreach ($p in $block) { $p.ssh.forwardAgent = ($unquoted -match '^(yes|true)$') } }
+            'compression'  { $seen[$key] = $true; foreach ($p in $block) { $p.ssh.compression = ($unquoted -match '^(yes|true)$') } }
+        }
+    }
+
+    $result.ToArray()
 }

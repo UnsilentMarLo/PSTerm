@@ -16,6 +16,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace PSTerm.Io
@@ -103,8 +104,31 @@ namespace PSTerm.Io
             "current password", "secret:"
         };
 
+        /// <summary>The same kind of prompt the automatic login and enable answers react to (a word that
+        /// names a secret, then a colon at the end of the line), plus the other things a device asks for
+        /// and nobody should read back out of a log: pass codes, PINs, tokens, one-time codes.</summary>
+        private static readonly Regex SecretPrompt = new Regex(
+            @"(pass(word|phrase|code)|secret|\bpin\b|token|verification code|one-time|\botp\b)[^:\r\n]*:\s*$",
+            RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
         public string Path { get { return _path; } }
         public bool IsOpen { get { return _stream != null; } }
+
+        /// <summary>Why logging stopped, or empty. A log that stops quietly is worse than one that says so.</summary>
+        public string Fault { get { return _fault ?? string.Empty; } }
+
+        /// <summary>Raised once, on the writer thread, when logging had to stop.</summary>
+        public event Action<string> Faulted;
+
+        private volatile string _fault;
+
+        private void RaiseFault(string message)
+        {
+            if (_fault != null) return;
+            _fault = message;
+            Action<string> h = Faulted;
+            if (h != null) { try { h(message); } catch (Exception) { } }
+        }
 
         public SessionLogger(SessionLoggerOptions options, IDictionary<string, string> tokens)
         {
@@ -167,7 +191,10 @@ namespace PSTerm.Io
             StringBuilder sb = new StringBuilder(value.Length);
             foreach (char c in value)
                 sb.Append(Array.IndexOf(invalid, c) >= 0 ? '_' : c);
-            return sb.ToString();
+            // A name that is only dots (or ends in dots or spaces, which Windows drops) is not a file name:
+            // ".." would walk up out of the folder the log is meant to stay in.
+            string clean = sb.ToString().TrimEnd('.', ' ');
+            return clean.Length == 0 ? "_" : clean;
         }
 
         private void OpenFile()
@@ -246,7 +273,10 @@ namespace PSTerm.Io
             _path = rotated;
             _written = 0;
             _options.Append = false;
-            OpenFile();
+            // A folder that went read-only or a full disk throws here, on the writer thread, which has
+            // nobody to catch it: logging stops and says so, the session carries on.
+            try { OpenFile(); }
+            catch (Exception ex) { _stream = null; RaiseFault("The log file could not be continued: " + ex.Message); }
         }
 
         // =====================================================================
@@ -303,8 +333,9 @@ namespace PSTerm.Io
                     }
 
                     try { WriteEntry(entry, hostDecoder, userDecoder, ref chars); }
-                    catch (IOException) { /* disk full or the file vanished; keep the session alive */ }
+                    catch (IOException ex) { RaiseFault("The log could not be written: " + ex.Message); }
                     catch (ObjectDisposedException) { return; }
+                    catch (Exception ex) { _stream = null; RaiseFault("The log stopped: " + ex.Message); }
                 }
 
                 if (_stream != null)
@@ -316,12 +347,33 @@ namespace PSTerm.Io
                     }
                     catch (IOException) { }
                     catch (ObjectDisposedException) { return; }
+                    catch (NullReferenceException) { }   // the stream was let go of by a failed rotation
+                    catch (Exception ex) { _stream = null; RaiseFault("The log stopped: " + ex.Message); }
                 }
 
                 if (_stopping)
                 {
                     lock (_queueLock) { if (_queue.Count == 0) break; }
                 }
+            }
+
+            // Whatever was still being written when the stop came is written now. The flush inside the loop
+            // may have run just before Close() set the flag, with the queue empty, and then the loop ended:
+            // without this the last partial line (usually the prompt) was lost.
+            if (_stream != null)
+            {
+                try { FlushRemainder(); _stream.Flush(); }
+                catch (IOException) { }
+                catch (ObjectDisposedException) { }
+                catch (NullReferenceException) { }
+                catch (Exception ex) { _stream = null; RaiseFault("The log stopped: " + ex.Message); }
+            }
+
+            // Close() leaves the stream to a writer it could not wait for; the last one out closes it.
+            StreamWriter last = _stream;
+            if (_stopping && last != null)
+            {
+                try { last.Flush(); last.Dispose(); } catch (Exception) { }
             }
         }
 
@@ -410,6 +462,9 @@ namespace PSTerm.Io
         // erasing its own text (the "--More--" pager prompt, a corrected command line)
         // leaves the final text in the log rather than the debris.
         private readonly LineAssembler _assembler = new LineAssembler();
+
+        /// <summary>The screen height of the pseudo-console that draws the output (see LineAssembler). 0 when it is not one.</summary>
+        public int ScreenRows { get { return _assembler.ScreenRows; } set { _assembler.ScreenRows = value; } }
         private readonly List<string> _lineBuffer = new List<string>();
         private int _lastHostTick = Environment.TickCount;
         private bool _lineOpen;            // part of the current line is already in the file
@@ -518,6 +573,11 @@ namespace PSTerm.Io
             {
                 if (line.Contains(candidate)) { prompt = true; break; }
             }
+            if (!prompt)
+            {
+                try { prompt = SecretPrompt.IsMatch(line); }
+                catch (RegexMatchTimeoutException) { prompt = true; }   // unsure: mask
+            }
 
             if (prompt) _expectingPassword = true;
             else if (newline >= 0) _expectingPassword = false;   // output moved past the prompt
@@ -621,7 +681,8 @@ namespace PSTerm.Io
 
             if (_writer != null && _writer.IsAlive) _writer.Join(2000);
 
-            if (_stream != null)
+            // A writer that is still running (a slow disk) is using the stream: it is not taken away from it.
+            if (_stream != null && (_writer == null || !_writer.IsAlive))
             {
                 try { _stream.Flush(); _stream.Dispose(); }
                 catch (IOException) { }

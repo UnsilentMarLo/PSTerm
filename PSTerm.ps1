@@ -108,15 +108,37 @@ catch {
 . (Join-Path $Root 'src\Secrets.ps1')
 . (Join-Path $Root 'src\Profiles.ps1')
 . (Join-Path $Root 'src\Store.ps1')
+. (Join-Path $Root 'src\Importers.ps1')
 . (Join-Path $Root 'src\Connect.ps1')
 . (Join-Path $Root 'src\Device.ps1')
 . (Join-Path $Root 'src\DeviceParsers.ps1')
+. (Join-Path $Root 'src\DeviceParsersNet.ps1')
+. (Join-Path $Root 'src\TextFsm.ps1')
+. (Join-Path $Root 'src\SshNegotiation.ps1')
+. (Join-Path $Root 'src\HostKeyChange.ps1')
+. (Join-Path $Root 'src\Version.ps1')
+. (Join-Path $Root 'src\Compliance.ps1')
 . (Join-Path $Root 'src\Topology.ps1')
+. (Join-Path $Root 'src\Highlights.ps1')
+. (Join-Path $Root 'src\PasteGuard.ps1')
+. (Join-Path $Root 'src\Snippets.ps1')
+. (Join-Path $Root 'src\SnippetScript.ps1')
+. (Join-Path $Root 'src\Reconnect.ps1')
+. (Join-Path $Root 'src\Broadcast.ps1')
 . (Join-Path $Root 'src\Plugins.ps1')
+. (Join-Path $Root 'src\Rollout.ps1')
+. (Join-Path $Root 'src\RolloutRun.ps1')
 . (Join-Path $Root 'src\Ui\Theme.ps1')
 . (Join-Path $Root 'src\Ui\Dialogs.ps1')
 . (Join-Path $Root 'src\Ui\Tools.ps1')
 . (Join-Path $Root 'src\Ui\PluginDialog.ps1')
+. (Join-Path $Root 'src\Ui\RolloutDialog.ps1')
+. (Join-Path $Root 'src\Ui\TransferUi.ps1')
+. (Join-Path $Root 'src\Ui\SnippetRun.ps1')
+. (Join-Path $Root 'src\Ui\SessionTree.ps1')
+. (Join-Path $Root 'src\Ui\PortsAndNames.ps1')
+. (Join-Path $Root 'src\Ui\Connections.ps1')
+. (Join-Path $Root 'src\Ui\Tabs.ps1')
 . (Join-Path $Root 'src\Ui\MainWindow.ps1')
 
 # -----------------------------------------------------------------------------
@@ -126,6 +148,7 @@ catch {
 if ($NoWindow) {
     Write-Host "PSTerm installation check" -ForegroundColor Cyan
     Write-Host ("-" * 40)
+    Write-Host "PSTerm          : $(Get-PSTermVersion)"
     Write-Host "Install folder  : $Root"
     Write-Host "PowerShell      : $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
     Write-Host "Native core     : loaded"
@@ -137,7 +160,7 @@ if ($NoWindow) {
         -ForegroundColor $(if ($pty) { 'Green' } else { 'Yellow' })
 
     $ssh = [PSTerm.Backends.ConPtyCommands]::FindSsh()
-    Write-Host "OpenSSH client  : $(if ($ssh) { $ssh } else { 'NOT found - install the OpenSSH Client optional feature' })" `
+    Write-Host "OpenSSH client  : $(if ($ssh) { $ssh + ' (' + (Get-PSTermSshVersion -SshPath $ssh) + ')' } else { 'NOT found - install the OpenSSH Client optional feature' })" `
         -ForegroundColor $(if ($ssh) { 'Green' } else { 'Yellow' })
 
     $ports = @([PSTerm.Backends.SerialBackend]::GetPortNames())

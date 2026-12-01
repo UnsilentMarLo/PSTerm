@@ -60,9 +60,44 @@ last copy.
 PSTerm runs it for every chosen device in its own runspace pool (ten at once by default, the same
 code on Windows PowerShell 5.1 and 7), with a time limit per device, a cancel button, a
 read-only session, credentials from the quick credentials, an approval by file hash for plugins
-that are not shipped with PSTerm, and a log of every command sent. Five read-only plugins ship:
-device health, interface health, transceiver levels, inventory, and neighbours with a topology
-diagram (SVG and PNG). How to write one: [PLUGINS.md](PLUGINS.md).
+that are not shipped with PSTerm, and a log of every command sent. Nine read-only plugins ship:
+device health, interface health, transceiver levels, inventory, neighbours with a topology
+diagram (SVG and PNG), run commands, config backup, find an endpoint, and a compliance check
+(rules in a JSON file). The host is honest about what it is not: a plugin is PowerShell with the
+user's rights, so the read-only session protects the *device*, and approval by hash plus reading
+the plugin is what protects the computer. How to write one: [PLUGINS.md](PLUGINS.md).
+
+**Rollouts** (`src\Rollout.ps1`, `src\RolloutRun.ps1`, `src\Ui\RolloutDialog.ps1`) - a template with `{{variables}}` and
+a table of values become a plan; a dry run reads every device read-only and says which lines are already there; only a
+plan with a current dry run can be applied, canary devices first, each under a rollback timer that is cancelled only
+after a second login works, with a copy of the configuration before and after and an audit log (`Logs\audit.log`) written
+before anything is sent. Lines that reload or erase a device are refused. Verified on real IOS XE switches and a real ASAv.
+
+**File transfer** (`src\Core\Io\FileTransfer.cs`, `TransferJob.cs`, `src\Ui\TransferUi.ps1`) - XMODEM (checksum, CRC, 1K) and
+YMODEM over serial and Telnet, run on a thread of their own while the line of the session is taken away from the screen.
+Verified against lrzsz over Telnet in both directions; a loopback with dropped and damaged bytes covers the retries.
+
+**Device presets** (`src\Drivers`, the *Device* field of a connection) - Cisco IOS / IOS XE and Cisco ASA. A plugin written for
+one family refuses another; rollouts and scripts use the driver of each device.
+
+**Snippets that wait** (`src\SnippetScript.ps1`, `src\Ui\SnippetRun.ps1`) - `@wait`, `@sleep`, `@secret` and `@type` lines turn a
+snippet into a small expect script that a timer carries through a tab.
+
+**Accessibility** (`src\Core\Render\Accessibility.cs`) - names, roles, states and default actions for the toolbar, the tab
+strip and the terminal text, and a name on every field; checked through the IAccessible of the window, as a screen reader asks.
+
+**Terminal and window additions** - keyword highlighting as a paint-time overlay
+(`src\Core\Render\Highlighter.cs`, `src\Highlights.ps1`; the matcher is a pure function with match
+timeouts and a rule cap), Ctrl+wheel zoom (debounced, per tab), a mark on background tabs that
+printed something, and a warning for risky lines in a paste (`src\PasteGuard.ps1`). Automatic
+reconnection for SSH and Telnet (`src\Reconnect.ps1`: a pure decision - never after a refused login, a
+logout, a normal end or a failed first connection - and a timer in the window), snippets with
+`{{variables}}` (`src\Snippets.ps1`) and a broadcast window (`src\Broadcast.ps1`) that sends one
+line to ticked tabs.
+
+**More parsers** (`src\DeviceParsersNet.ps1`) - the MAC address table, ARP table and interface descriptions,
+and a MAC-address normaliser. **Compliance** (`src\Compliance.ps1`) - indentation blocks, rules (must have,
+must not have, in a block, ...), and secret masking.
 
 **Parsers** (`src\DeviceParsers.ps1`) - `show version`, `inventory`, `interfaces`, `interfaces
 status`, `interfaces transceiver`, CDP and LLDP detail, CPU and memory, into objects. Written
@@ -107,14 +142,18 @@ at a prompt. Both the pacer and the device engine now look past such lines.
 
 ## What to build next
 
-1. **Rollouts**: a template with `{{variables}}` and a table of values (plain substitution,
-   never PowerShell string expansion, so a spreadsheet cell cannot run code), plan → dry run →
-   apply, a canary host first, safe apply on every host, a table of results. This is the first
-   plugin kind with `access: write`: the host gains a write session that is only handed out
-   after a dry run and a permission prompt, and every command goes to the audit log.
-2. **Presets**: the driver mechanism, plus a "Device preset" choice in the connection and
-   folder editors, and a suggestion when a banner or prompt matches. Cisco first; another
-   vendor is added only after its quirks are confirmed on a real device.
+1. ~~**Rollouts**~~ - done (see "What exists now"). Not done: a rollout is its own window rather than a
+   plugin kind with `access: write`, a table of values cannot yet be given to a plugin, and the
+   dry run says which lines are already there but does not yet show the configuration as it would
+   look afterwards.
+2. ~~**Presets**~~ - done: Cisco IOS / IOS XE, Cisco ASA and VyOS were checked on real images; Junos, EOS and NX-OS are
+   written from the vendors' documentation and wait for a real device (EOS and NX-OS need an account at the vendor;
+   see `docs/research/2026-11-vendor-lab-images.md`). Drivers have a rollback model (`reload`, `commit` or `none`). Not
+   done: a *Device* choice on a folder, and a suggestion when a banner or prompt matches.
+   Research of November 2026, ranked: `docs/research/2026-11-improvements.md` (TextFSM and ntc-templates, an SSH
+   negotiation assistant, importers for SecureCRT, MobaXterm and NetBox, a block-aware config diff, a release pipeline
+   with winget). Running on macOS and Linux: `docs/research/2026-11-packaging-macos-linux.md` (split a portable core,
+   a console client on pwsh 7 first, a GUI only if there is demand).
 3. **Read-only configuration view** (blocks, interface table, diff against a saved copy),
    then editable forms for a short list of features. Everything that writes goes through safe
    apply and a dry run.

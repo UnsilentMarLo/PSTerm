@@ -16,7 +16,11 @@
     powershell -NoProfile -File tests\Run-AllTests.ps1 -BothEditions
 #>
 [CmdletBinding()]
-param([switch]$BothEditions)
+param(
+    [switch]$BothEditions,
+    # Only these suites (by name), for a CI machine that has no desktop for the Window suite.
+    [string[]]$Only
+)
 
 Set-StrictMode -Version Latest
 
@@ -27,6 +31,10 @@ $suites = @(
     @{ Name = 'Integration'; Path = Join-Path $PSScriptRoot 'Run-IntegrationTests.ps1' }
     @{ Name = 'Device';      Path = Join-Path $PSScriptRoot 'Run-DeviceTests.ps1' }
     @{ Name = 'Plugins';     Path = Join-Path $PSScriptRoot 'Run-PluginTests.ps1' }
+    @{ Name = 'Rollout';     Path = Join-Path $PSScriptRoot 'Run-RolloutTests.ps1' }
+    @{ Name = 'Transfer';    Path = Join-Path $PSScriptRoot 'Run-TransferTests.ps1' }
+    # Builds the windows at several display scalings; needs a desktop.
+    @{ Name = 'Display';     Path = Join-Path $PSScriptRoot 'Run-DpiTests.ps1' }
     # Builds and drives the real window, so it needs a desktop and an STA thread.
     @{ Name = 'Window';      Path = Join-Path $PSScriptRoot 'Run-UiTests.ps1'; Sta = $true }
 )
@@ -41,6 +49,10 @@ function Get-Hosts {
     if ($pwsh) { $result += @{ Name = 'PowerShell 7'; Exe = $pwsh.Source } }
     $result
 }
+
+# `powershell -File a.ps1 -Only A,B` passes one string, so split it.
+if ($Only) { $Only = @($Only | ForEach-Object { $_ -split ',' }) }
+if ($Only) { $suites = @($suites | Where-Object { $Only -contains $_.Name }) }
 
 $hosts = if ($BothEditions) { Get-Hosts } else {
     @(@{ Name = "$($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"

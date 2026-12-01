@@ -18,6 +18,28 @@ Set-StrictMode -Version Latest
 # Folders
 # =============================================================================
 
+function Test-PSTermPathBelow {
+    <#
+    .SYNOPSIS
+        True when a folder path lies inside another one ("Lab/Core" is below "Lab"). Plain string
+        comparison: folder names are free text, and -like would read the [ ] * ? in them as wildcards.
+    #>
+    param([AllowNull()][string]$Path, [AllowNull()][string]$Parent)
+    if ([string]::IsNullOrEmpty($Path) -or [string]::IsNullOrEmpty($Parent)) { return $false }
+    $Path.StartsWith($Parent + '/', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-PSTermTextContains {
+    <#
+    .SYNOPSIS
+        Case-insensitive "contains" for text the user typed into a filter box (no wildcard meaning).
+    #>
+    param([AllowNull()][string]$Text, [AllowNull()][string]$Needle)
+    if ([string]::IsNullOrEmpty($Needle)) { return $true }
+    if ($null -eq $Text) { return $false }
+    $Text.IndexOf($Needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+}
+
 function Get-PSTermFolderRecord {
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Path)
     @($Store.folders) | Where-Object { $_.path -eq $Path } | Select-Object -First 1
@@ -99,12 +121,12 @@ function Rename-PSTermFolder {
     if (-not $OldPath -or $OldPath -eq $NewPath) { return $false }
 
     # A folder cannot be moved into itself.
-    if ($NewPath -like "$OldPath/*") { return $false }
+    if (Test-PSTermPathBelow -Path $NewPath -Parent $OldPath) { return $false }
 
     $remap = {
         param([string]$p)
         if ($p -eq $OldPath) { return $NewPath }
-        if ($p -like "$OldPath/*") { return $NewPath + $p.Substring($OldPath.Length) }
+        if (Test-PSTermPathBelow -Path $p -Parent $OldPath) { return $NewPath + $p.Substring($OldPath.Length) }
         $p
     }
 
@@ -145,7 +167,7 @@ function Remove-PSTermFolder {
 
     $inside = {
         param([string]$p)
-        $p -eq $Path -or $p -like "$Path/*"
+        $p -eq $Path -or (Test-PSTermPathBelow -Path $p -Parent $Path)
     }
 
     if ($DeleteContents) {
@@ -324,10 +346,17 @@ function Resolve-PSTermLogin {
     if (-not $user -or -not $key) {
         $folder = Get-PSTermFolderDefaults -Store $Store -Path ([string]$Profile.folder)
         if ($folder) {
-            if (-not $user) { $user = [string]$folder.ssh.user }
-            if (-not $key) { $key = [string]$folder.credentialKey }
+            $folderUser = [string]$folder.ssh.user
+            $folderKey = [string]$folder.credentialKey
+            if (-not $user) { $user = $folderUser }
+            # The folder's password belongs to the folder's user. A connection that names a different user
+            # must not be tried with it (on a device with central logins that is a failed attempt - and a
+            # lockout - for somebody else's account).
+            if (-not $key -and $folderKey -and (-not $folderUser -or $folderUser -eq $user)) { $key = $folderKey }
         }
     }
+    # The setting every SSH connection falls back to, in one place, so the terminal and the plugin host agree.
+    if (-not $user -and [string]$Profile.type -eq 'SSH') { $user = [string](Import-PSTermSettings -Root $Root).defaultSshUser }
 
     $password = if ($key) { Get-PSTermSecret -Root $Root -Key $key } else { $null }
     [pscustomobject]@{ User = $user; Password = $password }
@@ -346,7 +375,12 @@ function Read-PSTermCsv {
     #>
     param([Parameter(Mandatory)][string]$Path)
 
-    $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    # UTF-8 if it is UTF-8; an Excel "CSV" saved on a German Windows is not, and read as UTF-8 its
+    # umlauts silently become replacement characters. Latin-1 holds the same letters as Windows-1252.
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    try { $text = (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes) }
+    catch { $text = [System.Text.Encoding]::GetEncoding(28591).GetString($bytes) }
+    $text = $text.TrimStart([char]0xFEFF)
     $firstLine = ($text -split "`r?`n" | Select-Object -First 1)
     $delimiter = ','
     $best = -1
@@ -527,21 +561,76 @@ function Import-PSTermSessions {
         throw "This file was written by a newer PSTerm (format version $($data.version))."
     }
 
+    # What the file asked for that was not taken over, counted by kind, so the user can be told.
+    $left = [ordered]@{}
     $profiles = @()
     foreach ($p in @($data.profiles)) {
         if (-not $p) { continue }
         $merged = Merge-PSTermProfileDefaults -Profile $p
         $merged.id = [guid]::NewGuid().ToString('N')
-        $merged.credentialKey = ''
+        Protect-PSTermImportedProfile -Profile $merged -Left $left
         $profiles += $merged
     }
 
     $folders = @()
     foreach ($f in @($data.folders)) {
-        if ($f) { $folders += (ConvertTo-PSTermFolderRecord -Value $f) }
+        if (-not $f) { continue }
+        $record = ConvertTo-PSTermFolderRecord -Value $f
+        if ($record.defaults) { Protect-PSTermImportedProfile -Profile $record.defaults -Left $left }
+        $folders += $record
     }
 
-    [pscustomobject]@{ Profiles = $profiles; Folders = $folders }
+    [pscustomobject]@{ Profiles = $profiles; Folders = $folders; Left = @($left.Keys | ForEach-Object { "$_ ($($left[$_]))" }) }
+}
+
+function Protect-PSTermImportedProfile {
+    <#
+    .SYNOPSIS
+        Take the things out of a profile read from a shared file that would act on this computer or on a
+        stored secret without the user having looked at them.
+    .DESCRIPTION
+        A file somebody else wrote may name any stored secret (so it is typed into their host), run a command
+        line, pass extra options to ssh, trust host keys without asking, or log to any path. None of that is
+        taken over; what the file is for - host, user, port, type and the rest - is. -Left collects what was
+        dropped, by kind, for the message the user gets.
+    #>
+    param([Parameter(Mandatory)]$Profile, [Parameter(Mandatory)]$Left)
+
+    $note = { param($what) if ($Left.Contains($what)) { $Left[$what] = [int]$Left[$what] + 1 } else { $Left[$what] = 1 } }
+
+    # Only fields the schema knows.
+    $template = New-PSTermProfile
+    $known = $template.PSObject.Properties.Name
+    foreach ($name in @($Profile.PSObject.Properties.Name)) {
+        if ($known -notcontains $name) { $Profile.PSObject.Properties.Remove($name) }
+    }
+    # A section that is not a section (a string where the settings should be) is replaced by the default one.
+    foreach ($prop in $template.PSObject.Properties) {
+        if ($prop.Value -is [pscustomobject] -and -not ($Profile.($prop.Name) -is [pscustomobject])) { $Profile.($prop.Name) = $prop.Value }
+    }
+
+    if ($Profile.credentialKey) { & $note 'stored password references' }
+    $Profile.credentialKey = ''
+    if ($Profile.autoEnable.credentialId) { & $note 'stored password references' }
+    $Profile.autoEnable.credentialId = ''
+
+    if ($Profile.shell.commandLine) { & $note 'shell command lines'; $Profile.shell.commandLine = '' }
+    if ($Profile.shell.workingDirectory -match '^\s*[\\/]{2}') { & $note 'network paths'; $Profile.shell.workingDirectory = '' }
+
+    $ssh = $Profile.ssh
+    if (@($ssh.extraOptions).Count -gt 0) { & $note 'extra ssh options'; $ssh.extraOptions = @() }
+    if ($ssh.remoteCommand) { & $note 'remote commands'; $ssh.remoteCommand = '' }
+    if ($ssh.forwardAgent) { & $note 'agent forwarding'; $ssh.forwardAgent = $false }
+    if ($ssh.autoAcceptHostKey) { & $note 'automatic host key acceptance'; $ssh.autoAcceptHostKey = $false }
+    if ($ssh.allowLegacyAlgorithms) { & $note 'legacy algorithm switches'; $ssh.allowLegacyAlgorithms = $false }
+    if ($ssh.identityFile -match '^\s*[\\/]{2}') { & $note 'network paths'; $ssh.identityFile = '' }
+
+    # A log may only be written below the logs folder: no drive, no network path, no '..'.
+    $logTemplate = [string]$Profile.logging.pathTemplate
+    if ($logTemplate -match '^\s*([A-Za-z]:|[\\/])' -or $logTemplate -match '(^|[\\/])\.\.([\\/]|$)') {
+        & $note 'log locations'
+        $Profile.logging.pathTemplate = 'Logs\{name}-{date}.log'
+    }
 }
 
 function Merge-PSTermImportedSessions {
@@ -569,6 +658,8 @@ function Merge-PSTermImportedSessions {
         $duplicate = @($Store.profiles) | Where-Object { $_.name -eq $profile.name -and $_.folder -eq $profile.folder }
         if ($duplicate) { continue }
         if ($profile.folder) { [void](Add-PSTermFolder -Store $Store -Path ([string]$profile.folder)) }
+        # The same name in another folder is a different connection; it gets a number so names stay unique.
+        $profile.name = Get-PSTermUniqueProfileName -Store $Store -Name ([string]$profile.name)
         [void](Set-PSTermProfile -Store $Store -Profile $profile)
         $added++
     }

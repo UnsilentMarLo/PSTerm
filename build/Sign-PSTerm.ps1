@@ -30,7 +30,11 @@
 [CmdletBinding()]
 param(
     [string]$Path,
-    [string]$CertificateSubject = 'CN=PSTerm Code Signing'
+    [string]$CertificateSubject = 'CN=PSTerm Code Signing',
+    # Sign with this certificate instead (for one issued by your organisation). Without it only a
+    # certificate with the subject above is used, never whichever code-signing certificate happens to be there.
+    [string]$Thumbprint = '',
+    [string]$TimestampServer = ''
 )
 
 Set-StrictMode -Version Latest
@@ -48,10 +52,11 @@ $certificate = Get-ChildItem -Path Cert:\CurrentUser\My -CodeSigningCert -ErrorA
     Where-Object { $_.Subject -eq $CertificateSubject -and $_.NotAfter -gt (Get-Date) } |
     Select-Object -First 1
 
-if (-not $certificate) {
+if ($Thumbprint) {
     $certificate = Get-ChildItem -Path Cert:\CurrentUser\My -CodeSigningCert -ErrorAction SilentlyContinue |
-        Where-Object { $_.NotAfter -gt (Get-Date) } |
+        Where-Object { $_.Thumbprint -eq $Thumbprint -and $_.NotAfter -gt (Get-Date) } |
         Select-Object -First 1
+    if (-not $certificate) { throw "No valid code-signing certificate with the thumbprint $Thumbprint is in Cert:\CurrentUser\My." }
 }
 
 if (-not $certificate) {
@@ -75,8 +80,11 @@ Write-Host "Certificate: $($certificate.Subject)  (expires $($certificate.NotAft
 
 # Every shipped script, not just the entry point: PSTerm.ps1 dot-sources the
 # rest, and under AllSigned each of those files is checked in turn.
+# The exclusion applies to the path below the folder being signed: the package itself lives in a folder
+# called dist, and every file in it would otherwise be skipped.
+$base = [System.IO.Path]::GetFullPath($Path).TrimEnd('\') + '\'
 $scripts = @(Get-ChildItem -LiteralPath $Path -Filter '*.ps1' -Recurse -File |
-    Where-Object { $_.FullName -notmatch '\\(bin|dist|tests)\\' })
+    Where-Object { $_.FullName.Substring($base.Length) -notmatch '^(bin|dist|tests)\\' })
 
 if ($scripts.Count -eq 0) {
     Write-Warning "No .ps1 files found under '$Path'."
@@ -88,8 +96,10 @@ $failed = 0
 
 foreach ($script in $scripts) {
     try {
-        $result = Set-AuthenticodeSignature -FilePath $script.FullName -Certificate $certificate `
-            -HashAlgorithm SHA256 -ErrorAction Stop
+        $signArgs = @{ FilePath = $script.FullName; Certificate = $certificate; HashAlgorithm = 'SHA256'; ErrorAction = 'Stop' }
+        # A timestamp keeps the signature valid after the certificate itself has expired.
+        if ($TimestampServer) { $signArgs['TimestampServer'] = $TimestampServer }
+        $result = Set-AuthenticodeSignature @signArgs
         if ($result.Status -eq 'Valid') {
             $signed++
             Write-Verbose "Signed $($script.Name)"
