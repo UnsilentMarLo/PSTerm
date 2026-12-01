@@ -71,6 +71,9 @@ Test-Case 'SecureCRT: one session file can be imported by itself' {
 }
 
 $script:MobaSample = @(
+    # What a real MobaXterm.ini has besides the sessions: [Misc] keeps a copy of the last session as LastSession=.
+    '[Misc]', 'PasswordsInRegistry=0', 'LastSession=192.0.2.99 (root)| #109#0%192.0.2.99%22%root%%-1%-1%%%%%0%0%0%%%-1%0%0%0%%1080%%0%0%1#MobaFont%10%0%0%-1%15%236,236,236%30,30,30%180,180,192%0%-1%0%%xterm%-1%-1%_Std_Colors_0_%80%24%0%1%-1%<none>%%0#0# #-1',
+    '[LastInstanceSessions]', '0=', '1=Network\Switches\Access-Sw2',
     '[Bookmarks]', 'SubRep=', 'ImgNum=42',
     'Dist-Sw1=#109#0%192.0.2.21%22%netops%%-1%-1%%%%%0%0%0%%%-1%0%0%0%%1080%%0%0%1%#MobaFont%10%0%0%-1%15%236,236,236%30,30,30%180,180,180%0%-1%0%%xterm%-1%-1%_Std_Colors_0_%80%24%0%1%-1%<none>%%0#0#core switch__DIEZE__1#-1',
     'Reference=#109#0%localhost%22%<default>%%-1%-1%%%%%0%0%0%%%-1%0%0%0%%1080%%0%0%1%#MobaFont%10%0%0%-1%15%236,236,236%30,30,30%180,180,180%0%-1%0%%xterm%-1%-1%_Std_Colors_0_%80%24%0%1%-1%<none>%%0#0# #-1',
@@ -78,12 +81,15 @@ $script:MobaSample = @(
     'Files=#130#7%192.0.2.31%22%ftp%0%0%%%0%0%%%%%%%%#0#0# #-1',
     '[Bookmarks_1]', 'SubRep=Network\Switches', 'ImgNum=41',
     'Access-Sw2=#109#0%192.0.2.22%2200%ops%%-1%-1%%jump1__PIPE__jump2%22__PIPE__2222%bastion__PIPE__ops%%0%0%0%%%-1%0%0%0%%1080%%0%0%1%#MobaFont%10%0%0%#0# #-1',
+    'Old-Router=#98#1%192.0.2.40%2323%%%-1%-1%%%%%0%0%0%%1080%%0%0%1#MobaFont%10%0%0%-1%15%236,236,236%30,30,30%180,180,192%0%-1%0%%xterm%-1%-1%_Std_Colors_0_%80%24%0%1%-1%<none>%%0%1%-1#0#old gear#-1',
+    'Shell1=#97#10%0%#MobaFont%10%0%0%-1%15%236,236,236%30,30,30%180,180,192%0%-1%0%%xterm%-1%-1%_Std_Colors_0_%80%24%0%1%-1%<none>%%0%0%-1#0# #-1',
     'Console1=#131#8%COM3%9600%0%0%0%%%0%0%#0#0# #-1')
 
 Test-Case 'MobaXterm: SSH sessions come across with their folders, user, port, comment and gateways' {
     $r = ConvertFrom-PSTermMobaXtermSessions -Lines $script:MobaSample
     $by = @{}; foreach ($p in @($r.Profiles)) { $by[$p.name] = $p }
-    Assert-Equal 3 @($r.Profiles).Count (($r.Profiles | ForEach-Object name) -join ',')
+    Assert-Equal 4 @($r.Profiles).Count (($r.Profiles | ForEach-Object name) -join ',')
+    Assert-True (-not $by.ContainsKey('LastSession')) 'a line of another section ([Misc]) became a connection'
     $d = $by['Dist-Sw1']
     Assert-Equal 'MobaXterm' $d.folder
     Assert-Equal '192.0.2.21' $d.ssh.host
@@ -95,11 +101,14 @@ Test-Case 'MobaXterm: SSH sessions come across with their folders, user, port, c
     Assert-Equal 'MobaXterm/Network/Switches' $a.folder
     Assert-Equal 2200 $a.ssh.port
     Assert-Equal 'bastion@jump1,ops@jump2:2222' $a.ssh.proxyJump
+    $t = $by['Old-Router']
+    Assert-Equal 'Telnet' $t.type; Assert-Equal '192.0.2.40' $t.telnet.host; Assert-Equal 2323 $t.telnet.port; Assert-Equal 'old gear' $t.notes
+    Assert-Equal 'MobaXterm/Network/Switches' $t.folder
 }
 Test-Case 'MobaXterm: kinds PSTerm has no import for are counted, not guessed at' {
     $r = ConvertFrom-PSTermMobaXtermSessions -Lines $script:MobaSample
     $left = $r.Left -join ';'
-    Assert-True ($left -match 'RDP sessions \(1\)' -and $left -match 'SFTP sessions \(1\)' -and $left -match 'other kinds[^;]*\(1\)') $left
+    Assert-True ($left -match 'RDP sessions \(1\)' -and $left -match 'SFTP sessions \(1\)' -and $left -match 'serial sessions \(1\)' -and $left -match 'local shell[^;]*\(1\)') $left
 }
 Test-Case 'MobaXterm: a file is read from disk (Windows-1252), and a file that is not an export is refused' {
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('psterm-moba-' + [guid]::NewGuid().ToString('N'))

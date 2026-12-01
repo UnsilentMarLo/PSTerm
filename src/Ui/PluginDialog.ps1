@@ -141,6 +141,7 @@ function Set-PSTermListBoxTheme {
     $pad = [int](8 * $Scale)
     $List.DrawMode = 'OwnerDrawFixed'
     $List.ItemHeight = [int]($Font.Height * 1.6)
+    Use-PSTermDarkScrollBars -Control $List -Theme $Theme
     $List.Add_DrawItem({
         param($sender, $e)
         if ($e.Index -lt 0) { return }

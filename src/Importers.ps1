@@ -199,7 +199,8 @@ function ConvertFrom-PSTermMobaXtermSessions {
             Name=#109#0%host%22%user%%...#MobaFont%10%...#0#comment#-1
         The first '#' group is the icon, then the '%' separated settings of the session start with its type
         (0 is SSH), host, port, user. The format is not documented by MobaXterm; this follows what was worked
-        out from exports, and reads only SSH sessions. Other kinds are counted, not guessed at.
+        out from exports. It reads SSH (type 0) and Telnet (type 1) sessions. A serial session (type 8) is counted, not
+        guessed at: no export of one was available to read the port settings from.
     #>
     param(
         [AllowEmptyCollection()][string[]]$Lines = @(),
@@ -209,9 +210,13 @@ function ConvertFrom-PSTermMobaXtermSessions {
     $left = [ordered]@{}
     $profiles = New-Object System.Collections.ArrayList
     $folder = $BaseFolder
+    $inBookmarks = $false
     foreach ($raw in @($Lines)) {
         $line = ([string]$raw).TrimEnd("`r", "`n")
-        if ($line -match '^\s*\[(?<s>[^\]]*)\]\s*$') { $folder = $BaseFolder; continue }
+        # MobaXterm.ini has many other sections ([Misc] holds LastSession=..., a copy of a session line): only the
+        # bookmark folders are session lists. An .mxtsessions export holds nothing else.
+        if ($line -match '^\s*\[(?<s>[^\]]*)\]\s*$') { $folder = $BaseFolder; $inBookmarks = ($Matches['s'] -match '^Bookmarks(_\d+)?$'); continue }
+        if (-not $inBookmarks) { continue }
         if ($line -notmatch '^(?<k>[^=]+)=(?<v>.*)$') { continue }
         $key = $Matches['k'].Trim()
         $value = $Matches['v']
@@ -228,8 +233,20 @@ function ConvertFrom-PSTermMobaXtermSessions {
         $comment = ([string]$Matches['comment']).Replace('__DIEZE__', '#').Trim()
         if ($fields.Count -lt 2 -or $fields[0] -notmatch '^\d+$') { continue }
 
+        # Telnet (type 1) has the host, port and user where SSH has them.
+        if ($fields[0] -eq '1') {
+            $hostName = $fields[1].Trim()
+            if (-not $hostName) { Add-PSTermImportNote -Left $left -What 'sessions with no host name'; continue }
+            $p = New-PSTermProfile -Name $key.Trim() -Type 'Telnet'
+            $p.folder = $folder
+            $p.telnet.host = $hostName
+            if ($fields.Count -gt 2 -and $fields[2] -match '^\d+$' -and [int]$fields[2] -gt 0 -and [int]$fields[2] -lt 65536) { $p.telnet.port = [int]$fields[2] }
+            if ($comment) { $p.notes = $comment }
+            [void]$profiles.Add($p)
+            continue
+        }
         if ($fields[0] -ne '0') {
-            $kind = switch ($fields[0]) { '4' { 'RDP sessions' } '5' { 'VNC sessions' } '7' { 'SFTP sessions' } '11' { 'browser sessions' } default { 'sessions of other kinds (Telnet, serial, FTP, X11, ...)' } }
+            $kind = switch ($fields[0]) { '4' { 'RDP sessions' } '5' { 'VNC sessions' } '7' { 'SFTP sessions' } '10' { 'local shell and command sessions' } '11' { 'browser sessions' } '8' { 'serial sessions' } default { 'sessions of other kinds (FTP, X11, ...)' } }
             Add-PSTermImportNote -Left $left -What $kind
             continue
         }

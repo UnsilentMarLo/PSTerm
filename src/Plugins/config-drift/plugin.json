@@ -1,6 +1,6 @@
 {
   "title": "Config drift",
-  "description": "Compares each device's running configuration right now with its newest saved copy (the ones Config backup writes) and says whether it drifted, with the lines that were added and removed and the block each is in. Nothing is saved or changed.",
+  "description": "Compares each device's running configuration now with its newest Config backup copy: same or drifted, with the lines added and removed. Nothing is saved or changed.",
   "version": "1.0",
   "driver": "any",
   "timeoutSec": 120,
