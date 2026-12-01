@@ -187,6 +187,11 @@ function Test-PSTermPacePaste {
         'All'   { return $true }
         'Off'   { return $false }
         'Serial' { return ($Tab.Profile.type -eq 'Serial') }
+        # A console, or a prompt that looks like a switch's or router's: those print log messages into the paste.
+        'Auto' {
+            if ($Tab.Profile.type -eq 'Serial') { return $true }
+            try { return [bool]$Tab.Session.LooksLikeNetworkDevice() } catch { return $false }
+        }
         default { return $false }
     }
 }

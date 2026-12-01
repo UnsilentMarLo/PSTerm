@@ -361,6 +361,29 @@ Test-Case 'an unpaced paste sends the lines at once (the contrast)' {
     $t.Session.Dispose()
 }
 
+Test-Case 'a switch prompt is told from a shell prompt, so Auto pacing knows which paste to feed slowly' {
+    $t = New-PasteSession
+    Assert-True ($t.Session.LooksLikeNetworkDevice()) 'the switch prompt was not recognised'
+    $t.Device.Syslog('*Dec  1 2026 10:53:42.518: %AAAA-4-CLI_DEPRECATED: WARNING: type 0 password', $false)
+    Start-Sleep -Milliseconds 300
+    Assert-True ($t.Session.LooksLikeNetworkDevice()) 'a log message hid the prompt above it'
+    $t.Device.Syslog('admin@web01:~$ ', $false)
+    Start-Sleep -Milliseconds 300
+    Assert-True (-not $t.Session.LooksLikeNetworkDevice()) 'a shell prompt was taken for a switch'
+    $t.Session.Dispose()
+}
+
+Test-Case 'serial port names: each once, and only those the system still has a device for' {
+    $present = [Predicate[string]]{ param($n) $n -ne 'COM9' }
+    $names = [PSTerm.Backends.SerialBackend]::Normalize([string[]]@('COM3', 'com3', 'COM9', 'COM10', ' COM3 ', ''), $present)
+    Assert-Equal 'COM3|COM10' ($names -join '|')
+    $none = [PSTerm.Backends.SerialBackend]::Normalize([string[]]@(), $present)
+    Assert-Equal 0 @($none).Count
+    $failing = [Predicate[string]]{ param($n) throw 'lookup failed' }
+    Assert-Equal 'COM4' (([PSTerm.Backends.SerialBackend]::Normalize([string[]]@('COM4'), $failing)) -join '|')
+    Assert-True (@([PSTerm.Backends.SerialBackend]::GetPortNames()).Count -ge 0) 'GetPortNames failed'
+}
+
 Test-Case 'every line of a paced paste arrives, once and in order' {
     $t = New-PasteSession
     $block = (1..25 | ForEach-Object { "show version $_" }) -join "`r"

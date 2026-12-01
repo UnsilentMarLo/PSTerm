@@ -1311,8 +1311,8 @@ function Show-PSTermSettings {
         -Tip 'Shows each COM port that appears under Detected serial ports so a console cable can be opened with a double-click. Nothing is saved.'
     $baud = Add-PSTermField $grid 'Detected port speed' (New-PSTermComboField -Items @('1200','2400','4800','9600','19200','38400','57600','115200') -Value ([string]$settings.detectedPortBaud) -Editable) $theme -Tips $shell.Tips `
         -Tip 'The baud rate used when a detected port is opened. Cisco consoles use 9600.'
-    $pace = Add-PSTermField $grid 'Paced paste' (New-PSTermComboField -Items @('Off', 'Serial', 'All') -Value ([string]$settings.pacePaste)) $theme -Tips $shell.Tips `
-        -Tip 'Feed a pasted block to the device a few lines at a time, waiting for it to answer each time, instead of all at once. It is slower, but a console that drops characters when a block arrives at full speed then gets every line. Serial = serial connections only.'
+    $pace = Add-PSTermField $grid 'Paced paste' (New-PSTermComboField -Items @('Auto', 'Off', 'Serial', 'All') -Value ([string]$settings.pacePaste)) $theme -Tips $shell.Tips `
+        -Tip 'Feed a pasted block to the device a few lines at a time, waiting for it to answer each time, instead of all at once. It is slower, but a console that drops characters when a block arrives at full speed gets every line, and a switch that prints log messages cannot break a line in two. Auto = serial connections and sessions at a switch or router prompt. Serial = serial connections only.'
     $blockChoices = @('Line by line', '5 lines at a time', '10 lines at a time', '20 lines at a time', '50 lines at a time')
     $blockCurrent = switch ([int]$settings.pacePasteLines) { 5 { $blockChoices[1] } 10 { $blockChoices[2] } 20 { $blockChoices[3] } 50 { $blockChoices[4] } default { $blockChoices[0] } }
     $paceLines = Add-PSTermField $grid 'Paste in blocks of' (New-PSTermComboField -Items $blockChoices -Value $blockCurrent) $theme -Tips $shell.Tips `

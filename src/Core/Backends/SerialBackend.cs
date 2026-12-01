@@ -14,8 +14,11 @@
 // C# 5 only - see Cell.cs for why.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Ports;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 namespace PSTerm.Backends
@@ -84,11 +87,54 @@ namespace PSTerm.Backends
         public string Description { get { return _settings.Describe(); } }
         public SerialSettings Settings { get { return _settings; } }
 
-        /// <summary>Port names currently present, newest adapters included.</summary>
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint QueryDosDevice(string deviceName, StringBuilder targetPath, uint maxChars);
+
+        /// <summary>Port names currently present, newest adapters included. Windows lists
+        /// a port in the registry for as long as some drivers keep it there, which is
+        /// past the cable being pulled, and a replugged adapter can be listed twice.
+        /// The list is cleaned of both.</summary>
         public static string[] GetPortNames()
         {
-            try { return SerialPort.GetPortNames(); }
+            string[] names;
+            try { names = SerialPort.GetPortNames(); }
             catch (Exception) { return new string[0]; }
+            return Normalize(names, PortExists);
+        }
+
+        /// <summary>Each name once (any case), and only those the system still has a
+        /// device for. Order is kept.</summary>
+        public static string[] Normalize(string[] names, Predicate<string> exists)
+        {
+            List<string> result = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (names == null) return result.ToArray();
+            foreach (string raw in names)
+            {
+                string name = raw == null ? "" : raw.Trim();
+                if (name.Length == 0 || !seen.Add(name)) continue;
+                bool present = true;
+                try { present = exists == null || exists(name); }
+                catch (Exception) { present = true; }
+                if (present) result.Add(name);
+            }
+            return result.ToArray();
+        }
+
+        /// <summary>Is there still a device behind COMn? The name of a port that was
+        /// unplugged is removed from the system's device names even where the registry
+        /// entry stays. Asking for the name opens nothing, so a Bluetooth port is not
+        /// made to connect. Any answer but "not found" counts as present.</summary>
+        private static bool PortExists(string name)
+        {
+            try
+            {
+                StringBuilder target = new StringBuilder(260);
+                if (QueryDosDevice(name, target, (uint)target.Capacity) != 0) return true;
+                int error = Marshal.GetLastWin32Error();
+                return error != 2 && error != 3;
+            }
+            catch (Exception) { return true; }
         }
 
         public void Connect()

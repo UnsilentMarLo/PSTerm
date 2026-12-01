@@ -183,9 +183,11 @@ driver says which platform it is (`"platform": "cisco_ios"`); a command no templ
 guess. `ConvertFrom-PSTermTextFsm -TemplatePath <file> -Text <text>` parses any text with any template of your own.
 
 Pasting several lines can be fed to the device a few at a time, waiting for its prompt each
-time (Settings, *Paced paste*: Off, Serial or All; and *Paste in blocks of*: line by line, 5, 10,
-20 or 50 lines). Off by default; turn it on for a console that drops characters when a block
-arrives at full speed.
+time (Settings, *Paced paste*: Auto, Off, Serial or All; and *Paste in blocks of*: line by line, 5, 10,
+20 or 50 lines). Auto is the default: a serial connection, or a session sitting at a switch or router
+prompt, is fed line by line, because a console can drop characters when a block arrives at full speed and a
+device that prints log messages (`%AAAA-4-CLI_DEPRECATED`, `%LINK-3-UPDOWN`) breaks the echo of an unpaced
+paste in the middle of a line. Other sessions (a Linux shell) get the paste at once.
 
 **Plugins**
 

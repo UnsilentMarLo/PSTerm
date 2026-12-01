@@ -411,6 +411,34 @@ namespace PSTerm
             }
         }
 
+        private static readonly Regex NetworkPrompt = new Regex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(\((config[^)]*|cfg[^)]*)\))?[#>]$", RegexOptions.None, TimeSpan.FromSeconds(1));
+
+        /// <summary>
+        /// True when the cursor is on the prompt of a switch or router (a host name, an optional
+        /// (config) mode, then # or >). Such a device prints log messages of its own into
+        /// whatever is being typed, so a pasted block is better fed to it a line at a time.
+        /// A shell prompt (user@host:~$) does not look like this.
+        /// </summary>
+        public bool LooksLikeNetworkDevice()
+        {
+            lock (_sink.SyncRoot)
+            {
+                ScreenBuffer screen = _term.Screen;
+                int abs = screen.HistoryCount + _term.CursorY;
+                for (int k = 0; k < 12 && abs - k >= 0; k++)
+                {
+                    int row = abs - k;
+                    if (row >= screen.TotalLines) continue;
+                    string line = screen.GetLineText(row).Trim();
+                    if (line.Length == 0) continue;
+                    if (NoiseHit(line) || line.StartsWith("%", StringComparison.Ordinal) || line.StartsWith("*", StringComparison.Ordinal)) continue;
+                    try { return NetworkPrompt.IsMatch(line); }
+                    catch (RegexMatchTimeoutException) { return false; }
+                }
+                return false;
+            }
+        }
+
         private static bool EndsLikePrompt(string line)
         {
             char c = line[line.Length - 1];

@@ -97,7 +97,7 @@ namespace PSTerm.Automation
             try
             {
                 string[] names;
-                try { names = SerialPort.GetPortNames(); }
+                try { names = PSTerm.Backends.SerialBackend.GetPortNames(); }
                 catch (Exception) { return; }
 
                 Array.Sort(names, ComparePorts);
