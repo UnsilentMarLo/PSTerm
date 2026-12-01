@@ -93,9 +93,11 @@ put on a share or a USB stick.
   - **SecureCRT**: point it at the `Sessions` folder (`%APPDATA%\VanDyke\Config\Sessions`). SSH, Telnet and serial
     sessions come across with host, port and user; a session that goes through another one (a SecureCRT
     "firewall") becomes a jump host. Its stored passwords are encrypted with SecureCRT's own key and are not read.
-  - **MobaXterm**: the `.mxtsessions` file of *Sessions > Export*. SSH sessions come across, with the user, the
-    port, the comment and the SSH gateways. MobaXterm does not document the file, so only what could be checked
-    is read, and every other kind of session (RDP, VNC, SFTP, Telnet, serial, ...) is counted and reported, not guessed at.
+  - **MobaXterm**: the `.mxtsessions` file of *Sessions > Export* (or the `MobaXterm.ini`). SSH sessions come
+    across, with the user, the port, the comment and the SSH gateways, and Telnet sessions with host and port.
+    MobaXterm does not document the file, so only what could be checked is read: SSH against exports found in
+    public repositories, Telnet from published templates (no real Telnet export was available). Every other kind of
+    session (RDP, VNC, SFTP, serial, a local shell, ...) is counted and reported, not guessed at.
   - **NetBox**: the devices of a NetBox server through its REST API, one folder per site, per role or both, each
     reached at its primary IP address. The token needs read access to devices; it goes only to the server you named,
     over https (plain http needs an explicit yes), and can be remembered in the encrypted store, never in the
