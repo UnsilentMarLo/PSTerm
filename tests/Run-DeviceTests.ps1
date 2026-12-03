@@ -384,6 +384,19 @@ Test-Case 'serial port names: each once, and only those the system still has a d
     Assert-True (@([PSTerm.Backends.SerialBackend]::GetPortNames()).Count -ge 0) 'GetPortNames failed'
 }
 
+Test-Case 'closing a session in the background returns at once, and the transport is still closed' {
+    $t = New-PasteSession
+    $t.Device.DisposeDelayMs = 1500
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $t.Session.DisposeInBackground()
+    $returned = $sw.ElapsedMilliseconds
+    Assert-True ($returned -lt 500) "the caller waited $returned ms"
+    Assert-True (-not $t.Device.Released) 'the slow close was done on the caller''s thread'
+    Assert-True ([PSTerm.TerminalSession]::WaitForTeardowns(8000)) 'the teardown did not finish'
+    Assert-True $t.Device.Released 'the transport was not closed'
+    $t.Session.Dispose()
+}
+
 Test-Case 'every line of a paced paste arrives, once and in order' {
     $t = New-PasteSession
     $block = (1..25 | ForEach-Object { "show version $_" }) -join "`r"

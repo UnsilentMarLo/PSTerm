@@ -168,6 +168,9 @@ namespace PSTerm
 
         private void OnBackendData(object sender, DataReceivedEventArgs e)
         {
+            // A chunk that was already on its way when the session was let go of: its screen may be gone.
+            if (Volatile.Read(ref _disposed) != 0) return;
+
             _lastDataTick = Environment.TickCount;
             Interlocked.Increment(ref _dataChunks);
 
@@ -636,15 +639,61 @@ namespace PSTerm
             catch (Exception) { }
         }
 
+        private static int _teardowns;
+
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            if (Detach()) Release();
+        }
 
+        /// <summary>
+        /// Dispose without making the caller wait: the session is cut off from the screen at once and the
+        /// transport is closed on a worker thread. Closing one can take seconds (a pseudo-console that
+        /// waits for its client, a USB serial driver, a reader thread to finish), and a window that does
+        /// that itself stands still meanwhile.
+        /// </summary>
+        public void DisposeInBackground()
+        {
+            if (!Detach()) return;
+            Interlocked.Increment(ref _teardowns);
+            Thread t = new Thread(delegate()
+            {
+                try { Release(); }
+                catch (Exception) { }
+                finally { Interlocked.Decrement(ref _teardowns); }
+            });
+            t.IsBackground = true;
+            t.Name = "PSTerm session teardown";
+            t.Start();
+        }
+
+        /// <summary>Wait for the sessions closed with DisposeInBackground, so a program that is ending does
+        /// not cut one off half way (a log still being written, an ssh not yet ended). False on timeout.</summary>
+        public static bool WaitForTeardowns(int millisecondsTimeout)
+        {
+            int start = Environment.TickCount;
+            while (Volatile.Read(ref _teardowns) > 0)
+            {
+                if (unchecked(Environment.TickCount - start) >= millisecondsTimeout) return false;
+                Thread.Sleep(20);
+            }
+            return true;
+        }
+
+        private bool Detach()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return false;
+
+            _cancelPacing = true;
             _backend.DataReceived -= OnBackendData;
             _backend.Closed -= OnBackendClosed;
             _backend.Status -= OnBackendStatus;
             _term.TitleChanged -= OnTitle;
+            return true;
+        }
 
+        private void Release()
+        {
             try { _backend.Dispose(); }
             catch (Exception) { }
 

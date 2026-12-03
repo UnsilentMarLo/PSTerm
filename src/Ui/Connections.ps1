@@ -276,6 +276,10 @@ function Start-PSTermConnection {
                     Stop-PSTermConnectionAttempt -State $State -Tab $Tab -Message "Not connected: the host key of $($profile.ssh.host) was not trusted."
                     return
                 }
+                # The window is painted again before the connection is set up, so the answered question
+                # does not seem to hang there while ssh is being started.
+                Set-PSTermStatusMessage -State $State -Message "Connecting to $($profile.ssh.host)..."
+                $State.Form.Refresh()
                 [PSTerm.Automation.HostKeyProbe]::Trust($probe)
                 if ($decision -eq 'Always') {
                     $profile.ssh.autoAcceptHostKey = $true
