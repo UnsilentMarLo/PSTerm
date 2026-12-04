@@ -5,15 +5,23 @@ The version is one line in `src\version.txt` (for example `2.0.0`). The build, t
 
 ## Steps
 
-1. Change `src\version.txt`, commit.
-2. Tag the commit with the same number and push the tag:
+1. Change `src\version.txt` (and `ModuleVersion` in `PSTerm.psd1`).
+2. Write what is new in `docs\release-notes\<version>.md`, for example `docs\release-notes\2.1.0.md`. It becomes the
+   text of the release, and PSTerm's update window shows it as it is, without rendering Markdown: use plain headings and
+   `-` lists, and indent a command by four spaces.
+3. Commit.
+4. Tag the commit with the same number and push the tag:
    ```powershell
    git tag v2.0.0
    git push origin v2.0.0
    ```
-3. `.github\workflows\release.yml` then checks that the tag equals `src\version.txt`, runs the tests on both PowerShell
-   editions, builds the package (`build\Build.ps1 -Zip`), writes `SHA256SUMS`, and creates a GitHub Release with
-   `PSTerm-<version>.zip` and the checksum file. If the tag and the file disagree it stops before building.
+5. `.github\workflows\release.yml` then checks that the tag equals `src\version.txt` and that the notes file is there,
+   runs the tests on both PowerShell editions, builds the package (`build\Build.ps1 -Zip`), writes `SHA256SUMS`, and
+   creates a GitHub Release with the notes, `PSTerm-<version>.zip` and the checksum file. If one of the checks fails it
+   stops before building.
+
+The workflow that runs is the one in the tagged commit. A release that is already published keeps its text: change that
+on its page on GitHub.
 
 By hand, the same thing is `.\build\Build.ps1 -Zip` (the package is `dist\PSTerm.zip`).
 
