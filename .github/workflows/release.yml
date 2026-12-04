@@ -1,7 +1,8 @@
 name: release
 
-# Push a tag such as v2.0.0 (the number must be the one in src/version.txt) and this tests the code, builds the
-# package, and puts the zip and its checksum on a GitHub Release. Nothing is signed here: see docs/RELEASING.md.
+# Push a tag such as v2.0.0 (the number must be the one in src/version.txt, and docs/release-notes/<number>.md must
+# say what is new) and this tests the code, builds the package, and puts the zip and its checksum on a GitHub Release.
+# Nothing is signed here: see docs/RELEASING.md.
 on:
   push:
     tags:
@@ -22,6 +23,12 @@ jobs:
         run: |
           $version = (Get-Content -Raw src/version.txt).Trim()
           if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag $env:GITHUB_REF_NAME does not match src/version.txt ($version). Fix one of them and tag again." }
+
+      - name: The release notes must be written
+        shell: pwsh
+        run: |
+          $notes = "docs/release-notes/$((Get-Content -Raw src/version.txt).Trim()).md"
+          if (-not (Test-Path -LiteralPath $notes) -or -not "$(Get-Content -Raw -LiteralPath $notes)".Trim()) { throw "$notes is missing or empty. Write what is new in it, commit, and tag again." }
 
       - name: Tests on both editions
         shell: pwsh
@@ -45,4 +52,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = (Get-Content -Raw src/version.txt).Trim()
-          gh release create $env:GITHUB_REF_NAME "dist/PSTerm-$version.zip" dist/SHA256SUMS --title "PSTerm $version" --generate-notes
+          gh release create $env:GITHUB_REF_NAME "dist/PSTerm-$version.zip" dist/SHA256SUMS --title "PSTerm $version" --notes-file "docs/release-notes/$version.md"
