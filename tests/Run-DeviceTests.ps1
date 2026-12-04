@@ -18,7 +18,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'Connect', 'Device') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'CloudLmc', 'Connect', 'Device') { . (Join-Path $root "src\$f.ps1") }
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
 Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeIosDevice.cs')
@@ -579,6 +579,7 @@ finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyCon
 . (Join-Path $PSScriptRoot 'Fixtures\SshNegotiationTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\ConfigDiffTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\ImportTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\CloudTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\HostKeyChangeTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\ModuleTests.ps1')
 

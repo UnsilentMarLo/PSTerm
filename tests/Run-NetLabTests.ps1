@@ -48,7 +48,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'Connect', 'Device', 'DeviceParsers') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'CloudLmc', 'Connect', 'Device', 'DeviceParsers') { . (Join-Path $root "src\$f.ps1") }
 [void](Test-PSTermDpapiAvailable)
 
 $script:Passed = 0; $script:Failed = 0
@@ -356,7 +356,7 @@ try {
         Write-Host "`nReal IOS XE: plugins" -ForegroundColor Yellow
         # Loaded here, at script level: window event handlers run outside a test case's scope and would not see functions defined inside it.
         foreach ($f in 'DeviceParsersNet', 'TextFsm', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
-        foreach ($f in 'Theme', 'Dialogs', 'Tools', 'PluginDialog', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
+        foreach ($f in 'Theme', 'Dialogs', 'Tools', 'CloudUi', 'PluginDialog', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
         # An unhandled exception in a window would otherwise open a modal dialog and stop the run for good.
         try { [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::ThrowException) } catch { }
         function Invoke-LabPlugin([string]$Id, [hashtable]$Values = @{}, [string[]]$Addresses = @($IosAddress, $IosPeer)) {

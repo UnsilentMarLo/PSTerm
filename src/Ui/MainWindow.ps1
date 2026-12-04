@@ -719,7 +719,8 @@ function Show-PSTermImportMenu {
         @('From ssh_config hosts', { Invoke-PSTermImportSshConfig -State $State }, 'Read the hosts in ~/.ssh/config.'),
         @('From SecureCRT sessions...', { Invoke-PSTermImportSecureCrt -State $State }, 'Read SecureCRT''s Sessions folder and keep its folders. Passwords are not imported.'),
         @('From MobaXterm export...', { Invoke-PSTermImportMobaXterm -State $State }, 'Read a .mxtsessions file exported from MobaXterm (SSH sessions). Passwords are not imported.'),
-        @('From NetBox...', { Invoke-PSTermImportNetBox -State $State }, 'Read the devices of a NetBox server through its API, with a folder per site or role.')
+        @('From NetBox...', { Invoke-PSTermImportNetBox -State $State }, 'Read the devices of a NetBox server through its API, with a folder per site or role.'),
+        @('From LANCOM LMC...', { Invoke-PSTermImportLmc -State $State }, 'Read the devices of LANCOM Management Cloud projects, with a folder per project and site. Run it again to bring them up to date.')
     )
     foreach ($entry in $items) {
         $item = $menu.Items.Add($entry[0])

@@ -82,6 +82,10 @@ namespace PSTerm.Render
         /// <summary>Ids of pinned connections, so their pin shows filled.</summary>
         public readonly HashSet<string> PinnedIds = new HashSet<string>();
 
+        /// <summary>Text to show while the pointer rests on a row, by node tag. Most rows have none:
+        /// what they would say is already in their label.</summary>
+        public readonly Dictionary<string, string> RowTips = new Dictionary<string, string>();
+
         public event EventHandler<TreeNodeEventArgs> NodeContext;
         public event EventHandler<TreeButtonEventArgs> NodeButtonClicked;
         public event EventHandler<TreeDropEventArgs> DropQuery;
@@ -113,6 +117,30 @@ namespace PSTerm.Render
 
         private const int TVM_SETEXTENDEDSTYLE = 0x1100 + 44;
         private const int TVS_EX_DOUBLEBUFFER = 0x0004;
+        private const int TVM_GETTOOLTIPS = 0x1100 + 25;
+        private const int WM_NOTIFY = 0x004E;
+        private const int WM_REFLECT = 0x2000;
+        private const int TTN_SHOW = -521;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NotifyHeader { public IntPtr From; public IntPtr Id; public int Code; }
+
+        protected override void WndProc(ref Message m)
+        {
+            // TreeView takes every tooltip's "about to show" over a row for one of its own node
+            // tips, so a themed tip there would never be sized and its second line would be cut
+            // off. Hand it back to the tooltip that sent it, as any other control does.
+            if (m.Msg == WM_NOTIFY && m.LParam != IntPtr.Zero)
+            {
+                NotifyHeader header = (NotifyHeader)Marshal.PtrToStructure(m.LParam, typeof(NotifyHeader));
+                if (header.Code == TTN_SHOW && header.From != SendMessage(Handle, TVM_GETTOOLTIPS, IntPtr.Zero, IntPtr.Zero))
+                {
+                    m.Result = SendMessage(header.From, WM_REFLECT + WM_NOTIFY, m.WParam, m.LParam);
+                    return;
+                }
+            }
+            base.WndProc(ref m);
+        }
 
         protected override void OnHandleCreated(EventArgs e)
         {
@@ -379,9 +407,12 @@ namespace PSTerm.Render
                 InvalidateRow(node);
 
                 string tip = null;
+                bool rowTip = false;
                 if (button == "add") tip = "New connection in this folder";
                 else if (button == "pin") tip = PinnedIds.Contains(TagOf(node).Substring(2)) ? "Unpin this connection" : "Pin this connection";
-                if (tip != _shownTip)
+                else if (node != null) rowTip = RowTips.TryGetValue(TagOf(node), out tip);
+                // Two rows may say the same thing; moving to the other still shows it afresh, beside the pointer.
+                if (tip != _shownTip || (rowTip && !ReferenceEquals(node, previous)))
                 {
                     _tips.Hide(this);
                     _shownTip = tip;
@@ -400,6 +431,7 @@ namespace PSTerm.Render
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
+            _tips.Hide(this);          // a tip would lie over the menu or the drag that follows
             TreeNode node = NodeAtRow(e.Location);
 
             if (node != null && e.Button == MouseButtons.Right)

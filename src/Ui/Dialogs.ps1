@@ -719,6 +719,7 @@ function Show-PSTermCommandPalette {
     Add-Command 'Import SecureCRT sessions' 'Keeps the folders'           { Invoke-PSTermImportSecureCrt -State $State }.GetNewClosure()
     Add-Command 'Import MobaXterm sessions' 'From an export file'          { Invoke-PSTermImportMobaXterm -State $State }.GetNewClosure()
     Add-Command 'Import from NetBox'     'Devices through the API'     { Invoke-PSTermImportNetBox -State $State }.GetNewClosure()
+    Add-Command 'Import from LANCOM LMC' 'Projects through the API'    { Invoke-PSTermImportLmc -State $State }.GetNewClosure()
     Add-Command 'Toggle theme'           'Dark and light'              { Invoke-PSTermToggleTheme -State $State }.GetNewClosure()
     Add-Command 'Open the PSTerm folder' 'Profiles, logs and settings' { Start-Process explorer.exe $State.Root }.GetNewClosure()
 
@@ -1046,6 +1047,7 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'Import SecureCRT sessions...' { Invoke-PSTermImportSecureCrt -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Import MobaXterm export...' { Invoke-PSTermImportMobaXterm -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Import from NetBox...' { Invoke-PSTermImportNetBox -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Import from LANCOM LMC...' { Invoke-PSTermImportLmc -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Export all connections...' { Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'Settings...' { Show-PSTermSettings -State $State }.GetNewClosure())
