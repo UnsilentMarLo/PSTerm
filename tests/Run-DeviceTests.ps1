@@ -18,7 +18,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'Connect', 'Device') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'CloudLmc', 'Connect', 'Device', 'Version', 'Update', 'Shortcuts') { . (Join-Path $root "src\$f.ps1") }
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
 Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeIosDevice.cs')
@@ -361,6 +361,42 @@ Test-Case 'an unpaced paste sends the lines at once (the contrast)' {
     $t.Session.Dispose()
 }
 
+Test-Case 'a switch prompt is told from a shell prompt, so Auto pacing knows which paste to feed slowly' {
+    $t = New-PasteSession
+    Assert-True ($t.Session.LooksLikeNetworkDevice()) 'the switch prompt was not recognised'
+    $t.Device.Syslog('*Dec  1 2026 10:53:42.518: %AAAA-4-CLI_DEPRECATED: WARNING: type 0 password', $false)
+    Start-Sleep -Milliseconds 300
+    Assert-True ($t.Session.LooksLikeNetworkDevice()) 'a log message hid the prompt above it'
+    $t.Device.Syslog('admin@web01:~$ ', $false)
+    Start-Sleep -Milliseconds 300
+    Assert-True (-not $t.Session.LooksLikeNetworkDevice()) 'a shell prompt was taken for a switch'
+    $t.Session.Dispose()
+}
+
+Test-Case 'serial port names: each once, and only those the system still has a device for' {
+    $present = [Predicate[string]]{ param($n) $n -ne 'COM9' }
+    $names = [PSTerm.Backends.SerialBackend]::Normalize([string[]]@('COM3', 'com3', 'COM9', 'COM10', ' COM3 ', ''), $present)
+    Assert-Equal 'COM3|COM10' ($names -join '|')
+    $none = [PSTerm.Backends.SerialBackend]::Normalize([string[]]@(), $present)
+    Assert-Equal 0 @($none).Count
+    $failing = [Predicate[string]]{ param($n) throw 'lookup failed' }
+    Assert-Equal 'COM4' (([PSTerm.Backends.SerialBackend]::Normalize([string[]]@('COM4'), $failing)) -join '|')
+    Assert-True (@([PSTerm.Backends.SerialBackend]::GetPortNames()).Count -ge 0) 'GetPortNames failed'
+}
+
+Test-Case 'closing a session in the background returns at once, and the transport is still closed' {
+    $t = New-PasteSession
+    $t.Device.DisposeDelayMs = 1500
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $t.Session.DisposeInBackground()
+    $returned = $sw.ElapsedMilliseconds
+    Assert-True ($returned -lt 500) "the caller waited $returned ms"
+    Assert-True (-not $t.Device.Released) 'the slow close was done on the caller''s thread'
+    Assert-True ([PSTerm.TerminalSession]::WaitForTeardowns(8000)) 'the teardown did not finish'
+    Assert-True $t.Device.Released 'the transport was not closed'
+    $t.Session.Dispose()
+}
+
 Test-Case 'every line of a paced paste arrives, once and in order' {
     $t = New-PasteSession
     $block = (1..25 | ForEach-Object { "show version $_" }) -join "`r"
@@ -409,7 +445,9 @@ Test-Case 'a log message of the device''s own, in any of its usual forms, does n
         '000123: *Nov 18 2026 16:20:53.817 UTC: %SYS-5-CONFIG_I: Configured from console by console',
         'Nov 18 16:20:53 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface Vlan1, changed state to up',
         '*Mar  1 00:01:02.003: %SYS-5-RESTART: System restarted',
-        '%LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down'
+        '%LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down',
+        # Longer than the screen is wide, so the message wraps and its second row starts mid-sentence.
+        '*Dec  1 10:36:48.399 UTC: %AAAA-4-CLI_DEPRECATED: WARNING: Command has been added to the configuration using a type 0 password. However, recommended to migrate to strong type-6 encryption'
     )
     foreach ($form in $forms) {
         $t = New-PasteSession
@@ -541,6 +579,8 @@ finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyCon
 . (Join-Path $PSScriptRoot 'Fixtures\SshNegotiationTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\ConfigDiffTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\ImportTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\CloudTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\UpdateTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\HostKeyChangeTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\ModuleTests.ps1')
 

@@ -259,5 +259,8 @@ public class FakeIosDevice : ITerminalBackend
     public string[] Sent { get { lock (Received) { return Received.ToArray(); } } }
     public void Resize(int cols, int rows) { }
     public void Disconnect() { if (!_up) return; _up = false; if (Closed != null) Closed(this, new BackendClosedEventArgs(null, null)); }
-    public void Dispose() { Disconnect(); }
+    /// <summary>Makes closing slow, as a pseudo-console or a serial driver can be.</summary>
+    public int DisposeDelayMs;
+    public volatile bool Released;
+    public void Dispose() { if (DisposeDelayMs > 0) Thread.Sleep(DisposeDelayMs); Disconnect(); Released = true; }
 }

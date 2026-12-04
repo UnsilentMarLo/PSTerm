@@ -202,8 +202,10 @@ function Close-PSTermTab {
     if ($tab) {
         $tab.Closed = $true
         if ($tab.ReconnectTimer) { try { $tab.ReconnectTimer.Stop(); $tab.ReconnectTimer.Dispose() } catch { }; $tab.ReconnectTimer = $null }
-        if ($tab.Session) { try { $tab.Session.Dispose() } catch { } }
-        if ($tab.Logger) { try { $tab.Logger.Close() } catch { } }
+        # The window does not wait for the connection to be taken down; the session closes its own log
+        # once the transport has delivered the last of it.
+        if ($tab.Session) { try { $tab.Session.DisposeInBackground() } catch { } }
+        elseif ($tab.Logger) { try { $tab.Logger.Close() } catch { } }
         $State.TabHost.Controls.Remove($tab.Control)
         $tab.Control.Dispose()
         [void]$State.Tabs.Remove($tab)
@@ -315,7 +317,8 @@ function Confirm-PSTermClose {
     param([Parameter(Mandatory)]$State)
 
     $live = @($State.Tabs | Where-Object { -not $_.Closed })
-    if ($live.Count -gt 0) {
+    # A restart after an update has been agreed to already.
+    if ($live.Count -gt 0 -and -not $State.RestartRequested) {
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
             -Title 'Exit' -Buttons YesNo `
             -Message "$($live.Count) session(s) are still connected. Exit PSTerm?"
@@ -326,6 +329,8 @@ function Confirm-PSTermClose {
         if ($tab.Session) { try { $tab.Session.Dispose() } catch { } }
         if ($tab.Logger) { try { $tab.Logger.Close() } catch { } }
     }
+    # And any tab closed a moment ago.
+    [void][PSTerm.TerminalSession]::WaitForTeardowns(3000)
     $true
 }
 

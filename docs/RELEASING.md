@@ -17,9 +17,16 @@ The version is one line in `src\version.txt` (for example `2.0.0`). The build, t
 
 By hand, the same thing is `.\build\Build.ps1 -Zip` (the package is `dist\PSTerm.zip`).
 
+## Installed copies see it
+
+PSTerm asks GitHub for the **latest published release** (not a draft or pre-release) and offers it when its number is
+higher than `src\version.txt`. It installs only from `PSTerm-<version>.zip` checked against `SHA256SUMS`, so keep
+those two names. Until a first release exists, nobody is offered anything.
+
 ## What a user does with the zip
 
-Unzip anywhere and run `PSTerm.cmd`. Check the download against `SHA256SUMS`:
+Unzip anywhere and run `PSTerm.cmd`, or where `cmd` is disabled `powershell -ExecutionPolicy Bypass -File .\PSTerm.ps1`
+once (after that `PSTerm.lnk`, which PSTerm makes). Check the download against `SHA256SUMS`:
 `(Get-FileHash .\PSTerm-2.0.0.zip).Hash` must equal the first column of the line for that file.
 
 Windows marks a downloaded zip (Mark of the Web) and so the scripts inside. `PSTerm.cmd` starts PowerShell with

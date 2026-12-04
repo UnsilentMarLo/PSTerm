@@ -64,12 +64,15 @@ function New-PSTermDefaultSettings {
         detectSerialPorts = $true
         detectedPortBaud = 9600
         # Feed a pasted block to the device a few lines at a time, waiting for the answer
-        # each time: Off (the default), Serial, or All.
-        pacePaste        = 'Off'
+        # each time: Off, Serial, All, or Auto (the default): a console, or a session whose prompt
+        # looks like a switch's or router's, because those print log messages into a pasted block.
+        pacePaste        = 'Auto'
         # How many lines go out together when pacing is on: 1 is line by line.
         pacePasteLines   = 1
         # Paint a few words in colour as they are drawn (down, err-disabled, % Invalid input, ...).
         highlightKeywords = $false
+        # Ask GitHub once a day whether there is a newer release. Nothing but the question is sent.
+        checkForUpdates  = $true
         sidebarVisible   = $true
         sidebarWidth     = 310
     }

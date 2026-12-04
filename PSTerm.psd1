@@ -1,6 +1,6 @@
 @{
     RootModule            = 'PSTerm.psm1'
-    ModuleVersion         = '2.0.0'
+    ModuleVersion         = '2.1.0'
     GUID                  = '6f0c4c1e-3b52-4f0a-9d57-8c1f3d2a7b64'
     Author                = 'PSTerm'
     Description           = 'The device engine of PSTerm, the PowerShell-native terminal for network engineers: log in to serial, Telnet and SSH devices, run commands, parse show output with TextFSM, apply configuration safely, back up and compare configurations. No window; the terminal itself is started with PSTerm.ps1.'

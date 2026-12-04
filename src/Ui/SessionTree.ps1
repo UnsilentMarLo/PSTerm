@@ -34,6 +34,7 @@ function Update-PSTermTree {
     try {
         $tree.Nodes.Clear()
         $tree.PinnedIds.Clear()
+        $tree.RowTips.Clear()
         foreach ($id in @($State.Store.pinned)) { [void]$tree.PinnedIds.Add([string]$id) }
 
         $profiles = @($State.Store.profiles)
@@ -61,6 +62,11 @@ function Update-PSTermTree {
             $node = $collection.Add((& $label $profile))
             $node.Tag = "p:$($profile.id)"
             $node.ToolTipText = "$($profile.type): $(Get-PSTermProfileTarget -Profile $profile)"
+            $cloud = Get-PSTermCloudSummary -Profile $profile
+            if ($cloud) {
+                $node.ToolTipText += "`n$cloud"
+                $tree.RowTips[[string]$node.Tag] = [string]$node.ToolTipText
+            }
             $node
         }
 

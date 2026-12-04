@@ -12,6 +12,29 @@ That is the whole install. The first launch compiles the native core with the C#
 compiler that already ships with Windows and caches it; later launches are
 instant.
 
+**Where `cmd` is disabled** (a company PC), start it once from PowerShell, in the
+PSTerm folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\PSTerm.ps1
+```
+
+(*Run with PowerShell* in the right-click menu of `PSTerm.ps1` does the same where
+your execution policy allows it.) PSTerm then keeps a **`PSTerm.lnk`** next to
+itself: double-click that from now on. *Menu > Create shortcuts* puts one on the
+desktop and in the Start menu. If you move the folder, start it once from
+PowerShell again and the shortcut is corrected.
+
+**Updates.** Once a day PSTerm asks GitHub whether there is a newer release;
+nothing but the question is sent, and *Settings > Check for a new version once a
+day* turns it off. When there is one, an **Update** button appears beside *Menu*:
+it shows what is new, downloads the release, checks it against its `SHA256SUMS`,
+replaces the program files and restarts. Your connections, settings, logs and own
+plugins are not touched, the replaced files are kept under `Logs`, and a git
+checkout is left to `git pull`. *Menu > Check for updates* asks at any time. The
+checksum comes from the same release, so it catches a damaged download, not a
+release somebody else managed to publish; the packages are not signed.
+
 ---
 
 ## Why it exists
@@ -102,9 +125,25 @@ put on a share or a USB stick.
     reached at its primary IP address. The token needs read access to devices; it goes only to the server you named,
     over https (plain http needs an explicit yes), and can be remembered in the encrypted store, never in the
     connection file. A device with no address is skipped and counted.
+  - **LANCOM Management Cloud (LMC)**: the devices of your LMC projects through its REST API, as SSH connections in
+    a folder per project, with subfolders per site, per kind of device or both. See below. *New: not yet tried
+    against the real cloud.*
 
-  Every import says what was left out, and nothing is overwritten: a connection that already exists in the same
-  folder is skipped.
+  Every import says what was left out, and nothing you made is overwritten: a connection from a file or a server
+  that already exists in the same folder is skipped.
+
+- **LANCOM LMC, kept up to date**: *Import > From LANCOM LMC*. Create an API key in your LMC user profile and enable
+  it for the projects to read. PSTerm only reads (it never changes anything in the cloud) and sends the key only to
+  `cloud.lancom.de` over https; kept on this PC only if you tick *Remember*, encrypted for your Windows account.
+  Import again whenever you like: a connection follows the cloud's name, address and site unless you changed them
+  here, and a device the project no longer lists is kept and marked, never deleted. Hovering a connection shows
+  what LMC last said: online or offline, model, firmware, serial. PSTerm connects by SSH to the address LMC
+  reports, so your PC has to be able to reach it; there is no LANCOM driver for the device plugins yet.
+  To check how the real cloud answers without showing any names or addresses:
+
+  ```powershell
+  .\tests\Run-LmcCheck.ps1
+  ```
 - Dark and light themes, with matching title bars; DPI-aware at any display scaling.
 
 **Logging in**
@@ -183,9 +222,11 @@ driver says which platform it is (`"platform": "cisco_ios"`); a command no templ
 guess. `ConvertFrom-PSTermTextFsm -TemplatePath <file> -Text <text>` parses any text with any template of your own.
 
 Pasting several lines can be fed to the device a few at a time, waiting for its prompt each
-time (Settings, *Paced paste*: Off, Serial or All; and *Paste in blocks of*: line by line, 5, 10,
-20 or 50 lines). Off by default; turn it on for a console that drops characters when a block
-arrives at full speed.
+time (Settings, *Paced paste*: Auto, Off, Serial or All; and *Paste in blocks of*: line by line, 5, 10,
+20 or 50 lines). Auto is the default: a serial connection, or a session sitting at a switch or router
+prompt, is fed line by line, because a console can drop characters when a block arrives at full speed and a
+device that prints log messages (`%AAAA-4-CLI_DEPRECATED`, `%LINK-3-UPDOWN`) breaks the echo of an unpaced
+paste in the middle of a line. Other sessions (a Linux shell) get the paste at once.
 
 **Plugins**
 

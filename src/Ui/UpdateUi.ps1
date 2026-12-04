@@ -1,0 +1,217 @@
+# The window side of updates and shortcuts: the quiet daily check, the notice beside Menu, the update dialog and
+# the shortcut dialog.
+
+Set-StrictMode -Version Latest
+
+function Show-PSTermUpdateNotice {
+    <# Show (or, with no version, take away) the Update button beside Menu. #>
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Version = '')
+
+    $button = $State.UpdateButton
+    if (-not $button) { return }
+    $layout = $button.Parent
+    $column = $layout.GetColumn($button)
+    if ($Version) {
+        $button.Text = "Update $Version"
+        $width = [System.Windows.Forms.TextRenderer]::MeasureText($button.Text, $button.Font).Width + $button.Font.Height * 2
+        $layout.ColumnStyles[$column].Width = $width
+        $button.Visible = $true
+    }
+    else {
+        $button.Visible = $false
+        $layout.ColumnStyles[$column].Width = 0
+    }
+}
+
+function Start-PSTermUpdateCheck {
+    <#
+    .SYNOPSIS
+        Once a day, ask GitHub on a worker thread whether there is a newer release. Says nothing when there is
+        none or when it cannot be reached.
+    #>
+    param([Parameter(Mandatory)]$State, [string]$Url = '', [switch]$AllowInsecure)
+
+    if (-not (Import-PSTermSettings -Root $State.Root).checkForUpdates) { return }
+    $current = Get-PSTermVersion
+    if (-not $current) { return }
+    $known = Get-PSTermUpdateState -Root $State.Root
+    if (Test-PSTermNewerVersion -Current $current -Candidate $known.version) { Show-PSTermUpdateNotice -State $State -Version $known.version }
+    if (-not (Test-PSTermUpdateCheckDue -UpdateState $known)) { return }
+
+    $library = Get-Content -Raw -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'Update.ps1')
+    $worker = [powershell]::Create()
+    [void]$worker.AddScript($library).AddStatement().AddScript({
+        param($url, $insecure)
+        $ErrorActionPreference = 'Stop'
+        Get-PSTermLatestRelease -Url $url -AllowInsecure:$insecure
+    }).AddArgument($Url).AddArgument([bool]$AllowInsecure)
+    $handle = $worker.BeginInvoke()
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 500
+    $State.UpdateCheck = [pscustomobject]@{ Worker = $worker; Timer = $timer }
+    $timer.Add_Tick({
+        if (-not $handle.IsCompleted) { return }
+        $timer.Stop(); $timer.Dispose()
+        $State.UpdateCheck = $null
+        $found = $null
+        $answered = $false
+        try { $found = @($worker.EndInvoke($handle)) | Select-Object -First 1; $answered = $true }
+        catch { }    # no network, a proxy that says no: try again at the next start
+        finally { $worker.Dispose() }
+        if (-not $answered) { return }
+        $version = $(if ($found) { [string]$found.Version } else { '' })
+        Set-PSTermUpdateState -Root $State.Root -Version $version
+        if (Test-PSTermNewerVersion -Current $current -Candidate $version) {
+            Show-PSTermUpdateNotice -State $State -Version $version
+            Set-PSTermStatusMessage -State $State -Message "PSTerm $version is available: press 'Update $version' at the top."
+        }
+        else { Show-PSTermUpdateNotice -State $State }
+    }.GetNewClosure())
+    $timer.Start()
+}
+
+function Stop-PSTermUpdateCheck {
+    param([Parameter(Mandatory)]$State)
+    $check = $State.UpdateCheck
+    if (-not $check) { return }
+    $check.Timer.Stop(); $check.Timer.Dispose()
+    [void]$check.Worker.BeginStop($null, $null)    # not waited for: the window is closing
+    $State.UpdateCheck = $null
+}
+
+function Show-PSTermUpdateOffer {
+    <#
+    .SYNOPSIS
+        The dialog for a newer release. Returns 'Install', 'Page' or '' (later).
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Release, [Parameter(Mandatory)][string]$Current)
+
+    $theme = $State.Theme
+    $checkout = Test-PSTermGitCheckout -Root $State.Root
+    $installable = -not $checkout -and $Release.ZipUrl -and $Release.SumsUrl
+    $page = $Release.PageUrl -like 'https://github.com/*'
+    $okText = $(if ($installable) { 'Update now' } elseif ($page) { 'Open page' } else { 'OK' })
+
+    $shell = New-PSTermDialogShell -State $State -Title 'PSTerm update' -Width 600 -Height 380 -OkText $okText -CancelText 'Later'
+
+    $notes = New-Object System.Windows.Forms.TextBox
+    $notes.Multiline = $true; $notes.ReadOnly = $true; $notes.ScrollBars = 'Vertical'
+    $notes.Dock = 'Fill'
+    $notes.Text = $(if ($Release.Notes) { ($Release.Notes -replace "`r?`n", "`r`n") } else { 'This release has no notes.' })
+    $notes.TabStop = $false
+    Use-PSTermDarkScrollBars -Control $notes -Theme $theme
+
+    $head = New-Object System.Windows.Forms.Label
+    $head.Dock = 'Top'
+    $head.Height = [int]($shell.RowHeight * 1.1)
+    $head.Text = "PSTerm $($Release.Version) is available. You have $Current."
+
+    $foot = New-Object System.Windows.Forms.Label
+    $foot.Dock = 'Bottom'
+    $foot.Height = [int]($shell.RowHeight * 1.9)
+    $foot.ForeColor = $theme.TextMuted; $foot.Tag = 'muted'
+    $foot.Padding = New-Object System.Windows.Forms.Padding(0, [int](8 * $shell.Scale), 0, 0)
+    $foot.Text = $(if ($checkout) { 'This copy is a git checkout: update it with git pull.' }
+        elseif ($installable) { 'Updating replaces the program files and restarts PSTerm. Your connections, settings, logs and own plugins are not touched, and the replaced files are kept under Logs.' }
+        else { 'This release has no package PSTerm can install by itself.' })
+
+    $shell.Body.Controls.Add($notes)
+    $shell.Body.Controls.Add($head)
+    $shell.Body.Controls.Add($foot)
+    if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return '' }
+    if ($installable) { 'Install' } elseif ($page) { 'Page' } else { '' }
+}
+
+function Invoke-PSTermUpdate {
+    <#
+    .SYNOPSIS
+        Check for a newer release now, offer it, and install it when asked.
+    #>
+    param([Parameter(Mandatory)]$State, [string]$Url = '', [switch]$AllowInsecure)
+
+    $theme = $State.Theme
+    $title = 'PSTerm update'
+    $current = Get-PSTermVersion
+    try {
+        $listed = Invoke-PSTermCloudFetch -State $State -Library 'Update.ps1' -Title $title -Message 'Asking GitHub for the newest release...' -Function 'Get-PSTermLatestRelease' -Arguments @{ Url = $Url; AllowInsecure = [bool]$AllowInsecure }
+    }
+    catch { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Level Warning -Message "Could not check for updates.`r`n`r`n$($_.Exception.Message)"); return }
+    if ($listed.Cancelled) { return }
+    $release = @($listed.Result) | Select-Object -First 1
+    $version = $(if ($release) { [string]$release.Version } else { '' })
+    Set-PSTermUpdateState -Root $State.Root -Version $version
+
+    if (-not $release -or -not (Test-PSTermNewerVersion -Current $current -Candidate $version)) {
+        Show-PSTermUpdateNotice -State $State
+        $message = $(if ($release) { "PSTerm $current is up to date." } else { "There is no published release to compare with. You have PSTerm $current." })
+        [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Message $message)
+        return
+    }
+    Show-PSTermUpdateNotice -State $State -Version $version
+
+    $choice = Show-PSTermUpdateOffer -State $State -Release $release -Current $current
+    if ($choice -eq 'Page') { Start-Process $release.PageUrl; return }
+    if ($choice -ne 'Install') { return }
+
+    $live = @($State.Tabs | Where-Object { -not $_.Closed })
+    if ($live.Count -gt 0) {
+        $answer = Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Buttons YesNo -Level Warning `
+            -Message "$($live.Count) session(s) are still connected. Updating restarts PSTerm and closes them. Update now?"
+        if ($answer -ne 'Yes') { return }
+    }
+
+    try {
+        $got = Invoke-PSTermCloudFetch -State $State -Library 'Update.ps1' -Title $title -Message "Downloading PSTerm $version..." -Function 'Get-PSTermUpdatePackage' -Arguments @{ Release = $release; AllowInsecure = [bool]$AllowInsecure }
+        if ($got.Cancelled) { return }
+        $package = @($got.Result) | Select-Object -First 1
+        try { $installed = Install-PSTermUpdate -Package $package.Folder -Root $State.Root }
+        finally { Remove-Item -LiteralPath $package.Work -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    catch { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Level Danger -Message $_.Exception.Message); return }
+
+    Set-PSTermUpdateState -Root $State.Root -Version ''
+    [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title `
+        -Message "PSTerm $version is installed ($($installed.Files) files). PSTerm now starts again.`r`n`r`nThe replaced files are in:`r`n$($installed.Backup)")
+    $State.RestartRequested = $true
+    $State.Form.Close()
+}
+
+function Show-PSTermShortcutDialog {
+    <#
+    .SYNOPSIS
+        Put shortcuts to PSTerm on the desktop and in the Start menu.
+    #>
+    param([Parameter(Mandatory)]$State, [string]$Desktop = '', [string]$StartMenu = '')
+
+    $theme = $State.Theme
+    if (-not $Desktop) { $Desktop = [Environment]::GetFolderPath('Desktop') }
+    if (-not $StartMenu) { $StartMenu = [Environment]::GetFolderPath('Programs') }
+
+    $shell = New-PSTermDialogShell -State $State -Title 'Create shortcuts' -Width 560 -Height 165 -OkText 'Create'
+    $grid = New-PSTermFieldGrid
+    $grid.Dock = 'Top'
+    $onDesktop = Add-PSTermField $grid '' (New-PSTermCheckField 'On the desktop' $true) $theme -Tips $shell.Tips -Tip $Desktop
+    $inStart = Add-PSTermField $grid '' (New-PSTermCheckField 'In the Start menu (found by searching for PSTerm)' $true) $theme -Tips $shell.Tips -Tip $StartMenu
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Dock = 'Fill'
+    $hint.ForeColor = $theme.TextMuted; $hint.Tag = 'muted'
+    $hint.Text = 'The shortcuts start PSTerm through PowerShell, without a command prompt. PSTerm.lnk in its own folder does the same.'
+    $shell.Body.Controls.Add($hint)
+    $shell.Body.Controls.Add($grid)
+    if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+
+    $places = @()
+    if ($onDesktop.Checked) { $places += $Desktop }
+    if ($inStart.Checked) { $places += $StartMenu }
+    if (-not $places.Count) { return }
+    $made = @()
+    try {
+        foreach ($place in $places) {
+            $path = Join-Path $place 'PSTerm.lnk'
+            [void](Set-PSTermShortcut -Root $State.Root -Path $path)
+            $made += $path
+        }
+    }
+    catch { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Create shortcuts' -Level Danger -Message "The shortcut could not be written.`r`n`r`n$($_.Exception.Message)"); return }
+    Set-PSTermStatusMessage -State $State -Message "Shortcut(s) created: $($made -join ', ')"
+}

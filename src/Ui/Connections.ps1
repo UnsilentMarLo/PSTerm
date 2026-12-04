@@ -187,6 +187,11 @@ function Test-PSTermPacePaste {
         'All'   { return $true }
         'Off'   { return $false }
         'Serial' { return ($Tab.Profile.type -eq 'Serial') }
+        # A console, or a prompt that looks like a switch's or router's: those print log messages into the paste.
+        'Auto' {
+            if ($Tab.Profile.type -eq 'Serial') { return $true }
+            try { return [bool]$Tab.Session.LooksLikeNetworkDevice() } catch { return $false }
+        }
         default { return $false }
     }
 }
@@ -271,6 +276,10 @@ function Start-PSTermConnection {
                     Stop-PSTermConnectionAttempt -State $State -Tab $Tab -Message "Not connected: the host key of $($profile.ssh.host) was not trusted."
                     return
                 }
+                # The window is painted again before the connection is set up, so the answered question
+                # does not seem to hang there while ssh is being started.
+                Set-PSTermStatusMessage -State $State -Message "Connecting to $($profile.ssh.host)..."
+                $State.Form.Refresh()
                 [PSTerm.Automation.HostKeyProbe]::Trust($probe)
                 if ($decision -eq 'Always') {
                     $profile.ssh.autoAcceptHostKey = $true

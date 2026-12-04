@@ -48,6 +48,10 @@ function New-PSTermMainWindow {
         Tree        = $null
         SearchBox   = $null
         QuickBox    = $null
+        # The Update button beside Menu, the daily check while it runs, and whether closing should start PSTerm again.
+        UpdateButton = $null
+        UpdateCheck = $null
+        RestartRequested = $false
         TreeScroll  = $null
         TreeHost    = $null
         SidebarButton = $null
@@ -165,17 +169,27 @@ function New-PSTermMainWindow {
     $menuButton.Dock = 'Fill'
     $menuButton.Margin = New-Object System.Windows.Forms.Padding([int](6 * $scale), 0, 0, 0)
 
+    # Only there when a newer release is known; its column is empty otherwise.
+    $updateButton = New-Object System.Windows.Forms.Button
+    $updateButton.Dock = 'Fill'
+    $updateButton.Margin = New-Object System.Windows.Forms.Padding([int](6 * $scale), 0, 0, 0)
+    $updateButton.Visible = $false
+    $updateButton.Add_Click({ Invoke-PSTermUpdate -State $state }.GetNewClosure())
+    $state.UpdateButton = $updateButton
+
     $topLayout = New-Object System.Windows.Forms.TableLayoutPanel
     $topLayout.Dock = 'Fill'
-    $topLayout.ColumnCount = 3
+    $topLayout.ColumnCount = 4
     $topLayout.RowCount = 1
     [void]$topLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
     [void]$topLayout.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
     [void]$topLayout.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', [int](96 * $scale))))
+    [void]$topLayout.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', 0)))
     [void]$topLayout.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', [int](76 * $scale))))
     $topLayout.Controls.Add($quickFrame, 0, 0)
     $topLayout.Controls.Add($connectButton, 1, 0)
-    $topLayout.Controls.Add($menuButton, 2, 0)
+    $topLayout.Controls.Add($updateButton, 2, 0)
+    $topLayout.Controls.Add($menuButton, 3, 0)
     $topBar.Controls.Add($topLayout)
 
     # A button that shows only a glyph, and boxes that explain themselves with a placeholder, have no name a screen reader could read.
@@ -185,6 +199,7 @@ function New-PSTermMainWindow {
     $tips.SetTip($sidebarButton, 'Hide the session list (Ctrl+B).')
     $tips.SetTip($sidebarExpand, 'Show the session list (Ctrl+B).')
     $tips.SetTip($quickBox, 'Type where to connect and press Enter: user@host, host:2222, telnet host, COM3:115200, a saved connection name, or cmd.')
+    $tips.SetTip($updateButton, 'A newer PSTerm has been released: see what is new and install it.')
     $tips.SetTip($connectButton, 'Connect to what is typed in the box (Enter).')
     $tips.SetTip($menuButton, 'Import and export connections, credentials, settings and the About box.')
 
@@ -537,6 +552,7 @@ function New-PSTermMainWindow {
     $form.Add_FormClosing({
         param($sender, $e)
         if (-not (Confirm-PSTermClose -State $state)) { $e.Cancel = $true; return }
+        Stop-PSTermUpdateCheck -State $state
         if ($state.MainTimer) { $state.MainTimer.Stop() }
         if ($state.Ports) { $state.Ports.Dispose() }
         if ($state.PendingSidebarWidth -gt 0) {
@@ -719,7 +735,8 @@ function Show-PSTermImportMenu {
         @('From ssh_config hosts', { Invoke-PSTermImportSshConfig -State $State }, 'Read the hosts in ~/.ssh/config.'),
         @('From SecureCRT sessions...', { Invoke-PSTermImportSecureCrt -State $State }, 'Read SecureCRT''s Sessions folder and keep its folders. Passwords are not imported.'),
         @('From MobaXterm export...', { Invoke-PSTermImportMobaXterm -State $State }, 'Read a .mxtsessions file exported from MobaXterm (SSH sessions). Passwords are not imported.'),
-        @('From NetBox...', { Invoke-PSTermImportNetBox -State $State }, 'Read the devices of a NetBox server through its API, with a folder per site or role.')
+        @('From NetBox...', { Invoke-PSTermImportNetBox -State $State }, 'Read the devices of a NetBox server through its API, with a folder per site or role.'),
+        @('From LANCOM LMC...', { Invoke-PSTermImportLmc -State $State }, 'Read the devices of LANCOM Management Cloud projects, with a folder per project and site. Run it again to bring them up to date.')
     )
     foreach ($entry in $items) {
         $item = $menu.Items.Add($entry[0])

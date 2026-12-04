@@ -109,6 +109,7 @@ catch {
 . (Join-Path $Root 'src\Profiles.ps1')
 . (Join-Path $Root 'src\Store.ps1')
 . (Join-Path $Root 'src\Importers.ps1')
+. (Join-Path $Root 'src\CloudLmc.ps1')
 . (Join-Path $Root 'src\Connect.ps1')
 . (Join-Path $Root 'src\Device.ps1')
 . (Join-Path $Root 'src\DeviceParsers.ps1')
@@ -117,6 +118,8 @@ catch {
 . (Join-Path $Root 'src\SshNegotiation.ps1')
 . (Join-Path $Root 'src\HostKeyChange.ps1')
 . (Join-Path $Root 'src\Version.ps1')
+. (Join-Path $Root 'src\Update.ps1')
+. (Join-Path $Root 'src\Shortcuts.ps1')
 . (Join-Path $Root 'src\Compliance.ps1')
 . (Join-Path $Root 'src\Topology.ps1')
 . (Join-Path $Root 'src\Highlights.ps1')
@@ -131,6 +134,8 @@ catch {
 . (Join-Path $Root 'src\Ui\Theme.ps1')
 . (Join-Path $Root 'src\Ui\Dialogs.ps1')
 . (Join-Path $Root 'src\Ui\Tools.ps1')
+. (Join-Path $Root 'src\Ui\CloudUi.ps1')
+. (Join-Path $Root 'src\Ui\UpdateUi.ps1')
 . (Join-Path $Root 'src\Ui\PluginDialog.ps1')
 . (Join-Path $Root 'src\Ui\RolloutDialog.ps1')
 . (Join-Path $Root 'src\Ui\TransferUi.ps1')
@@ -250,4 +255,17 @@ public static extern int GetConsoleProcessList(int[] processList, int count);
     }
 }
 
+# PSTerm.lnk beside this script starts PSTerm by double-click, also where cmd is disabled; and the daily look
+# for a newer version. Both after the window is up, so neither delays it.
+$form.Add_Shown({
+    Update-PSTermFolderShortcut -Root $Root
+    Start-PSTermUpdateCheck -State $form.Tag
+}.GetNewClosure())
+
 [System.Windows.Forms.Application]::Run($form)
+
+if ($form.Tag.RestartRequested) {
+    # After an update: the new files, in a new process.
+    $command = Get-PSTermLaunchCommand -Root $Root
+    Start-Process -FilePath $command.Target -ArgumentList $command.Arguments -WorkingDirectory $Root -WindowStyle Minimized
+}

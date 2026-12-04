@@ -168,6 +168,9 @@ namespace PSTerm
 
         private void OnBackendData(object sender, DataReceivedEventArgs e)
         {
+            // A chunk that was already on its way when the session was let go of: its screen may be gone.
+            if (Volatile.Read(ref _disposed) != 0) return;
+
             _lastDataTick = Environment.TickCount;
             Interlocked.Increment(ref _dataChunks);
 
@@ -382,7 +385,7 @@ namespace PSTerm
                         if (k == 0) blankCursor = true;
                         continue;
                     }
-                    if (NoiseHit(line.TrimStart())) { sawMessage = true; continue; }
+                    if (IsMessageRow(screen, row, false)) { sawMessage = true; continue; }
                     if (blankCursor && !sawMessage) return false;
                     return EndsLikePrompt(line);
                 }
@@ -403,12 +406,53 @@ namespace PSTerm
                     if (row >= screen.TotalLines) continue;
                     string line = screen.GetLineText(row).TrimEnd();
                     if (line.Length == 0) continue;
-                    string t = line.TrimStart();
-                    if (NoiseHit(t) || t.StartsWith("%", StringComparison.Ordinal) || t.StartsWith("*", StringComparison.Ordinal)) continue;
+                    if (IsMessageRow(screen, row, true)) continue;
                     return EndsLikePrompt(line);
                 }
                 return false;
             }
+        }
+
+        private static readonly Regex NetworkPrompt = new Regex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(\((config[^)]*|cfg[^)]*)\))?[#>]$", RegexOptions.None, TimeSpan.FromSeconds(1));
+
+        /// <summary>
+        /// True when the cursor is on the prompt of a switch or router (a host name, an optional
+        /// (config) mode, then # or >). Such a device prints log messages of its own into
+        /// whatever is being typed, so a pasted block is better fed to it a line at a time.
+        /// A shell prompt (user@host:~$) does not look like this.
+        /// </summary>
+        public bool LooksLikeNetworkDevice()
+        {
+            lock (_sink.SyncRoot)
+            {
+                ScreenBuffer screen = _term.Screen;
+                int abs = screen.HistoryCount + _term.CursorY;
+                for (int k = 0; k < 12 && abs - k >= 0; k++)
+                {
+                    int row = abs - k;
+                    if (row >= screen.TotalLines) continue;
+                    string line = screen.GetLineText(row).Trim();
+                    if (line.Length == 0) continue;
+                    if (IsMessageRow(screen, row, true)) continue;
+                    try { return NetworkPrompt.IsMatch(line); }
+                    catch (RegexMatchTimeoutException) { return false; }
+                }
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// True when this screen row is part of a log message: the row the message starts on looks like
+        /// one. A long message wraps onto further rows, and those rows begin with whatever text was
+        /// left over ("ssword. However, ..."), so the row is followed back to where its line began.
+        /// </summary>
+        private static bool IsMessageRow(ScreenBuffer screen, int row, bool broad)
+        {
+            int start = row;
+            while (start > 0 && screen.GetAbsolute(start - 1).Wrapped) start--;
+            string t = screen.GetLineText(start).TrimStart();
+            if (NoiseHit(t)) return true;
+            return broad && (t.StartsWith("%", StringComparison.Ordinal) || t.StartsWith("*", StringComparison.Ordinal));
         }
 
         private static bool EndsLikePrompt(string line)
@@ -595,15 +639,61 @@ namespace PSTerm
             catch (Exception) { }
         }
 
+        private static int _teardowns;
+
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            if (Detach()) Release();
+        }
 
+        /// <summary>
+        /// Dispose without making the caller wait: the session is cut off from the screen at once and the
+        /// transport is closed on a worker thread. Closing one can take seconds (a pseudo-console that
+        /// waits for its client, a USB serial driver, a reader thread to finish), and a window that does
+        /// that itself stands still meanwhile.
+        /// </summary>
+        public void DisposeInBackground()
+        {
+            if (!Detach()) return;
+            Interlocked.Increment(ref _teardowns);
+            Thread t = new Thread(delegate()
+            {
+                try { Release(); }
+                catch (Exception) { }
+                finally { Interlocked.Decrement(ref _teardowns); }
+            });
+            t.IsBackground = true;
+            t.Name = "PSTerm session teardown";
+            t.Start();
+        }
+
+        /// <summary>Wait for the sessions closed with DisposeInBackground, so a program that is ending does
+        /// not cut one off half way (a log still being written, an ssh not yet ended). False on timeout.</summary>
+        public static bool WaitForTeardowns(int millisecondsTimeout)
+        {
+            int start = Environment.TickCount;
+            while (Volatile.Read(ref _teardowns) > 0)
+            {
+                if (unchecked(Environment.TickCount - start) >= millisecondsTimeout) return false;
+                Thread.Sleep(20);
+            }
+            return true;
+        }
+
+        private bool Detach()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return false;
+
+            _cancelPacing = true;
             _backend.DataReceived -= OnBackendData;
             _backend.Closed -= OnBackendClosed;
             _backend.Status -= OnBackendStatus;
             _term.TitleChanged -= OnTitle;
+            return true;
+        }
 
+        private void Release()
+        {
             try { _backend.Dispose(); }
             catch (Exception) { }
 

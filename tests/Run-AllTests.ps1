@@ -72,7 +72,8 @@ foreach ($h in $hosts) {
         $ran++
         $hostArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass')
         if ($suite.ContainsKey('Sta')) { $hostArgs += '-STA' }
-        & $h.Exe @hostArgs -File $suite.Path | Out-Null
+        # Kept, not thrown away: a failure that does not happen again on a second run would otherwise stay nameless.
+        $output = @(& $h.Exe @hostArgs -File $suite.Path 2>&1 | ForEach-Object { [string]$_ })
         $code = $LASTEXITCODE
 
         if ($code -eq 0) {
@@ -81,9 +82,10 @@ foreach ($h in $hosts) {
         else {
             $failed++
             Write-Host ("  {0,-14} FAIL  (exit {1})" -f $suite.Name, $code) -ForegroundColor Red
-            # Re-run so the actual failures are visible, rather than a bare code.
-            & $h.Exe @hostArgs -File $suite.Path 2>&1 |
-                Select-String -Pattern 'FAIL' | ForEach-Object { Write-Host "      $_" -ForegroundColor Red }
+            # Each failed case with the lines that say why; a suite that died without one shows how it ended.
+            $shown = @($output | Select-String -CaseSensitive -Pattern '^\s*FAIL' -Context 0, 2 | ForEach-Object { $_.Line; $_.Context.PostContext })
+            if (-not $shown.Count) { $shown = @($output | Select-Object -Last 15) }
+            foreach ($line in $shown) { Write-Host "      $line" -ForegroundColor Red }
         }
     }
 }
