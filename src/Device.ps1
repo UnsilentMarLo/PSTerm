@@ -150,7 +150,8 @@ function Resolve-PSTermDeviceLogin {
         if (-not $e) { throw "There is no quick credential called '$EnableCredential'." }
         $enablePassword = Get-PSTermSecret -Root $Root -Key ([string]$e.secretKey)
     }
-    [pscustomobject]@{ User = $user; Password = $password; EnablePassword = $enablePassword }
+    # Looked up here, where the store is: the session may be opened in a worker thread that has none.
+    [pscustomobject]@{ User = $user; Password = $password; EnablePassword = $enablePassword; TrustHostKey = (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile) }
 }
 
 function Open-PSTermDeviceSession {
@@ -180,7 +181,7 @@ function Open-PSTermDeviceSession {
     $user = [string]$Login.User
     if ($Profile.type -eq 'SSH') {
         if (-not $user) { throw "No user name is known for '$($Profile.name)'." }
-        if ($AcceptHostKey) { $Profile = Copy-PSTermObject -Value $Profile; $Profile.ssh.autoAcceptHostKey = $true }
+        if ($AcceptHostKey -or ($Login.PSObject.Properties['TrustHostKey'] -and $Login.TrustHostKey)) { $Profile = Copy-PSTermObject -Value $Profile; $Profile.ssh.autoAcceptHostKey = $true }
     }
 
     # A wide virtual screen, so a long line is not broken by the pseudo-console.

@@ -638,6 +638,25 @@ Test-Case 'rotated files are numbered from the original name' {
     Assert-Equal 0 $compound.Count "rotation names must not compound: $($compound -join ', ')"
 }
 
+Test-Case 'nothing is lost while the log moves on to the next file' {
+    $opts = New-Object PSTerm.Io.SessionLoggerOptions
+    $opts.PathTemplate = Join-Path $logDir 'turn.log'
+    $opts.MaxBytes = 50
+    $logger = New-Object PSTerm.Io.SessionLogger($opts, (New-Tokens @{}))
+    # Every chunk is longer than a file may be, so most arrive while the writer is changing files.
+    $chunk = [System.Text.Encoding]::UTF8.GetBytes(('y' * 60) + "`r`n")
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    for ($i = 1; $i -le 50; $i++) {
+        $logger.WriteFromHost($chunk, 0, $chunk.Length)
+        # A sleep is as long as a timer tick and would let the writer catch up every time.
+        while ($watch.Elapsed.TotalMilliseconds -lt $i * 0.3) { }
+    }
+    $logger.Close()
+
+    $rows = @(Get-ChildItem -LiteralPath $logDir -Filter 'turn*.log' | ForEach-Object { Get-Content -LiteralPath $_.FullName })
+    Assert-Equal 50 $rows.Count 'every line must be in one of the files'
+}
+
 }
 finally {
     Remove-Item -LiteralPath $logDir -Recurse -Force -ErrorAction SilentlyContinue

@@ -83,7 +83,7 @@ function Complete-PSTermTab {
     $State.TabStrip.Invalidate()
     Update-PSTermStatus -State $State
     Set-PSTermStatusMessage -State $State -Message $note
-    Update-PSTermTree -State $State
+    Update-PSTermPortMarks -State $State
 
     if ($decision.Reconnect) { Start-PSTermAutoReconnect -State $State -Tab $Tab -Attempt $decision.Attempt -DelaySeconds $decision.DelaySeconds }
 }
@@ -118,6 +118,7 @@ function Start-PSTermAutoReconnect {
         try { $Tab.Control.Feed("`r`n  --- Reconnecting (attempt $Attempt of 5)... ---`r`n") } catch { }
         Update-PSTermStatus -State $State
         Start-PSTermConnection -State $State -Tab $Tab
+        Update-PSTermPortMarks -State $State
     }.GetNewClosure())
     $Tab.ReconnectTimer = $timer
     $timer.Start()
@@ -213,7 +214,7 @@ function Close-PSTermTab {
 
     $State.TabStrip.RemoveAt($Index)
     Show-PSTermTabContent -State $State
-    if ($State.Tree) { Update-PSTermTree -State $State }
+    Update-PSTermPortMarks -State $State
 }
 
 function Close-PSTermTabs {

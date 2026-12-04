@@ -701,6 +701,17 @@ namespace PSTerm.Render
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetProcessDPIAware();
 
+        private const int EM_SETCUEBANNER = 0x1501;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")]
+        private static extern IntPtr SendMessageText(IntPtr hwnd, int msg, IntPtr wParam, string lParam);
+
+        /// <summary>Grey text shown in an empty single-line text box; an empty string takes it away.</summary>
+        public static void SetCueBanner(Control box, string text)
+        {
+            if (box != null) SendMessageText(box.Handle, EM_SETCUEBANNER, IntPtr.Zero, text ?? "");
+        }
+
         // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
         private static readonly IntPtr PerMonitorAwareV2 = new IntPtr(-4);
         private const int ProcessPerMonitorDpiAware = 2;

@@ -253,7 +253,8 @@ namespace PSTerm.Io
             if (_stream == null) return;
             _stream.Flush();
             _stream.Dispose();
-            _stream = null;
+            // The field is not cleared here: Enqueue, on the session's thread, takes an empty one to mean
+            // "there is no log" and would drop whatever arrived while the next file was being opened.
 
             // Always derived from the original name, so the files read x.1.log,
             // x.2.log, x.3.log rather than x.1.2.3.log - and never one that already

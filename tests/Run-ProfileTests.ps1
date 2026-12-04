@@ -24,6 +24,7 @@ Initialize-PSTermCore -Root $root
 . (Join-Path $root 'src\Profiles.ps1')
 . (Join-Path $root 'src\Store.ps1')
 . (Join-Path $root 'src\Connect.ps1')
+. (Join-Path $root 'src\Device.ps1')
 . (Join-Path $root 'src\Highlights.ps1')
 . (Join-Path $root 'src\PasteGuard.ps1')
 . (Join-Path $root 'src\Snippets.ps1')
@@ -576,11 +577,44 @@ Test-Case 'a new connection in a folder starts from the folder defaults' {
     $p = New-PSTermProfileInFolder -Store $store -Folder 'Lab/Switches/Floor1'
     Assert-Equal 'netadmin' $p.ssh.user
     Assert-Equal 2222 $p.ssh.port
-    Assert-True $p.ssh.autoAcceptHostKey 'auto-accept was not inherited'
+    Assert-True (-not $p.ssh.autoAcceptHostKey) 'trust is followed, not copied'
+    Assert-True (Test-PSTermHostKeyTrust -Store $store -Profile $p) 'auto-accept was not inherited'
     Assert-Equal 'Backspace' $p.terminal.backspace
     Assert-Equal 900 $p.autoEnable.delayMs
     Assert-Equal '' $p.ssh.host 'the address must not be inherited'
     Assert-Equal 'Lab/Switches/Floor1' $p.folder
+}
+
+Test-Case 'trusting new host keys follows the folder: connections already there and in subfolders, and no longer when switched off' {
+    $store = New-TestStore
+    # Made by hand or imported before the folder had any settings.
+    $p = New-PSTermProfile -Name 'sw1'; $p.folder = 'Cloud/Site/Floor'; $p.ssh.host = '192.0.2.1'
+    $elsewhere = New-PSTermProfile -Name 'sw2'; $elsewhere.folder = 'Other'
+    Assert-True (-not (Test-PSTermHostKeyTrust -Store $store -Profile $p))
+    $rec = Add-PSTermFolder -Store $store -Path 'Cloud'
+    $rec.defaults = New-PSTermProfile; $rec.defaults.ssh.autoAcceptHostKey = $true
+    # A subfolder with settings of its own that leave the box unticked does not take it away.
+    $sub = Add-PSTermFolder -Store $store -Path 'Cloud/Site'
+    $sub.defaults = New-PSTermProfile
+    Assert-Equal 'Cloud' (Get-PSTermHostKeyTrustFolder -Store $store -Path 'Cloud/Site/Floor')
+    Assert-True (Test-PSTermHostKeyTrust -Store $store -Profile $p)
+    Assert-True (-not (Test-PSTermHostKeyTrust -Store $store -Profile $elsewhere)) 'trust leaked to another folder'
+    $used = Get-PSTermConnectProfile -Store $store -Profile $p
+    Assert-True ((New-PSTermSshOptions -Profile $used).ExtraOptions -contains 'StrictHostKeyChecking=accept-new') 'ssh was not told'
+    Assert-True (-not $p.ssh.autoAcceptHostKey) 'the saved connection was changed'
+    Assert-True (Resolve-PSTermDeviceLogin -Profile $p -Store $store -Root $sandbox).TrustHostKey 'plugins and rollouts were not told'
+    $rec.defaults.ssh.autoAcceptHostKey = $false
+    Assert-True (-not (Test-PSTermHostKeyTrust -Store $store -Profile $p)) 'still trusting after it was switched off'
+    Assert-True ([object]::ReferenceEquals($p, (Get-PSTermConnectProfile -Store $store -Profile $p))) 'copied for nothing'
+}
+
+Test-Case 'a new connection also takes the device kind and automatic reconnection from its folder' {
+    $store = New-TestStore
+    $rec = Add-PSTermFolder -Store $store -Path 'Edge'
+    $rec.defaults = New-PSTermProfile; $rec.defaults.autoReconnect = $true; $rec.defaults.devicePreset = 'vyos'
+    $p = New-PSTermProfileInFolder -Store $store -Folder 'Edge'
+    Assert-True $p.autoReconnect 'automatic reconnection was not taken over'
+    Assert-Equal 'vyos' $p.devicePreset
 }
 
 Test-Case 'changing folder defaults later does not rewrite existing connections' {
@@ -692,6 +726,67 @@ Test-Case 'login falls back from the connection to its folder' {
     Assert-True ($null -eq $mineLogin.Password) 'the folder user''s password was tried for a different user'
     $p.ssh.user = 'folderuser'
     Assert-Equal 'folderpw' (Resolve-PSTermLogin -Store $store -Root $sandbox -Profile $p).Password 'the same user lost the folder password'
+}
+
+function New-LoginStore {
+    # Folders with settings: path -> @(user, password); '' for what a folder leaves empty.
+    param([hashtable]$Folders)
+    $store = New-TestStore
+    foreach ($path in @($Folders.Keys)) {
+        $rec = Add-PSTermFolder -Store $store -Path $path
+        $rec.defaults = New-PSTermProfile
+        $rec.defaults.ssh.user = [string]$Folders[$path][0]
+        if ($Folders[$path][1]) {
+            $rec.defaults.credentialKey = "folder:$path"
+            [void](Set-PSTermSecret -Root $sandbox -Key "folder:$path" -Value ([string]$Folders[$path][1]))
+        }
+    }
+    $store
+}
+
+function Get-LoginText {
+    param($Store, [string]$Folder, [string]$User = '')
+    $p = New-PSTermProfile; $p.folder = $Folder; $p.ssh.user = $User
+    $login = Resolve-PSTermLogin -Store $Store -Root $sandbox -Profile $p
+    "$($login.User)/$($login.Password)"
+}
+
+Test-Case 'a subfolder with settings that leave user and password empty passes on the login from above' {
+    $store = New-LoginStore @{ 'Site' = @('admin', 'adminpw'); 'Site/Floor' = @('', '') }
+    Assert-Equal 'admin/adminpw' (Get-LoginText $store 'Site/Floor')
+    Assert-Equal 'admin/adminpw' (Get-LoginText $store 'Site/Floor/Rack') 'two levels down'
+    Assert-Equal 'admin/adminpw' (Get-LoginText $store 'Site/Floor' 'admin') 'the same user'
+    Assert-Equal 'mine/' (Get-LoginText $store 'Site/Floor' 'mine') 'another user got the password'
+}
+
+Test-Case 'a subfolder''s own user or password wins, and a password never goes to another folder''s user' {
+    $store = New-LoginStore @{ 'Site' = @('admin', 'adminpw'); 'Site/Ops' = @('ops', ''); 'Site/Rotated' = @('', 'newpw')
+        'Site/Own' = @('ops', 'opspw'); 'Site/Own/Inner' = @('', '') }
+    Assert-Equal 'ops/' (Get-LoginText $store 'Site/Ops') 'the parent''s password went to the subfolder''s user'
+    Assert-Equal 'admin/newpw' (Get-LoginText $store 'Site/Rotated') 'a password of its own with the user from above'
+    Assert-Equal 'ops/opspw' (Get-LoginText $store 'Site/Own/Inner')
+    Assert-Equal 'admin/adminpw' (Get-LoginText $store 'Site/Own' 'admin') 'a user named further up did not get their own password'
+}
+
+Test-Case 'a folder password saved without a user: who it goes to' {
+    # No user anywhere above it: whoever logs in.
+    $open = New-LoginStore @{ 'Lab' = @('', 'labpw'); 'Lab/Sub' = @('ops', '') }
+    Assert-Equal 'ops/labpw' (Get-LoginText $open 'Lab/Sub')
+    # A user is named above it: it is that user's, also seen from further down.
+    $owned = New-LoginStore @{ 'Site' = @('admin', ''); 'Site/Lab' = @('', 'labpw'); 'Site/Lab/Sub' = @('ops', ''); 'Site/Lab/Plain' = @('', '') }
+    Assert-Equal 'admin/labpw' (Get-LoginText $owned 'Site/Lab')
+    Assert-Equal 'admin/labpw' (Get-LoginText $owned 'Site/Lab/Plain')
+    Assert-Equal 'ops/' (Get-LoginText $owned 'Site/Lab/Sub') 'tried for a different folder''s user'
+    # In the folder whose settings apply, as before: with whichever user the connection names.
+    Assert-Equal 'mine/labpw' (Get-LoginText $owned 'Site/Lab' 'mine')
+}
+
+Test-Case 'a connection outside any folder with settings gets no login from folders' {
+    $store = New-LoginStore @{ 'Site' = @('admin', 'adminpw') }
+    $found = Get-PSTermFolderLogin -Store $store -Path 'Elsewhere/Deep'
+    Assert-Equal '||' "$($found.User)|$($found.CredentialKey)|"
+    $none = Get-PSTermFolderLogin -Store $store -Path ''
+    Assert-Equal '' $none.User
 }
 
 Test-Case 'an SSH connection with no user falls back to the default SSH user from the settings' {

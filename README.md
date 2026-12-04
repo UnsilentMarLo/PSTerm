@@ -102,8 +102,14 @@ put on a share or a USB stick.
   connection for its pin.
 - `<` at the left of the top bar (or `Ctrl+B`) folds the session list away.
 - **Folder settings**: right-click a folder. Every new connection created in it
-  starts with that folder's user, password, ports, terminal, logging and
-  auto-enable settings. Existing connections are not rewritten.
+  starts with that folder's user, device kind, ports, terminal, logging and
+  auto-enable settings; existing connections are not rewritten. Three things follow
+  the folder instead, into subfolders too, and also for connections that were already
+  there or were imported: its user name and password, wherever nothing nearer sets
+  them (a subfolder with settings of its own passes on what it leaves empty), and
+  *Accept new host keys automatically*. A folder's password is only used with that
+  folder's user. The editor marks what comes **from folder** and what is the **same
+  as folder**.
 - **Serial ports appear by themselves**: plug in a console cable and its COM port is
   listed under *Detected serial ports*, with the adapter's name; double-click to open
   it. Nothing is saved unless you choose *Save as connection*.
