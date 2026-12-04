@@ -52,7 +52,6 @@ function Open-PSTermDetectedPort {
     $profile.terminal.fontFamily = $settings.fontFamily
     $profile.terminal.fontSize = $settings.fontSize
     [void](New-PSTermSessionTab -State $State -Profile $profile -Temporary)
-    Update-PSTermTree -State $State
 }
 
 function Save-PSTermDetectedPort {

@@ -22,12 +22,75 @@ function Get-PSTermNodeInfo {
     [pscustomobject]@{ Kind = $text.Substring(0, $colon); Value = $text.Substring($colon + 1) }
 }
 
+function Get-PSTermNodePath {
+    <#
+    .SYNOPSIS
+        The tags from the top of the list down to a node. A pinned connection is in the list twice,
+        so its own tag does not say which row it is.
+    #>
+    param($Node)
+    $tags = New-Object System.Collections.Generic.List[string]
+    while ($Node) { $tags.Insert(0, [string]$Node.Tag); $Node = $Node.Parent }
+    , $tags.ToArray()
+}
+
+function Find-PSTermTreePath {
+    param([Parameter(Mandatory)]$Tree, [string[]]$Path)
+    $nodes = $Tree.Nodes
+    $found = $null
+    foreach ($tag in $Path) {
+        $found = $null
+        foreach ($node in $nodes) { if ([string]$node.Tag -ceq $tag) { $found = $node; break } }
+        if (-not $found) { return $null }
+        $nodes = $found.Nodes
+    }
+    $found
+}
+
+function Get-PSTermPortLabel {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Port)
+    $text = $Port.PortName
+    if ($Port.Description) { $text = "$($Port.PortName)   -   $($Port.Description)" }
+    $open = @($State.Tabs | Where-Object { -not $_.Closed -and $_.Profile.type -eq 'Serial' -and $_.Profile.serial.portName -eq $Port.PortName }).Count -gt 0
+    if ($open) { $text += '   (open)' }
+    $text
+}
+
+function Update-PSTermPortMarks {
+    <#
+    .SYNOPSIS
+        Say which detected serial ports are open. That is all a tab opening or closing changes in the
+        list, so it is done in place: rebuilding a long list takes a noticeable moment.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    if (-not $State.Tree) { return }
+    foreach ($section in $State.Tree.Nodes) {
+        if ([string]$section.Tag -ne 'ports:') { continue }
+        foreach ($node in $section.Nodes) {
+            $info = Get-PSTermNodeInfo -Node $node
+            $port = @($State.DetectedPorts | Where-Object { $_.PortName -eq $info.Value }) | Select-Object -First 1
+            if (-not $port) { continue }
+            $text = Get-PSTermPortLabel -State $State -Port $port
+            if ($node.Text -cne $text) { $node.Text = $text }
+        }
+    }
+}
+
 function Update-PSTermTree {
+    <#
+    .SYNOPSIS
+        Build the session list afresh, leaving the operator where they were: the same row selected
+        and the same row at the top. A changed search starts at the top.
+    #>
     param([Parameter(Mandatory)]$State)
 
     $tree = $State.Tree
-    $filter = Get-PSTermPlaceholderText -TextBox $State.SearchBox
-    $selectedTag = if ($tree.SelectedNode) { [string]$tree.SelectedNode.Tag } else { '' }
+    $filter = [string](Get-PSTermPlaceholderText -TextBox $State.SearchBox)
+    $searched = $filter -cne $State.TreeFilter
+    $selectedPath = Get-PSTermNodePath -Node $tree.SelectedNode
+    $topIndex = $tree.TopNodeIndex
+    $topPath = Get-PSTermNodePath -Node $tree.TopNode
 
     $State.TreeBuilding = $true
     $tree.BeginUpdate()
@@ -87,11 +150,7 @@ function Update-PSTermTree {
             $section = $tree.Nodes.Add('Detected serial ports')
             $section.Tag = 'ports:'
             foreach ($port in $ports) {
-                $text = $port.PortName
-                if ($port.Description) { $text = "$($port.PortName)   -   $($port.Description)" }
-                $open = @($State.Tabs | Where-Object { -not $_.Closed -and $_.Profile.type -eq 'Serial' -and $_.Profile.serial.portName -eq $port.PortName }).Count -gt 0
-                if ($open) { $text += '   (open)' }
-                $node = $section.Nodes.Add($text)
+                $node = $section.Nodes.Add((Get-PSTermPortLabel -State $State -Port $port))
                 $node.Tag = "com:$($port.PortName)"
                 $node.ToolTipText = "Not saved. Double-click to open $($port.PortName) at $((Import-PSTermSettings -Root $State.Root).detectedPortBaud) baud."
             }
@@ -103,7 +162,8 @@ function Update-PSTermTree {
             $needed = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
             foreach ($profile in $profiles) {
                 $path = [string]$profile.folder
-                while ($path) { [void]$needed.Add($path); $path = Get-PSTermParentFolder -Path $path }
+                # A path already there brought its parents with it.
+                while ($path -and $needed.Add($path)) { $path = Get-PSTermParentFolder -Path $path }
             }
             $folderPaths = @($folderPaths | Where-Object { $needed.Contains($_) })
         }
@@ -137,14 +197,27 @@ function Update-PSTermTree {
         }
         & $expand $tree.Nodes
 
-        if ($selectedTag) {
-            $match = Find-PSTermTreeNode -Nodes $tree.Nodes -Tag $selectedTag
+        if ($selectedPath.Count -gt 0) {
+            $match = Find-PSTermTreePath -Tree $tree -Path $selectedPath
+            # Moved to another folder: the same connection, wherever it is now.
+            if (-not $match) { $match = Find-PSTermTreeNode -Nodes $tree.Nodes -Tag $selectedPath[-1] }
             if ($match) { $tree.SelectedNode = $match }
         }
     }
     finally {
         $tree.EndUpdate()
         $State.TreeBuilding = $false
+    }
+    $State.TreeFilter = $filter
+
+    # Opening folders and selecting a row both scroll the control, so the position is put back last.
+    if ($searched -or $topIndex -le 0) {
+        $tree.TopNodeIndex = 0
+        if ($searched -and $tree.SelectedNode) { $tree.SelectedNode.EnsureVisible() }
+    }
+    else {
+        $top = Find-PSTermTreePath -Tree $tree -Path $topPath
+        if ($top) { $tree.TopNode = $top } else { $tree.TopNodeIndex = $topIndex }
     }
 
     Update-PSTermTreeScroll -State $State
@@ -346,7 +419,7 @@ function Show-PSTermTreeContext {
             [void](Add-PSTermMenuItem $menu 'New connection here...' { Invoke-PSTermNewConnection -State $State -Folder $path }.GetNewClosure() 'Create a connection in this folder, starting from the folder''s default settings.')
             [void](Add-PSTermMenuItem $menu 'New subfolder...' { Invoke-PSTermNewFolder -State $State -Parent $path }.GetNewClosure())
             [void]$menu.Items.Add('-')
-            [void](Add-PSTermMenuItem $menu 'Folder settings...' { [void](Invoke-PSTermEditProfile -State $State -FolderMode -FolderPath $path) }.GetNewClosure() 'The settings every new connection in this folder starts with: user, password, ports, terminal, logging, auto-enable.')
+            [void](Add-PSTermMenuItem $menu 'Folder settings...' { [void](Invoke-PSTermEditProfile -State $State -FolderMode -FolderPath $path) }.GetNewClosure() 'The settings every new connection in this folder starts with: user, password, ports, terminal, logging, auto-enable. Connections here and in subfolders use its user and password when nothing nearer sets them, and its automatic host key acceptance.')
             [void](Add-PSTermMenuItem $menu 'Rename...' { Invoke-PSTermRenameFolder -State $State -Path $path }.GetNewClosure() 'Rename the folder (F2).')
             $node = $Node
             [void](Add-PSTermMenuItem $menu $(if ($Node.IsExpanded) { 'Collapse' } else { 'Expand' }) { if ($node.IsExpanded) { $node.Collapse() } else { $node.Expand() } }.GetNewClosure())

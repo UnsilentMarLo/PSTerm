@@ -65,6 +65,7 @@ function New-PSTermMainWindow {
         # Folders the operator has folded; kept across rebuilds of the tree.
         Collapsed   = @{}
         TreeBuilding = $false
+        TreeFilter = ''
         # Connections waiting for a reverse-DNS answer.
         Lookups     = (New-Object System.Collections.Generic.List[psobject])
         MainTimer   = $null
@@ -453,15 +454,18 @@ function New-PSTermMainWindow {
     # The tree scrolls itself on the wheel and on arrow keys, so the bar is
     # refreshed from the tree rather than trying to intercept every path.
     $tree.Add_MouseWheel({ Update-PSTermTreeScroll -State $state }.GetNewClosure())
-    $tree.Add_AfterSelect({ Update-PSTermTreeScroll -State $state; Update-PSTermTreeButtons -State $state }.GetNewClosure())
+    # While the list is being rebuilt each of these would run once per folder; the rebuild does it once at its end.
+    $tree.Add_AfterSelect({ if (-not $state.TreeBuilding) { Update-PSTermTreeScroll -State $state; Update-PSTermTreeButtons -State $state } }.GetNewClosure())
     $tree.Add_AfterExpand({
         param($sender, $e)
-        if (-not $state.TreeBuilding) { $state.Collapsed.Remove([string]$e.Node.Tag) }
+        if ($state.TreeBuilding) { return }
+        $state.Collapsed.Remove([string]$e.Node.Tag)
         Update-PSTermTreeScroll -State $state
     }.GetNewClosure())
     $tree.Add_AfterCollapse({
         param($sender, $e)
-        if (-not $state.TreeBuilding) { $state.Collapsed[[string]$e.Node.Tag] = $true }
+        if ($state.TreeBuilding) { return }
+        $state.Collapsed[[string]$e.Node.Tag] = $true
         Update-PSTermTreeScroll -State $state
     }.GetNewClosure())
 

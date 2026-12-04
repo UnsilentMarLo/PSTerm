@@ -139,6 +139,205 @@ function ConvertTo-PSTermInt {
 }
 
 # =============================================================================
+# What a connection takes from its folder
+# =============================================================================
+
+function Get-PSTermEditorValues {
+    <#
+    .SYNOPSIS
+        A profile's settings written the way the editor shows them, to compare a field with a folder.
+    #>
+    param([Parameter(Mandatory)]$Profile, [Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$DriverList)
+
+    $p = $Profile
+    $parts = Split-PSTermSshOptions -Options $p.ssh.extraOptions
+    $preset = Get-PSTermProfilePreset -Profile $p
+    $credential = Get-PSTermCredentialById -Store $Store -Id ([string]$p.autoEnable.credentialId)
+    @{
+        type = [string]$p.type
+        device = [string](@($DriverList | Where-Object { $_.Name -eq $preset } | Select-Object -First 1 | ForEach-Object { $_.Description }))
+        sshPort = [string]$p.ssh.port; sshKey = [string]$p.ssh.identityFile; sshJump = [string]$p.ssh.proxyJump
+        sshKeepAlive = [string]$p.ssh.keepAliveSeconds; sshAgent = [string][bool]$p.ssh.forwardAgent
+        sshCompress = [string][bool]$p.ssh.compression; sshLegacy = [string][bool]$p.ssh.allowLegacyAlgorithms
+        sshReconnect = [string][bool]$p.autoReconnect; telnetReconnect = [string][bool]$p.autoReconnect
+        telnetPort = [string]$p.telnet.port; telnetType = [string]$p.telnet.terminalType
+        telnetNeg = [string][bool]$p.telnet.activeNegotiation; telnetBin = [string][bool]$p.telnet.binary
+        telnetKeep = [string]$p.telnet.keepAliveSeconds
+        serialBaud = [string]$p.serial.baudRate; serialData = [string]$p.serial.dataBits; serialParity = [string]$p.serial.parity
+        serialStop = [string]$p.serial.stopBits; serialFlow = [string]$p.serial.handshake; serialDtr = [string][bool]$p.serial.dtrEnable
+        serialRts = [string][bool]$p.serial.rtsEnable; serialReconnect = [string][bool]$p.serial.reconnect
+        shellDir = [string]$p.shell.workingDirectory
+        advKex = [string]$parts.Algorithms['KexAlgorithms']; advHostKey = [string]$parts.Algorithms['HostKeyAlgorithms']
+        advPubkey = [string]$parts.Algorithms['PubkeyAcceptedAlgorithms']; advCiphers = [string]$parts.Algorithms['Ciphers']
+        advMacs = [string]$parts.Algorithms['MACs']; advOther = (@($parts.Other) -join "`n"); advCommand = [string]$p.ssh.remoteCommand
+        termEncoding = [string]$p.terminal.encoding; termBackspace = [string]$p.terminal.backspace
+        termFunctionKeys = [string]$p.terminal.functionKeys; termTheme = [string]$p.terminal.theme
+        termFont = [string]$p.terminal.fontFamily; termFontSize = [string]$p.terminal.fontSize
+        termScrollback = [string]$p.terminal.scrollback; termAltEscape = [string][bool]$p.terminal.altSendsEscape
+        termCtrlC = [string][bool]$p.terminal.ctrlCAbort
+        logEnabled = [string][bool]$p.logging.enabled; logPath = [string]$p.logging.pathTemplate; logFormat = [string]$p.logging.format
+        logInput = [string][bool]$p.logging.includeInput; logMask = [string][bool]$p.logging.maskPasswords
+        logAppend = [string][bool]$p.logging.append; logRotate = [string]$p.logging.maxBytes
+        autoInput = (@(@($p.autoInput) | Where-Object { "$_".Trim() }) -join "`n")
+        enableOn = [string][bool]$p.autoEnable.enabled; enableCmd = [string]$p.autoEnable.command; enableDelay = [string]$p.autoEnable.delayMs
+        enableCred = $(if ($credential) { [string]$credential.name } else { '(none)' }); enableUser = [string][bool]$p.autoEnable.useUsername
+    }
+}
+
+function Get-PSTermEditorText {
+    <# What a field of the editor holds, in the same writing as Get-PSTermEditorValues. #>
+    param([Parameter(Mandatory)]$Control)
+    if ($Control -is [System.Windows.Forms.CheckBox]) { return [string][bool]$Control.Checked }
+    if ($Control -is [System.Windows.Forms.ComboBox]) {
+        if ([string]$Control.DropDownStyle -eq 'DropDown') { return $Control.Text.Trim() }
+        return [string]$Control.SelectedItem
+    }
+    if ($Control.Multiline) { return (@($Control.Text -split "`r?`n" | Where-Object { $_.Trim() }) -join "`n") }
+    $Control.Text.Trim()
+}
+
+function New-PSTermFolderMarks {
+    <#
+    .SYNOPSIS
+        Put a mark beside every editor field whose value comes from the folder, and keep the marks right
+        while the connection (or the folder chosen for it) is edited.
+    .DESCRIPTION
+        "from folder": the connection sets nothing there, so the folder's value is used when connecting,
+        also after the folder changes (user name, password, accepting new host keys).
+        "same as folder": the value is set here and equals the one in the folder's settings.
+    .OUTPUTS
+        The object Update-PSTermFolderMarks works on.
+    #>
+    param(
+        [Parameter(Mandatory)]$State,
+        [Parameter(Mandatory)]$Theme,
+        [Parameter(Mandatory)]$Tips,
+        [Parameter(Mandatory)]$DriverList,
+        # key -> @(grid, control); keys as in Get-PSTermEditorValues.
+        [Parameter(Mandatory)][hashtable]$Fields,
+        $UserBox, $PasswordPanels, [Parameter(Mandatory)]$TrustBox, [bool]$OwnTrust,
+        $FolderBox,
+        # Editing the settings of this folder: only what it takes from the folders above is marked.
+        [string]$FolderModePath = '',
+        [Parameter(Mandatory)]$Hint
+    )
+
+    $marks = @{
+        State = $State; Theme = $Theme; Tips = $Tips; Fields = $Fields; UserBox = $UserBox; PasswordPanels = @($PasswordPanels)
+        TrustBox = $TrustBox; OwnTrust = $OwnTrust; FolderBox = $FolderBox; FolderModePath = $FolderModePath; Hint = $Hint
+        DriverList = $DriverList; Factory = (Get-PSTermEditorValues -Profile (New-PSTermProfile) -Store $State.Store -DriverList $DriverList)
+        Labels = @{}; Grids = @{}; Busy = $false; Width = 0
+    }
+    $marks.Width = [System.Windows.Forms.TextRenderer]::MeasureText('same as folder', $TrustBox.FindForm().Font).Width + [int](14 * (Get-PSTermScale -Control $State.Form))
+
+    $rows = @{} + $Fields
+    $rows['sshTrust'] = @($TrustBox.Parent, $TrustBox)
+    if ($UserBox) { $rows['sshUser'] = @($UserBox.Parent, $UserBox) }
+    $n = 0
+    foreach ($panel in $marks.PasswordPanels) { $rows["password$n"] = @($panel.Parent, $panel); $n++ }
+    foreach ($key in @($rows.Keys)) {
+        $grid = $rows[$key][0]; $control = $rows[$key][1]
+        if (-not $marks.Grids.ContainsKey($grid.GetHashCode())) {
+            $grid.ColumnCount = 3
+            $style = New-Object System.Windows.Forms.ColumnStyle('Absolute', 0)
+            [void]$grid.ColumnStyles.Add($style)
+            $marks.Grids[$grid.GetHashCode()] = $style
+        }
+        $label = New-PSTermLabel -Text '' -Theme $Theme
+        $label.BackColor = [System.Drawing.Color]::Transparent
+        $label.Visible = $false
+        $grid.Controls.Add($label, 2, $grid.GetPositionFromControl($control).Row)
+        $marks.Labels[$key] = $label
+    }
+
+    $changed = { Update-PSTermFolderMarks -Marks $marks }.GetNewClosure()
+    $watch = @($Fields.Values | ForEach-Object { $_[1] }) + @($UserBox, $TrustBox, $FolderBox) + @($marks.PasswordPanels | ForEach-Object { $_.Tag })
+    foreach ($control in ($watch | Where-Object { $_ })) {
+        if ($control -is [System.Windows.Forms.CheckBox]) { $control.Add_CheckedChanged($changed) }
+        else {
+            $control.Add_TextChanged($changed)
+            if ($control -is [System.Windows.Forms.ComboBox]) { $control.Add_SelectedIndexChanged($changed) }
+        }
+    }
+    $marks
+}
+
+function Set-PSTermFolderMark {
+    <# Show or clear one mark. Live: the folder's value is used because the connection has none of its own. #>
+    param($Marks, [string]$Key, [string]$Folder = '', [switch]$Live)
+    if (-not $Marks.Labels.ContainsKey($Key)) { return }
+    $label = $Marks.Labels[$Key]
+    if (-not $Folder) { $label.Visible = $false; $label.Text = ''; return }
+    $label.Text = $(if ($Live) { 'from folder' } else { 'same as folder' })
+    $label.ForeColor = $(if ($Live) { $Marks.Theme.Accent } else { $Marks.Theme.TextMuted })
+    $Marks.Tips.SetTip($label, $(if ($Live) { "Taken from the folder '$Folder' each time you connect, because nothing is set here. Changing the folder's settings changes this too." }
+        else { "Set here to the same value as in the settings of the folder '$Folder': changing the folder later does not change it here." }))
+    $label.Visible = $true
+}
+
+function Update-PSTermFolderMarks {
+    param([Parameter(Mandatory)]$Marks)
+
+    if ($Marks.Busy) { return }
+    $Marks.Busy = $true
+    try {
+        $store = $Marks.State.Store
+        $folderMode = [bool]$Marks.FolderModePath
+        $path = if ($folderMode) { Get-PSTermParentFolder -Path $Marks.FolderModePath } else { Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path $Marks.FolderBox.Text.Trim()) }
+        $settingsPath = if ($folderMode) { '' } else { Get-PSTermFolderSettingsPath -Store $store -Path $path }
+        $defaults = if ($settingsPath) { (Get-PSTermFolderRecord -Store $store -Path $settingsPath).defaults } else { $null }
+        $trustPath = Get-PSTermHostKeyTrustFolder -Store $store -Path $path
+        $ownUser = if ($Marks.UserBox) { $Marks.UserBox.Text.Trim() } else { '' }
+        $login = Get-PSTermFolderLogin -Store $store -Path $path -User $ownUser -Inherited:$folderMode
+
+        foreach ($style in $Marks.Grids.Values) { $style.Width = $(if ($defaults -or $trustPath -or $login.User -or $login.CredentialKey) { $Marks.Width } else { 0 }) }
+
+        # Values a new connection copies from the folder. Only what the folder's settings actually set counts.
+        $theirs = if ($defaults) { Get-PSTermEditorValues -Profile $defaults -Store $store -DriverList $Marks.DriverList } else { $null }
+        foreach ($key in @($Marks.Fields.Keys)) {
+            $same = $false
+            if ($theirs -and [string]$theirs[$key] -cne [string]$Marks.Factory[$key]) { $same = (Get-PSTermEditorText -Control $Marks.Fields[$key][1]) -ceq [string]$theirs[$key] }
+            Set-PSTermFolderMark -Marks $Marks -Key $key -Folder $(if ($same) { $settingsPath } else { '' })
+        }
+
+        # Accepting new host keys: on for as long as a folder says so.
+        $box = $Marks.TrustBox
+        if ($box.Enabled) { $Marks.OwnTrust = [bool]$box.Checked }
+        $follows = [bool]($trustPath -and -not $Marks.OwnTrust)
+        if ($follows) { $box.Checked = $true; $box.Enabled = $false }
+        else {
+            if (-not $box.Enabled) { $box.Enabled = $true; $box.Checked = $Marks.OwnTrust }
+        }
+        Set-PSTermFolderMark -Marks $Marks -Key 'sshTrust' -Folder $trustPath -Live:$follows
+
+        # The user name and the password follow the folders for as long as nothing nearer sets them.
+        $userFollows = [bool]($login.User -and -not $ownUser)
+        $userSame = [bool](-not $folderMode -and $login.User -and $ownUser -ceq $login.User)
+        $userFrom = $(if ($userFollows -or $userSame) { $login.UserFolder } else { '' })
+        Set-PSTermFolderMark -Marks $Marks -Key 'sshUser' -Live:$userFollows -Folder $userFrom
+        if ($Marks.UserBox) { [PSTerm.Render.NativeTheme]::SetCueBanner($Marks.UserBox, $(if ($userFollows) { $login.User } else { '' })) }
+
+        $passwordFrom = ''
+        $n = 0
+        foreach ($panel in $Marks.PasswordPanels) {
+            $uses = [bool]($login.CredentialKey -and -not $panel.Tag.Text)
+            if ($uses) { $passwordFrom = $login.PasswordFolder }
+            Set-PSTermFolderMark -Marks $Marks -Key "password$n" -Live -Folder $(if ($uses) { $login.PasswordFolder } else { '' })
+            [PSTerm.Render.NativeTheme]::SetCueBanner($panel.Tag, $(if ($uses) { 'saved in the folder' } else { '' }))
+            $n++
+        }
+
+        $names = @(@($settingsPath, $trustPath, $userFrom, $passwordFrom) | Where-Object { $_ } | Select-Object -Unique | ForEach-Object { "'$_'" })
+        $Marks.Hint.Visible = ($names.Count -gt 0)
+        if ($names.Count -gt 0) {
+            $from = if ($names.Count -eq 1) { "the folder $($names[0])" } else { "the folders $($names[0..($names.Count - 2)] -join ', ') and $($names[-1])" }
+            $Marks.Hint.Text = "Marked settings come from $from. Point at a mark to see what it means."
+        }
+    }
+    finally { $Marks.Busy = $false }
+}
+
+# =============================================================================
 # Profile editor
 # =============================================================================
 
@@ -205,6 +404,11 @@ function Invoke-PSTermEditProfile {
     $rowHeight = [int]($dialog.Font.Height * 1.85)
 
     $folderHint = if ($FolderMode) { ' New connections created in this folder start with these settings.' } else { '' }
+    $marksHint = New-PSTermLabel -Text '' -Theme $theme
+    $marksHint.Tag = 'muted'
+    $marksHint.MaximumSize = New-Object System.Drawing.Size([int](540 * $scale), 0)
+    $marksHint.Padding = New-Object System.Windows.Forms.Padding([int](8 * $scale), [int](4 * $scale), 0, 0)
+    $marksHint.Visible = $false
 
     # ---- general -------------------------------------------------------
     $general = New-PSTermFieldGrid
@@ -228,7 +432,7 @@ function Invoke-PSTermEditProfile {
     $sshKey      = Add-PSTermField $sshGrid 'Key file'      (New-PSTermTextField $Profile.ssh.identityFile) $theme -Tip 'Path to a private key to log in with instead of a password.'
     $sshJump     = Add-PSTermField $sshGrid 'Jump host'     (New-PSTermTextField $Profile.ssh.proxyJump) $theme -Tip 'Reach the device through another SSH host, as user@host[:port].'
     $sshKeepAlive= Add-PSTermField $sshGrid 'Keep-alive (s)'(New-PSTermTextField $Profile.ssh.keepAliveSeconds) $theme -Tip 'Send a keep-alive this often so idle sessions are not dropped. 0 turns it off.'
-    $sshAccept   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Accept new host keys automatically' ([bool]$Profile.ssh.autoAcceptHostKey)) $theme -Tip "Trust a device's host key the first time without asking. A key that later CHANGES is still refused, because that is what a man-in-the-middle looks like."
+    $sshAccept   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Accept new host keys automatically' ([bool]$Profile.ssh.autoAcceptHostKey)) $theme -Tip "Trust a device's host key the first time without asking. A key that later CHANGES is still refused, because that is what a man-in-the-middle looks like. Switched on for a folder, it holds for every connection in it and in its subfolders."
     $sshAgent    = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Forward the SSH agent' ([bool]$Profile.ssh.forwardAgent)) $theme -Tip 'Let the device use your SSH agent for onward connections.'
     $sshCompress = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Enable compression' ([bool]$Profile.ssh.compression)) $theme -Tip 'Compress the connection. Helps on slow links, costs CPU on fast ones.'
     $sshLegacy   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Allow legacy ciphers and key exchange (older equipment)' ([bool]$Profile.ssh.allowLegacyAlgorithms)) $theme -Tip 'Older switches only offer algorithms that current OpenSSH disables. Turn this on for such a device. The SSH advanced page allows exactly the algorithms one device needs, which is safer than this blanket list.'
@@ -392,7 +596,7 @@ function Invoke-PSTermEditProfile {
     }
 
     $dialogPages = @(
-        @{ Title = 'Connection'; Page = (New-PSTermDialogPage @($general, $sshGrid, $telnetGrid, $serialGrid, $shellGrid)) }
+        @{ Title = 'Connection'; Page = (New-PSTermDialogPage @($marksHint, $general, $sshGrid, $telnetGrid, $serialGrid, $shellGrid)) }
         @{ Title = 'SSH advanced'; Page = (New-PSTermDialogPage @($advNotSsh, $advGrid, $advHint)) }
         @{ Title = 'Terminal';   Page = (New-PSTermDialogPage @($termGrid, $backspaceHint)) }
         @{ Title = 'Logging';    Page = (New-PSTermDialogPage @($logGrid, $logHint)) }
@@ -480,6 +684,36 @@ function Invoke-PSTermEditProfile {
 
     Set-PSTermFormTheme -Control $dialog -Theme $theme
 
+    $markFields = @{
+        type = @($general, $typeBox); device = @($general, $presetBox)
+        sshPort = @($sshGrid, $sshPort); sshKey = @($sshGrid, $sshKey); sshJump = @($sshGrid, $sshJump); sshKeepAlive = @($sshGrid, $sshKeepAlive)
+        sshAgent = @($sshGrid, $sshAgent); sshCompress = @($sshGrid, $sshCompress); sshLegacy = @($sshGrid, $sshLegacy); sshReconnect = @($sshGrid, $sshReconnect)
+        telnetPort = @($telnetGrid, $telnetPort); telnetType = @($telnetGrid, $telnetType); telnetNeg = @($telnetGrid, $telnetNeg)
+        telnetBin = @($telnetGrid, $telnetBin); telnetKeep = @($telnetGrid, $telnetKeep); telnetReconnect = @($telnetGrid, $telnetReconnect)
+        serialBaud = @($serialGrid, $serialBaud); serialData = @($serialGrid, $serialData); serialParity = @($serialGrid, $serialParity)
+        serialStop = @($serialGrid, $serialStop); serialFlow = @($serialGrid, $serialFlow); serialDtr = @($serialGrid, $serialDtr)
+        serialRts = @($serialGrid, $serialRts); serialReconnect = @($serialGrid, $serialReconnect)
+        shellDir = @($shellGrid, $shellDir)
+        advKex = @($advGrid, $advKex); advHostKey = @($advGrid, $advHostKey); advPubkey = @($advGrid, $advPubkey)
+        advCiphers = @($advGrid, $advCiphers); advMacs = @($advGrid, $advMacs); advOther = @($advGrid, $advOther); advCommand = @($advGrid, $advCommand)
+        termEncoding = @($termGrid, $termEncoding); termBackspace = @($termGrid, $termBackspace); termFunctionKeys = @($termGrid, $termFunctionKeys)
+        termTheme = @($termGrid, $termTheme); termFont = @($termGrid, $termFont); termFontSize = @($termGrid, $termFontSize)
+        termScrollback = @($termGrid, $termScrollback); termAltEscape = @($termGrid, $termAltEscape); termCtrlC = @($termGrid, $termCtrlC)
+        logEnabled = @($logGrid, $logEnabled); logPath = @($logGrid, $logPath); logFormat = @($logGrid, $logFormat); logInput = @($logGrid, $logInput)
+        logMask = @($logGrid, $logMask); logAppend = @($logGrid, $logAppend); logRotate = @($logGrid, $logRotate)
+        autoInput = @($autoGrid, $autoBox)
+        enableOn = @($enableGrid, $enableOn); enableCmd = @($enableGrid, $enableCmd); enableDelay = @($enableGrid, $enableDelay)
+        enableCred = @($enableGrid, $enableCred); enableUser = @($enableGrid, $enableUser)
+    }
+    $marks = New-PSTermFolderMarks -State $State -Theme $theme -Tips $tips -DriverList $driverList -Fields $markFields `
+        -UserBox $sshUser -PasswordPanels @($sshPasswordPanel, $telnetPasswordPanel) -TrustBox $sshAccept -OwnTrust ([bool]$Profile.ssh.autoAcceptHostKey) `
+        -FolderBox $folderBox -FolderModePath $(if ($FolderMode) { $FolderPath } else { '' }) -Hint $marksHint
+    Update-PSTermFolderMarks -Marks $marks
+    # The marks have a column of their own; the dialog grows by it rather than squeezing the fields.
+    if (@($marks.Grids.Values | Where-Object { $_.Width -gt 0 }).Count -gt 0) { $dialog.Width += $marks.Width }
+    # Grey hints in the boxes are set again once the window exists.
+    $dialog.Add_Shown({ Update-PSTermFolderMarks -Marks $marks }.GetNewClosure())
+
     # An option line that ssh would refuse (or that would run a program) keeps the dialog open, with the reason.
     $dialog.Add_FormClosing({
         param($sender, $e)
@@ -525,7 +759,8 @@ function Invoke-PSTermEditProfile {
     $Profile.ssh.identityFile = $sshKey.Text.Trim()
     $Profile.ssh.proxyJump = $sshJump.Text.Trim()
     $Profile.ssh.keepAliveSeconds = ConvertTo-PSTermInt $sshKeepAlive.Text 30
-    $Profile.ssh.autoAcceptHostKey = $sshAccept.Checked
+    # A box ticked and locked by a folder is the folder's setting, not this one's.
+    $Profile.ssh.autoAcceptHostKey = $(if ($sshAccept.Enabled) { [bool]$sshAccept.Checked } else { [bool]$marks.OwnTrust })
     $Profile.ssh.forwardAgent = $sshAgent.Checked
     $Profile.ssh.compression = $sshCompress.Checked
     $Profile.ssh.allowLegacyAlgorithms = $sshLegacy.Checked

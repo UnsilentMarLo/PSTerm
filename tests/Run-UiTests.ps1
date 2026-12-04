@@ -209,6 +209,113 @@ try {
         Assert-True $lab.IsExpanded 'the second click did not open it again'
     }
 
+    function Add-LongList {
+        # Far more rows than fit, in a few folders, plus a pinned connection (which is then in the list twice).
+        Reset-Store
+        $made = foreach ($i in 0..119) { Add-TestProfile ('sw-{0:d3}' -f $i) ('Site {0}' -f [Math]::Floor($i / 20)) }
+        Set-PSTermPinned -Store $state.Store -Id $made[110].id
+        $state.DetectedPorts = @()
+        Update-PSTermTree -State $state
+        $state.Tree.SelectedNode = $null
+        Pump 100
+        $made
+    }
+    function Get-TopTag { [string]$state.Tree.TopNode.Tag }
+
+    Test-Case 'rebuilding a long list leaves the top row and the selected row where they were' {
+        $made = Add-LongList
+        $state.Tree.TopNodeIndex = 40
+        Pump 100
+        $top = Get-TopTag
+        Update-PSTermTree -State $state
+        Pump 100
+        Assert-Equal $top (Get-TopTag) 'with nothing selected the list moved'
+        Assert-Equal 40 $state.Tree.TopNodeIndex
+        Assert-Equal 40 $state.TreeScroll.Value 'the scroll bar disagrees with the list'
+
+        # A selection far from what is on show must not pull the list to it.
+        $state.Tree.SelectedNode = Find-PSTermTreeNode -Nodes $state.Tree.Nodes -Tag 'f:Site 5'
+        $state.Tree.TopNodeIndex = 40
+        Update-PSTermTree -State $state
+        Pump 100
+        Assert-Equal $top (Get-TopTag) 'the list followed the selection'
+        Assert-Equal 'f:Site 5' ([string]$state.Tree.SelectedNode.Tag)
+
+        # The pinned connection's row in its folder stays the selected one: the Pinned copy is at the very top.
+        $inFolder = Find-PSTermTreePath -Tree $state.Tree -Path @('f:Site 5', "p:$($made[110].id)")
+        $state.Tree.SelectedNode = $inFolder
+        Pump 50
+        $before = $state.Tree.TopNodeIndex
+        Update-PSTermTree -State $state
+        Pump 100
+        Assert-Equal 'f:Site 5' ([string]$state.Tree.SelectedNode.Parent.Tag) 'the selection jumped to the Pinned copy'
+        Assert-Equal $before $state.Tree.TopNodeIndex
+
+        # At the top it stays at the top, so a serial cable plugged in shows up.
+        $state.Tree.SelectedNode = $null
+        $state.Store.pinned = @()
+        Update-PSTermTree -State $state
+        $state.Tree.TopNodeIndex = 0
+        $state.DetectedPorts = @([pscustomobject]@{ PortName = 'COM97'; Description = 'Test adapter' })
+        Update-PSTermTree -State $state
+        Pump 100
+        Assert-Equal 'ports:' (Get-TopTag)
+        $state.DetectedPorts = @()
+        Update-PSTermTree -State $state
+    }
+
+    Test-Case 'a changed search starts at the top, and clearing it shows the selected connection' {
+        $made = Add-LongList
+        $state.Tree.TopNodeIndex = 60
+        Pump 50
+        $state.SearchBox.Focus() | Out-Null
+        $state.SearchBox.Text = 'sw-0'
+        Pump 100
+        Assert-Equal 0 $state.Tree.TopNodeIndex 'a new search did not start at the top'
+        $state.Tree.SelectedNode = Find-PSTermTreeNode -Nodes $state.Tree.Nodes -Tag "p:$($made[90].id)"
+        $state.SearchBox.Text = ''
+        Pump 100
+        Assert-True $state.Tree.SelectedNode.IsVisible 'the connection picked from the search is out of sight'
+        $state.QuickBox.Focus() | Out-Null
+    }
+
+    Test-Case 'closing a tab leaves the long list alone: not rebuilt, not scrolled' {
+        $made = Add-LongList
+        $p = Add-TestProfile 'local' ''
+        $p.type = 'Shell'; $p.shell.commandLine = 'cmd.exe'
+        Update-PSTermTree -State $state
+        $tab = New-PSTermSessionTab -State $state -Profile $p
+        Pump 300
+        $state.Tree.TopNodeIndex = 30
+        Pump 100
+        $row = $state.Tree.TopNode
+        Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force
+        Pump 200
+        Assert-True ([object]::ReferenceEquals($row, $state.Tree.TopNode)) 'the list was rebuilt or moved'
+        Assert-Equal 30 $state.Tree.TopNodeIndex
+    }
+
+    Test-Case 'a detected serial port is marked open and unmarked again without rebuilding the list' {
+        Reset-Store
+        $state.DetectedPorts = @([pscustomobject]@{ PortName = 'COM97'; Description = 'Test adapter' })
+        Update-PSTermTree -State $state
+        $node = Find-PSTermTreeNode -Nodes $state.Tree.Nodes -Tag 'com:COM97'
+        $stand = [pscustomobject]@{ Closed = $false; Profile = New-PSTermProfile -Name 'COM97' -Type 'Serial' }
+        $stand.Profile.serial.portName = 'COM97'
+        # A stand-in tab: nothing may run between adding and removing it, the window's timer expects whole ones.
+        $state.Tabs.Add($stand)
+        try {
+            Update-PSTermPortMarks -State $state
+            Assert-Equal 'COM97   -   Test adapter   (open)' $node.Text
+            $stand.Closed = $true
+            Update-PSTermPortMarks -State $state
+            Assert-Equal 'COM97   -   Test adapter' $node.Text
+        }
+        finally { [void]$state.Tabs.Remove($stand) }
+        $state.DetectedPorts = @()
+        Update-PSTermTree -State $state
+    }
+
     Test-Case 'searching keeps the folders above a match and hides the rest' {
         Reset-Store
         [void](Add-TestProfile 'alpha' 'Lab/Switches')
@@ -861,7 +968,158 @@ try {
         Assert-Equal 'System.String' $table.Columns['Mixed'].DataType.FullName 'numbers and text in one column are text'
         Assert-Equal '1' ([string]$table.Rows[0]['Mixed'])
         Assert-Equal 0 (ConvertTo-PSTermDataTable -Row @()).Rows.Count
-    }    Test-Case 'the toolbar has a Plugins button that opens the plugin window' {
+    }
+
+    function Find-Field {
+        # A shown field of a dialog, by its accessible name (a field with a label) or its text (a check box).
+        param($Dialog, [string]$Name)
+        $stack = New-Object System.Collections.Stack; $stack.Push($Dialog)
+        while ($stack.Count) {
+            $c = $stack.Pop()
+            if ($c.Visible -and ($c.AccessibleName -eq $Name -or ($c -is [System.Windows.Forms.CheckBox] -and $c.Text -eq $Name))) { return $c }
+            foreach ($k in $c.Controls) { $stack.Push($k) }
+        }
+        throw "the dialog shows no field '$Name'"
+    }
+    function Get-Mark {
+        param($Control)
+        $label = $Control.Parent.GetControlFromPosition(2, $Control.Parent.GetPositionFromControl($Control).Row)
+        if ($label -and $label.Visible) { $label.Text } else { '' }
+    }
+    function Use-Editor {
+        # The editor is modal: a timer looks at it, saves it, and closes it whatever happens.
+        param([scriptblock]$Open, [scriptblock]$Inside)
+        $seen = @{ Ticks = 0; Done = $false; Error = $null }
+        $t = New-Object System.Windows.Forms.Timer; $t.Interval = 300
+        $t.Add_Tick({
+            $seen.Ticks++
+            $f = @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form -and $_.Visible }) | Select-Object -Last 1
+            if ($f -and -not $seen.Done) {
+                $seen.Done = $true
+                try { & $Inside $f; $f.AcceptButton.PerformClick() }
+                catch { $seen.Error = $_.Exception.Message; $f.Close() }
+            }
+            elseif ($seen.Ticks -gt 40) {
+                $t.Stop()
+                foreach ($other in @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form })) { try { $other.Close() } catch { } }
+            }
+        })     # not a closure: the helpers above must be reachable from the tick, and this frame is still there
+        try { $t.Start(); & $Open } finally { $t.Stop(); $t.Dispose() }
+        if ($seen.Error) { throw $seen.Error }
+        Assert-True $seen.Done 'the dialog did not open'
+    }
+    function Add-TrustingFolder {
+        Reset-Store
+        $record = Add-PSTermFolder -Store $state.Store -Path 'Lab'
+        $d = New-PSTermProfile -Name 'Lab'; $d.ssh.user = 'netops'; $d.ssh.port = 2222; $d.ssh.autoAcceptHostKey = $true
+        $d.credentialKey = 'folder:Lab'
+        [void](Set-PSTermSecret -Root $sandbox -Key 'folder:Lab' -Value 'folder-secret')
+        $record.defaults = $d
+        [void](Add-PSTermFolder -Store $state.Store -Path 'Other')
+    }
+    $script:AcceptText = 'Accept new host keys automatically'
+
+    Test-Case 'the editor marks what comes from the folder, and saving does not turn it into the connection''s own' {
+        Add-TrustingFolder
+        $p = Add-TestProfile 'sw1' 'Lab'
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
+            param($f)
+            $accept = Find-Field $f $script:AcceptText
+            Assert-True ($accept.Checked -and -not $accept.Enabled) "trust: checked=$($accept.Checked) enabled=$($accept.Enabled)"
+            Assert-Equal 'from folder' (Get-Mark $accept)
+            Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'Username')) 'an empty user name'
+            Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'Password')) 'an empty password'
+            $port = Find-Field $f 'Port'
+            Assert-Equal '' (Get-Mark $port) 'a port that differs'
+            $port.Text = '2222'
+            Assert-Equal 'same as folder' (Get-Mark $port)
+            (Find-Field $f 'Username').Text = 'somebody'
+            Assert-Equal '' (Get-Mark (Find-Field $f 'Username')) 'a user of its own'
+            Assert-Equal '' (Get-Mark (Find-Field $f 'Password')) 'the folder password does not go with another user'
+            (Find-Field $f 'Username').Text = ''
+
+            $folder = Find-Field $f 'Folder'
+            $folder.Text = 'Other'
+            Assert-True ($accept.Enabled -and -not $accept.Checked) 'still on after moving to a folder that does not trust'
+            Assert-Equal '' (Get-Mark $accept)
+            Assert-Equal '' (Get-Mark $port)
+            $folder.Text = 'Lab/Floor 1'
+            Assert-True ($accept.Checked -and -not $accept.Enabled) 'a subfolder does not follow'
+            $folder.Text = 'Lab'
+        }
+        $saved = Get-PSTermProfileById -Store (Import-PSTermProfiles -Root $sandbox) -Id $p.id
+        Assert-True (-not $saved.ssh.autoAcceptHostKey) 'the folder''s trust was saved into the connection'
+        Assert-Equal '' $saved.ssh.user
+        Assert-Equal 2222 $saved.ssh.port
+    }
+
+    Test-Case 'a connection''s own host key setting can be switched off, and then the folder''s shows' {
+        Add-TrustingFolder
+        $p = Add-TestProfile 'sw1' 'Lab'; $p.ssh.autoAcceptHostKey = $true
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
+            param($f)
+            $accept = Find-Field $f $script:AcceptText
+            Assert-True ($accept.Checked -and $accept.Enabled) 'its own setting is locked'
+            Assert-Equal 'same as folder' (Get-Mark $accept)
+            $accept.Checked = $false
+            Assert-True ($accept.Checked -and -not $accept.Enabled) 'the folder''s setting does not show'
+            Assert-Equal 'from folder' (Get-Mark $accept)
+        }
+        Assert-True (-not $p.ssh.autoAcceptHostKey) 'its own setting stayed on'
+    }
+
+    Test-Case 'a subfolder''s settings show the host key trust of the folder above without taking it over' {
+        Add-TrustingFolder
+        [void](Add-PSTermFolder -Store $state.Store -Path 'Lab/Floor 1')
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -FolderMode -FolderPath 'Lab/Floor 1') } {
+            param($f)
+            $accept = Find-Field $f $script:AcceptText
+            Assert-True ($accept.Checked -and -not $accept.Enabled) 'the parent''s trust does not show'
+            Assert-Equal 'from folder' (Get-Mark $accept)
+        }
+        $sub = Get-PSTermFolderRecord -Store $state.Store -Path 'Lab/Floor 1'
+        Assert-True (-not $sub.defaults.ssh.autoAcceptHostKey) 'copied into the subfolder'
+    }
+
+    Test-Case 'a subfolder with settings of its own shows and passes on the login of the folder above' {
+        Add-TrustingFolder
+        $sub = Add-PSTermFolder -Store $state.Store -Path 'Lab/Floor 1'
+        $sub.defaults = New-PSTermProfile
+        $p = Add-TestProfile 'sw1' 'Lab/Floor 1'
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
+            param($f)
+            Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'Username')) 'the connection: user'
+            Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'Password')) 'the connection: password'
+        }
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -FolderMode -FolderPath 'Lab/Floor 1') } {
+            param($f)
+            $user = Find-Field $f 'Username'
+            Assert-Equal 'from folder' (Get-Mark $user) 'the subfolder: user'
+            Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'Password')) 'the subfolder: password'
+            $user.Text = 'somebody'
+            Assert-Equal '' (Get-Mark $user)
+            Assert-Equal '' (Get-Mark (Find-Field $f 'Password')) 'the password above does not go with another user'
+            $user.Text = ''
+        }
+        $kept = (Get-PSTermFolderRecord -Store $state.Store -Path 'Lab/Floor 1').defaults
+        Assert-Equal '' $kept.ssh.user 'the parent''s user was copied into the subfolder'
+        Assert-Equal '' $kept.credentialKey
+        $login = Resolve-PSTermLogin -Store $state.Store -Root $sandbox -Profile $p
+        Assert-Equal 'netops/folder-secret' "$($login.User)/$($login.Password)"
+    }
+
+    Test-Case 'a connection in a trusting folder is opened without the host key check' {
+        Add-TrustingFolder
+        $p = Add-TestProfile 'sw1' 'Lab' '127.0.0.1'; $p.ssh.port = 9
+        $tab = New-PSTermSessionTab -State $state -Profile $p
+        try {
+            Assert-True ($null -eq $tab.Probe) 'the host key was checked and would have been asked about'
+            Assert-True (-not $p.ssh.autoAcceptHostKey) 'the saved connection was changed'
+        }
+        finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Pump 200 }
+    }
+
+    Test-Case 'the toolbar has a Plugins button that opens the plugin window' {
         $item = $state.Ribbon.Find('plugins')
         Assert-True ($null -ne $item) 'there is no Plugins button'
         Assert-True ($item.Group -eq 'Automation') "it is in the group '$($item.Group)'"

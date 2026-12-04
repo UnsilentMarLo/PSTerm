@@ -168,6 +168,7 @@ function New-PSTermSessionTab {
 
     Start-PSTermConnection -State $State -Tab $tab
 
+    Update-PSTermPortMarks -State $State
     Update-PSTermStatus -State $State
     $terminal.Focus() | Out-Null
     $tab
@@ -256,7 +257,7 @@ function Start-PSTermConnection {
 
     # An unknown host key is asked about in a dialog, before the session exists, so
     # the question never lands in the middle of a login in the terminal.
-    if (-not $profile.ssh.autoAcceptHostKey -and -not $profile.ssh.proxyJump) {
+    if (-not (Test-PSTermHostKeyTrust -Store $State.Store -Profile $profile) -and -not $profile.ssh.proxyJump) {
         $Tab.Control.Feed("`r`n  Checking the host key of $($profile.ssh.host)...`r`n")
         Set-PSTermStatusMessage -State $State -Message "Checking the host key of $($profile.ssh.host)..."
         $probe = [PSTerm.Automation.HostKeyProbe]::Start((New-PSTermSshOptions -Profile $profile -User $user))
@@ -308,7 +309,7 @@ function Complete-PSTermConnection {
     $item = $Tab.Item
 
     try {
-        $backend = New-PSTermBackend -Profile $Profile -Cols $terminal.Cols -Rows $terminal.Rows -User $Tab.User
+        $backend = New-PSTermBackend -Profile (Get-PSTermConnectProfile -Store $State.Store -Profile $Profile) -Cols $terminal.Cols -Rows $terminal.Rows -User $Tab.User
 
         $encoding = ConvertTo-PSTermEnum ([PSTerm.Vt.TerminalEncoding]) $Profile.terminal.encoding ([PSTerm.Vt.TerminalEncoding]::Utf8)
         $decoder = New-Object PSTerm.Vt.StreamDecoder($encoding)
@@ -536,7 +537,7 @@ function Add-PSTermAutomation {
 
     # ssh asking about a key it does not know. The pre-flight check normally settles
     # this first; this is the safety net.
-    if ($profile.type -eq 'SSH' -and -not $profile.ssh.autoAcceptHostKey) {
+    if ($profile.type -eq 'SSH' -and -not (Test-PSTermHostKeyTrust -Store $State.Store -Profile $profile)) {
         # Only at the start of the session: a host that asks the same question twenty minutes in is not ssh.
         $Session.AddRule('hostkey-prompt', '\(yes/no(/\[fingerprint\])?\)\?', $null, 0, $true, $true, 60000, $null, $true)
     }

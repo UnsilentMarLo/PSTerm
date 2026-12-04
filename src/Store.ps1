@@ -71,12 +71,15 @@ function Get-PSTermAllFolderPaths {
     param([Parameter(Mandatory)]$Store)
 
     $set = New-Object 'System.Collections.Generic.SortedSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    # Many connections share a folder, and the session list asks on every rebuild: take each path apart once.
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $add = {
-        param($p)
-        $acc = @()
-        foreach ($seg in (Split-PSTermFolderPath -Path $p)) {
-            $acc += $seg
-            [void]$set.Add((Join-PSTermFolderPath -Segments $acc))
+        param([string]$p)
+        if (-not $p -or -not $seen.Add($p)) { return }
+        $acc = ''
+        foreach ($seg in $p.Split([char[]]'\/', [System.StringSplitOptions]::RemoveEmptyEntries)) {
+            if ($acc) { $acc = "$acc/$seg" } else { $acc = $seg }
+            [void]$set.Add($acc)
         }
     }
     foreach ($f in @($Store.folders)) { & $add ([string]$f.path) }
@@ -206,13 +209,22 @@ function Get-PSTermFolderDefaults {
     #>
     param([Parameter(Mandatory)]$Store, [AllowEmptyString()][string]$Path)
 
+    $found = Get-PSTermFolderSettingsPath -Store $Store -Path $Path
+    if ($found) { return (Get-PSTermFolderRecord -Store $Store -Path $found).defaults }
+    $null
+}
+
+function Get-PSTermFolderSettingsPath {
+    <# The nearest folder at or above a path that has settings, or ''. #>
+    param([Parameter(Mandatory)]$Store, [AllowNull()][AllowEmptyString()][string]$Path)
+
     $current = Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path $Path)
     while ($current) {
         $record = Get-PSTermFolderRecord -Store $Store -Path $current
-        if ($record -and $record.defaults) { return $record.defaults }
+        if ($record -and $record.defaults) { return [string]$record.path }
         $current = Get-PSTermParentFolder -Path $current
     }
-    $null
+    ''
 }
 
 function Copy-PSTermObject {
@@ -228,7 +240,8 @@ function New-PSTermProfileInFolder {
     .DESCRIPTION
         The defaults are copied, not linked: changing a folder's settings later does
         not rewrite connections that already exist. What is left out is what makes a
-        connection itself - its name, address and port name.
+        connection itself - its name, address and port name - and trusting new host
+        keys, which is not copied because it follows the folder (Get-PSTermHostKeyTrustFolder).
     #>
     param(
         [Parameter(Mandatory)]$Store,
@@ -257,8 +270,54 @@ function New-PSTermProfileInFolder {
         }
         $profile.autoInput = @($copy.autoInput)
         $profile.mark = [string]$copy.mark
+        $profile.autoReconnect = [bool]$copy.autoReconnect
+        if ($copy.PSObject.Properties['devicePreset']) { $profile.devicePreset = [string]$copy.devicePreset }
+        $profile.ssh.autoAcceptHostKey = $false
     }
     $profile
+}
+
+# =============================================================================
+# What follows a folder
+# =============================================================================
+
+function Get-PSTermHostKeyTrustFolder {
+    <#
+    .SYNOPSIS
+        The nearest folder at or above a path whose settings accept new host keys automatically, or ''.
+    .DESCRIPTION
+        Unlike the copied defaults this follows the folder: it holds for every connection in it and in
+        its subfolders, also ones that were there, or were imported, before it was switched on. Switched
+        off means "not set here", so a folder further down does not take it away.
+    #>
+    param([Parameter(Mandatory)]$Store, [AllowNull()][AllowEmptyString()][string]$Path)
+
+    $current = Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path $Path)
+    while ($current) {
+        $record = Get-PSTermFolderRecord -Store $Store -Path $current
+        if ($record -and $record.defaults -and $record.defaults.ssh.autoAcceptHostKey) { return [string]$record.path }
+        $current = Get-PSTermParentFolder -Path $current
+    }
+    ''
+}
+
+function Test-PSTermHostKeyTrust {
+    <# True when a connection accepts a new host key without asking: by its own setting or a folder's. #>
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile)
+    [bool]($Profile.ssh.autoAcceptHostKey -or (Get-PSTermHostKeyTrustFolder -Store $Store -Path ([string]$Profile.folder)))
+}
+
+function Get-PSTermConnectProfile {
+    <#
+    .SYNOPSIS
+        The profile to connect with: the connection itself, or a copy with what it takes from its folders.
+        The copy is never saved.
+    #>
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile)
+    if ($Profile.type -ne 'SSH' -or $Profile.ssh.autoAcceptHostKey -or -not (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile)) { return $Profile }
+    $copy = Copy-PSTermObject -Value $Profile
+    $copy.ssh.autoAcceptHostKey = $true
+    $copy
 }
 
 # =============================================================================
@@ -332,11 +391,67 @@ function Remove-PSTermCredential {
     }
 }
 
+function Get-PSTermFolderLogin {
+    <#
+    .SYNOPSIS
+        What the folders of a connection supply to log in with: the user name and where a password is saved.
+    .DESCRIPTION
+        Both follow the folders: each comes from the nearest folder at or above the path that has one, so a
+        subfolder whose settings leave them empty passes on those from above.
+
+        A password belongs to a user and is never tried for another one (on a device with central logins that
+        is a failed attempt - and a lockout - for somebody else's account). A folder's password belongs to
+        the user it names. Saved without a user name in the folder whose settings apply, it goes with
+        whichever user is used; further up, it belongs to the user named above it, if there is one.
+    .PARAMETER User
+        The user name set nearer than these folders (by the connection), if any.
+    .PARAMETER Inherited
+        The path is the parent of the folder whose settings apply, as when that folder is being edited.
+    .OUTPUTS
+        User and UserFolder, CredentialKey and PasswordFolder; empty where the folders have nothing.
+    #>
+    param(
+        [Parameter(Mandatory)]$Store,
+        [AllowNull()][AllowEmptyString()][string]$Path,
+        [AllowEmptyString()][string]$User = '',
+        [switch]$Inherited
+    )
+
+    $chain = @()
+    $current = Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path $Path)
+    while ($current) {
+        $record = Get-PSTermFolderRecord -Store $Store -Path $current
+        if ($record -and $record.defaults) { $chain += $record }
+        $current = Get-PSTermParentFolder -Path $current
+    }
+
+    # For each of them, the user named there or above it.
+    $owners = New-Object string[] $chain.Count
+    $named = ''
+    $namedBy = ''
+    for ($i = $chain.Count - 1; $i -ge 0; $i--) {
+        if ([string]$chain[$i].defaults.ssh.user) { $named = [string]$chain[$i].defaults.ssh.user; $namedBy = [string]$chain[$i].path }
+        $owners[$i] = $named
+    }
+
+    $effective = if ($User) { $User } else { $named }
+    $key = ''
+    $keyFolder = ''
+    for ($i = 0; $i -lt $chain.Count; $i++) {
+        $folderKey = [string]$chain[$i].defaults.credentialKey
+        if (-not $folderKey) { continue }
+        $owner = if ($i -eq 0 -and -not $Inherited) { [string]$chain[$i].defaults.ssh.user } else { $owners[$i] }
+        if (-not $owner -or $owner -eq $effective) { $key = $folderKey; $keyFolder = [string]$chain[$i].path; break }
+    }
+
+    [pscustomobject]@{ User = $named; UserFolder = $namedBy; CredentialKey = $key; PasswordFolder = $keyFolder }
+}
+
 function Resolve-PSTermLogin {
     <#
     .SYNOPSIS
         The user name and password to log in with: the connection's own, then its
-        folder's. Returns an object; either field may be empty.
+        folders' (Get-PSTermFolderLogin). Returns an object; either field may be empty.
     #>
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)]$Profile)
 
@@ -344,16 +459,9 @@ function Resolve-PSTermLogin {
     $key = [string]$Profile.credentialKey
 
     if (-not $user -or -not $key) {
-        $folder = Get-PSTermFolderDefaults -Store $Store -Path ([string]$Profile.folder)
-        if ($folder) {
-            $folderUser = [string]$folder.ssh.user
-            $folderKey = [string]$folder.credentialKey
-            if (-not $user) { $user = $folderUser }
-            # The folder's password belongs to the folder's user. A connection that names a different user
-            # must not be tried with it (on a device with central logins that is a failed attempt - and a
-            # lockout - for somebody else's account).
-            if (-not $key -and $folderKey -and (-not $folderUser -or $folderUser -eq $user)) { $key = $folderKey }
-        }
+        $folder = Get-PSTermFolderLogin -Store $Store -Path ([string]$Profile.folder) -User $user
+        if (-not $user) { $user = $folder.User }
+        if (-not $key) { $key = $folder.CredentialKey }
     }
     # The setting every SSH connection falls back to, in one place, so the terminal and the plugin host agree.
     if (-not $user -and [string]$Profile.type -eq 'SSH') { $user = [string](Import-PSTermSettings -Root $Root).defaultSshUser }
