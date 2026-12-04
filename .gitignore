@@ -3,6 +3,10 @@ bin/
 
 # Build output
 dist/
+
+# Made by PSTerm on the PC it runs on; holds that PC's paths
+PSTerm.lnk
+Profiles/update.json
 PSTerm-Compiled/
 
 # Session logs

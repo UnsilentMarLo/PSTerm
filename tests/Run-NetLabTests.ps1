@@ -355,8 +355,8 @@ try {
         Write-Host "`nReal IOS XE: the terminal" -ForegroundColor Yellow
         Write-Host "`nReal IOS XE: plugins" -ForegroundColor Yellow
         # Loaded here, at script level: window event handlers run outside a test case's scope and would not see functions defined inside it.
-        foreach ($f in 'DeviceParsersNet', 'TextFsm', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
-        foreach ($f in 'Theme', 'Dialogs', 'Tools', 'CloudUi', 'PluginDialog', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
+        foreach ($f in 'Version', 'Update', 'Shortcuts', 'DeviceParsersNet', 'TextFsm', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
+        foreach ($f in 'Theme', 'Dialogs', 'Tools', 'CloudUi', 'UpdateUi', 'PluginDialog', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
         # An unhandled exception in a window would otherwise open a modal dialog and stop the run for good.
         try { [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::ThrowException) } catch { }
         function Invoke-LabPlugin([string]$Id, [hashtable]$Values = @{}, [string[]]$Addresses = @($IosAddress, $IosPeer)) {

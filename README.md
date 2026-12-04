@@ -12,6 +12,29 @@ That is the whole install. The first launch compiles the native core with the C#
 compiler that already ships with Windows and caches it; later launches are
 instant.
 
+**Where `cmd` is disabled** (a company PC), start it once from PowerShell, in the
+PSTerm folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\PSTerm.ps1
+```
+
+(*Run with PowerShell* in the right-click menu of `PSTerm.ps1` does the same where
+your execution policy allows it.) PSTerm then keeps a **`PSTerm.lnk`** next to
+itself: double-click that from now on. *Menu > Create shortcuts* puts one on the
+desktop and in the Start menu. If you move the folder, start it once from
+PowerShell again and the shortcut is corrected.
+
+**Updates.** Once a day PSTerm asks GitHub whether there is a newer release;
+nothing but the question is sent, and *Settings > Check for a new version once a
+day* turns it off. When there is one, an **Update** button appears beside *Menu*:
+it shows what is new, downloads the release, checks it against its `SHA256SUMS`,
+replaces the program files and restarts. Your connections, settings, logs and own
+plugins are not touched, the replaced files are kept under `Logs`, and a git
+checkout is left to `git pull`. *Menu > Check for updates* asks at any time. The
+checksum comes from the same release, so it catches a damaged download, not a
+release somebody else managed to publish; the packages are not signed.
+
 ---
 
 ## Why it exists

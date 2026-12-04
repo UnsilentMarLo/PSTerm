@@ -317,7 +317,8 @@ function Confirm-PSTermClose {
     param([Parameter(Mandatory)]$State)
 
     $live = @($State.Tabs | Where-Object { -not $_.Closed })
-    if ($live.Count -gt 0) {
+    # A restart after an update has been agreed to already.
+    if ($live.Count -gt 0 -and -not $State.RestartRequested) {
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
             -Title 'Exit' -Buttons YesNo `
             -Message "$($live.Count) session(s) are still connected. Exit PSTerm?"

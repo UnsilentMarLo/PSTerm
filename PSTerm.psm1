@@ -19,7 +19,7 @@ Initialize-PSTermCore -Root $PSScriptRoot
 
 # The same order as PSTerm.ps1, without the files in src\Ui.
 foreach ($file in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'CloudLmc', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet',
-    'TextFsm', 'SshNegotiation', 'HostKeyChange', 'Version', 'Compliance', 'Topology', 'Highlights', 'PasteGuard',
+    'TextFsm', 'SshNegotiation', 'HostKeyChange', 'Version', 'Update', 'Shortcuts', 'Compliance', 'Topology', 'Highlights', 'PasteGuard',
     'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') {
     $path = Join-Path $PSScriptRoot "src\$file.ps1"
     if (Test-Path -LiteralPath $path) { . $path }

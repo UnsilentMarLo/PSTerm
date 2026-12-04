@@ -30,8 +30,8 @@ Add-Type -AssemblyName System.Drawing
 try { [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::ThrowException) } catch { }
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'CloudLmc', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'TextFsm', 'SshNegotiation', 'HostKeyChange', 'Version', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
-foreach ($f in 'Theme', 'Dialogs', 'Tools', 'CloudUi', 'PluginDialog', 'RolloutDialog', 'TransferUi', 'SnippetRun', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'CloudLmc', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'TextFsm', 'SshNegotiation', 'HostKeyChange', 'Version', 'Update', 'Shortcuts', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Theme', 'Dialogs', 'Tools', 'CloudUi', 'UpdateUi', 'PluginDialog', 'RolloutDialog', 'TransferUi', 'SnippetRun', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
 # Windows PowerShell resolves framework assemblies by name; PowerShell 7 needs the
@@ -145,6 +145,32 @@ try {
         Reset-Store
         Update-PSTermTree -State $state
         Assert-Equal 0 $state.Tree.RowTips.Count 'tips left over after the connections went'
+    }
+
+    Test-Case 'the Update button takes room only when a newer release is known, and the daily check can be off' {
+        $button = $state.UpdateButton
+        $layout = $button.Parent
+        Show-PSTermUpdateNotice -State $state -Version '99.0.0'
+        Pump 100
+        Assert-True ($button.Visible -and $button.Text -eq 'Update 99.0.0' -and $button.Width -gt 40) "visible=$($button.Visible) width=$($button.Width)"
+        Show-PSTermUpdateNotice -State $state
+        Pump 100
+        Assert-True (-not $button.Visible) 'still showing'
+        Assert-Equal 0 ([int]$layout.ColumnStyles[$layout.GetColumn($button)].Width)
+
+        # A newer version seen at an earlier start is shown at once, without asking again that day.
+        Set-PSTermUpdateState -Root $state.Root -Version '99.0.0'
+        Start-PSTermUpdateCheck -State $state -Url 'http://127.0.0.1:9/unused' -AllowInsecure
+        Assert-True ($button.Visible -and -not $state.UpdateCheck) 'not shown from what was seen before, or asked again'
+        Show-PSTermUpdateNotice -State $state
+        $settings = Import-PSTermSettings -Root $state.Root
+        $settings.checkForUpdates = $false
+        Save-PSTermSettings -Root $state.Root -Settings $settings
+        Start-PSTermUpdateCheck -State $state -Url 'http://127.0.0.1:9/unused' -AllowInsecure
+        Assert-True (-not $button.Visible -and -not $state.UpdateCheck) 'checked although switched off'
+        $settings.checkForUpdates = $true
+        Save-PSTermSettings -Root $state.Root -Settings $settings
+        Remove-Item -LiteralPath (Get-PSTermUpdateStatePath -Root $state.Root) -Force
     }
 
     Test-Case 'a folder the operator folded stays folded when the tree is rebuilt' {

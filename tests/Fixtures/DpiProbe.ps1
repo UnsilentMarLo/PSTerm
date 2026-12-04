@@ -15,8 +15,8 @@ $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
 Initialize-PSTermCore -Root $root
 # As PSTerm.ps1 does: a process that is not DPI aware sees a virtual screen, and the sizes would mean nothing.
 [void][PSTerm.Render.NativeTheme]::EnableDpiAwareness()
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'CloudLmc', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'TextFsm', 'SshNegotiation', 'HostKeyChange', 'Version', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
-foreach ($f in 'Theme', 'Dialogs', 'Tools', 'CloudUi', 'PluginDialog', 'RolloutDialog', 'TransferUi', 'SnippetRun', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'CloudLmc', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'TextFsm', 'SshNegotiation', 'HostKeyChange', 'Version', 'Update', 'Shortcuts', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Theme', 'Dialogs', 'Tools', 'CloudUi', 'UpdateUi', 'PluginDialog', 'RolloutDialog', 'TransferUi', 'SnippetRun', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
 
 function Pump([int]$Ms) { $end = [DateTime]::UtcNow.AddMilliseconds($Ms); while ([DateTime]::UtcNow -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 15 } }
 

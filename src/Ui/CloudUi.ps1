@@ -6,7 +6,8 @@ Set-StrictMode -Version Latest
 function Invoke-PSTermCloudFetch {
     <#
     .SYNOPSIS
-        Run one function of CloudLmc.ps1 on a worker thread while a small window says what is being read.
+        Run one function of CloudLmc.ps1 (or another self-contained file of src, -Library) on a worker thread
+        while a small window says what is being read.
     .OUTPUTS
         An object with Cancelled and Result. A failure of the function is thrown here.
     #>
@@ -15,12 +16,13 @@ function Invoke-PSTermCloudFetch {
         [Parameter(Mandatory)][string]$Title,
         [Parameter(Mandatory)][string]$Message,
         [Parameter(Mandatory)][string]$Function,
-        [Parameter(Mandatory)][hashtable]$Arguments
+        [Parameter(Mandatory)][hashtable]$Arguments,
+        [string]$Library = 'CloudLmc.ps1'
     )
 
-    $library = Get-Content -Raw -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'CloudLmc.ps1')
+    $source = Get-Content -Raw -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) $Library)
     $worker = [powershell]::Create()
-    [void]$worker.AddScript($library).AddStatement().AddScript({
+    [void]$worker.AddScript($source).AddStatement().AddScript({
         param($name, $arguments)
         $ErrorActionPreference = 'Stop'
         & $name @arguments

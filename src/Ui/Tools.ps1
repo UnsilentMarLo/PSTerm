@@ -1321,6 +1321,8 @@ function Show-PSTermSettings {
         -Tip 'Paints words such as down, err-disabled, % Invalid input and non-zero error counters in colour as they are drawn. The text itself is not changed, so copying and logs are the same. Your own rules go in Profiles\highlights.json (see the README).'
     $paste = Add-PSTermField $grid '' (New-PSTermCheckField 'Ask before pasting several lines' ([bool]$settings.confirmMultilinePaste)) $theme -Tips $shell.Tips `
         -Tip 'A pasted line break is an Enter keypress, so every line runs at once. This gives you the chance to say no.'
+    $updates = Add-PSTermField $grid '' (New-PSTermCheckField 'Check for a new version once a day' ([bool]$settings.checkForUpdates)) $theme -Tips $shell.Tips `
+        -Tip 'Asks GitHub whether there is a newer release of PSTerm and shows an Update button beside Menu when there is. Nothing but the question is sent. Menu > Check for updates asks at any time.'
     $shell.Body.Controls.Add($grid)
 
     if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
@@ -1330,6 +1332,8 @@ function Show-PSTermSettings {
     $settings.detectedPortBaud = ConvertTo-PSTermInt $baud.Text 9600
     $settings.confirmMultilinePaste = $paste.Checked
     $settings.highlightKeywords = $highlight.Checked
+    $settings.checkForUpdates = $updates.Checked
+    if (-not $updates.Checked) { Show-PSTermUpdateNotice -State $State }
     $settings.pacePaste = [string]$pace.SelectedItem
     $settings.pacePasteLines = switch ([int]$paceLines.SelectedIndex) { 1 { 5 } 2 { 10 } 3 { 20 } 4 { 50 } default { 1 } }
     Save-PSTermSettings -Root $State.Root -Settings $settings

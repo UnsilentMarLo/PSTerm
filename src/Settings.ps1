@@ -71,6 +71,8 @@ function New-PSTermDefaultSettings {
         pacePasteLines   = 1
         # Paint a few words in colour as they are drawn (down, err-disabled, % Invalid input, ...).
         highlightKeywords = $false
+        # Ask GitHub once a day whether there is a newer release. Nothing but the question is sent.
+        checkForUpdates  = $true
         sidebarVisible   = $true
         sidebarWidth     = 310
     }

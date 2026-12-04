@@ -721,6 +721,8 @@ function Show-PSTermCommandPalette {
     Add-Command 'Import from NetBox'     'Devices through the API'     { Invoke-PSTermImportNetBox -State $State }.GetNewClosure()
     Add-Command 'Import from LANCOM LMC' 'Projects through the API'    { Invoke-PSTermImportLmc -State $State }.GetNewClosure()
     Add-Command 'Toggle theme'           'Dark and light'              { Invoke-PSTermToggleTheme -State $State }.GetNewClosure()
+    Add-Command 'Create shortcuts'       'Desktop and Start menu'      { Show-PSTermShortcutDialog -State $State }.GetNewClosure()
+    Add-Command 'Check for updates'      'Newer release of PSTerm'     { Invoke-PSTermUpdate -State $State }.GetNewClosure()
     Add-Command 'Open the PSTerm folder' 'Profiles, logs and settings' { Start-Process explorer.exe $State.Root }.GetNewClosure()
 
     foreach ($profile in @($State.Store.profiles)) {
@@ -1053,6 +1055,8 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'Settings...' { Show-PSTermSettings -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Toggle theme' { Invoke-PSTermToggleTheme -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Open the PSTerm folder' { Start-Process explorer.exe $State.Root }.GetNewClosure())
+    [void](Add-MenuItem 'Create shortcuts...' { Show-PSTermShortcutDialog -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Check for updates...' { Invoke-PSTermUpdate -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'About PSTerm' { Show-PSTermAbout -State $State }.GetNewClosure())
 

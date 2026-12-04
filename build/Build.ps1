@@ -203,4 +203,4 @@ $total = [math]::Round((Get-ChildItem -LiteralPath $Output -Recurse -File |
 
 Write-Host ""
 Write-Host "Done. Package is $total MB." -ForegroundColor Green
-Write-Host "Copy the folder anywhere and run PSTerm.cmd." -ForegroundColor Green
+Write-Host "Copy the folder anywhere and run PSTerm.cmd (or PSTerm.ps1 from PowerShell where cmd is disabled)." -ForegroundColor Green
