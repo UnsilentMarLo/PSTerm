@@ -50,7 +50,7 @@ function Read-PSTermHighlightFile {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root)
 
-    $path = Join-Path (Join-Path $Root 'Profiles') 'highlights.json'
+    $path = [System.IO.Path]::Combine((Get-PSTermProfileFolder -Root $Root), 'highlights.json')
     if (-not (Test-Path -LiteralPath $path)) { return @() }
     try {
         $data = Get-Content -Raw -LiteralPath $path -Encoding UTF8 | ConvertFrom-Json
@@ -93,9 +93,11 @@ function Get-PSTermHighlightRules {
         Nothing at all when highlighting is off.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)]$Settings, [bool]$Dark = $true)
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)]$Settings, [bool]$Dark = $true,
+        # A connection or folder that decides for itself; $null = what the settings say.
+        $On = $null)
 
-    $on = $Settings.PSObject.Properties['highlightKeywords'] -and [bool]$Settings.highlightKeywords
+    if ($null -eq $On) { $On = $Settings.PSObject.Properties['highlightKeywords'] -and [bool]$Settings.highlightKeywords }
     if (-not $on) { return @() }
     $own = @(Read-PSTermHighlightFile -Root $Root -WarningAction SilentlyContinue)
     @(ConvertTo-PSTermHighlightRule -Rule @($own + @(Get-PSTermHighlightPreset -Dark $Dark)))

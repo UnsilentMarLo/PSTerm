@@ -111,21 +111,34 @@ namespace PSTerm.Automation
                 }
                 if (same) return;
 
-                Dictionary<string, string> friendly = ReadFriendlyNames();
-                List<SerialPortInfo> list = new List<SerialPortInfo>();
-                foreach (string name in names)
-                {
-                    SerialPortInfo info = new SerialPortInfo();
-                    info.PortName = name;
-                    string text;
-                    info.Description = friendly.TryGetValue(name.ToUpperInvariant(), out text) ? text : "";
-                    list.Add(info);
-                }
-
-                lock (_lock) { _ports = list.ToArray(); }
+                SerialPortInfo[] list = Describe(names);
+                lock (_lock) { _ports = list; }
                 Interlocked.Increment(ref _version);
             }
             finally { Interlocked.Exchange(ref _busy, 0); }
+        }
+
+        /// <summary>The ports present now, in port number order, each with what Windows calls its adapter.</summary>
+        public static SerialPortInfo[] Snapshot()
+        {
+            string[] names = PSTerm.Backends.SerialBackend.GetPortNames();
+            Array.Sort(names, ComparePorts);
+            return Describe(names);
+        }
+
+        private static SerialPortInfo[] Describe(string[] names)
+        {
+            Dictionary<string, string> friendly = ReadFriendlyNames();
+            List<SerialPortInfo> list = new List<SerialPortInfo>();
+            foreach (string name in names)
+            {
+                SerialPortInfo info = new SerialPortInfo();
+                info.PortName = name;
+                string text;
+                info.Description = friendly.TryGetValue(name.ToUpperInvariant(), out text) ? text : "";
+                list.Add(info);
+            }
+            return list.ToArray();
         }
 
         private static int ComparePorts(string a, string b)

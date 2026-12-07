@@ -180,6 +180,16 @@ if ($NoWindow) {
 # Run
 # -----------------------------------------------------------------------------
 
+# A profile folder on a drive or share that is not there: starting anyway would show an empty list and
+# begin a new one in its place.
+$profileFolder = Get-PSTermProfileFolder -Root $Root
+if ($profileFolder -ne (Join-Path $Root 'Profiles') -and -not (Test-Path -LiteralPath $profileFolder)) {
+    $answer = Show-PSTermMessage -Theme (New-PSTermChromeTheme -Mode Dark) -Title 'PSTerm' -Level Warning -Buttons YesNo -Message (
+        "The profile folder cannot be reached:`r`n$profileFolder`r`n`r`nUse the Profiles folder beside PSTerm instead? Nothing in the folder above is changed.`r`n`r`nNo: close PSTerm, connect the drive and start it again.")
+    if ($answer -ne 'Yes') { exit 1 }
+    Set-PSTermProfileFolder -Root $Root
+}
+
 $form = New-PSTermMainWindow -Root $Root
 
 # An error in one handler should cost that action, not the window and every open
@@ -210,6 +220,9 @@ $errorState = [pscustomobject]@{ LastDialog = [datetime]::MinValue }
         catch { }
     }
 }.GetNewClosure())
+
+# A profile folder shared with another PC: its master password is asked for once, before anything connects.
+$form.Add_Shown({ Request-PSTermUnlock -State $form.Tag }.GetNewClosure())
 
 if ($Connect) {
     # Opened from Shown, not before: the terminal control must exist and be laid

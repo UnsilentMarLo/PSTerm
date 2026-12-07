@@ -23,6 +23,62 @@ function ConvertTo-PSTermEnum {
     catch { return $Default }
 }
 
+# A serial connection saved with this as its port takes whichever adapter is plugged in.
+$script:PSTermAutoPort = 'auto'
+$script:PSTermAutoPortText = 'First available port'
+
+function Test-PSTermAutoPort {
+    param([AllowNull()][AllowEmptyString()][string]$Name)
+    $Name -eq $script:PSTermAutoPort
+}
+
+function Get-PSTermPortText {
+    <# A serial port as it is shown: its name, or the words for "whichever is there". #>
+    param([AllowNull()][AllowEmptyString()][string]$Name)
+    if (Test-PSTermAutoPort -Name $Name) { $script:PSTermAutoPortText } else { $Name }
+}
+
+function Select-PSTermSerialPorts {
+    <#
+    .SYNOPSIS
+        The ports "first available port" may take, best first.
+    .DESCRIPTION
+        Plugged-in adapters come before the port built into the computer, lowest number first. Bluetooth
+        ports are never taken: opening one can hang for a long time and there is no console behind it.
+    .PARAMETER Ports
+        Objects with PortName and Description, in port number order.
+    .PARAMETER Busy
+        Port names that are already open here.
+    #>
+    param([AllowNull()][object[]]$Ports, [AllowNull()][string[]]$Busy = @())
+
+    $adapters = @()
+    $builtIn = @()
+    foreach ($port in @($Ports)) {
+        if (-not $port) { continue }
+        $name = [string]$port.PortName
+        $text = [string]$port.Description
+        if (-not $name -or @($Busy) -contains $name -or $text -match 'Bluetooth') { continue }
+        if ($text -match '^(Communications Port|Kommunikationsanschluss|Port de communication)') { $builtIn += $name }
+        else { $adapters += $name }
+    }
+    @($adapters) + @($builtIn)
+}
+
+function Resolve-PSTermSerialPort {
+    <# The first port that can be opened now, or '' when there is none. #>
+    param([AllowNull()][string[]]$Busy = @())
+
+    foreach ($name in @(Select-PSTermSerialPorts -Ports @([PSTerm.Automation.SerialPortWatcher]::Snapshot()) -Busy $Busy)) {
+        # Another program may hold it, so it is opened once to see.
+        $probe = New-Object System.IO.Ports.SerialPort($name)
+        try { $probe.Open(); return $name }
+        catch { }
+        finally { $probe.Dispose() }
+    }
+    ''
+}
+
 function New-PSTermSshOptions {
     <#
     .SYNOPSIS
@@ -32,9 +88,13 @@ function New-PSTermSshOptions {
 
     $options = New-Object PSTerm.Backends.SshLaunchOptions
     $options.Host = $Profile.ssh.host
-    $options.User = if ($Profile.ssh.user) { $Profile.ssh.user } else { $User }
+    # The caller has worked out who logs in (a saved credential, the folder, "connect as"); the profile's own is the fallback.
+    $options.User = if ($User) { $User } else { $Profile.ssh.user }
     $options.Port = [int]$Profile.ssh.port
     $options.IdentityFile = $Profile.ssh.identityFile
+    $options.CertificateFile = [string]$Profile.ssh.certificateFile
+    $options.IdentitiesOnly = [bool]$Profile.ssh.identitiesOnly
+    $options.RsaSha1 = [bool]$Profile.ssh.rsaSha1
     $options.ProxyJump = $Profile.ssh.proxyJump
     $options.RemoteCommand = $Profile.ssh.remoteCommand
     $options.ForwardAgent = [bool]$Profile.ssh.forwardAgent
@@ -109,6 +169,10 @@ function New-PSTermBackend {
 
             $settings = New-Object PSTerm.Backends.SerialSettings
             $settings.PortName = $Profile.serial.portName
+            if (Test-PSTermAutoPort -Name $Profile.serial.portName) {
+                $settings.PortName = Resolve-PSTermSerialPort
+                if (-not $settings.PortName) { throw 'No free serial port was found. Plug in the adapter and try again.' }
+            }
             $settings.BaudRate = [int]$Profile.serial.baudRate
             $settings.DataBits = [int]$Profile.serial.dataBits
             $settings.Parity    = ConvertTo-PSTermEnum ([System.IO.Ports.Parity])    $Profile.serial.parity    ([System.IO.Ports.Parity]::None)
@@ -323,7 +387,7 @@ function Get-PSTermProfileTarget {
             $target
         }
         'Serial' {
-            "$($Profile.serial.portName) @ $($Profile.serial.baudRate)"
+            "$(Get-PSTermPortText -Name $Profile.serial.portName) @ $($Profile.serial.baudRate)"
         }
         'Shell' {
             [string]$Profile.shell.commandLine

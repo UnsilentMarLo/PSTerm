@@ -21,7 +21,7 @@
       * The session is read-only. The engine itself refuses any command that is not on its
         list of look-only commands (show, ping, traceroute, ...), so a script cannot
         reconfigure a device whatever it contains.
-      * The script is not handed a password: the host resolves the quick credentials, logs in
+      * The script is not handed a password: the host resolves the saved credentials, logs in
         and gives the script an open session, and the secret store is not loaded into the
         plugin's runspace. That keeps a careless script from touching a password. It is NOT a
         sandbox: a plugin is PowerShell and runs with your Windows rights, so it could still read

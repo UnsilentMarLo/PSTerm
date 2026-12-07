@@ -40,6 +40,9 @@ namespace PSTerm.Backends
         /// <summary>Reopen the port automatically if the adapter disappears and returns.</summary>
         public bool ReconnectOnDisconnect = true;
         public int ReconnectIntervalMs = 1000;
+        /// <summary>For "first available port": if the adapter comes back under another name (another
+        /// USB socket), carry on with the port that appeared.</summary>
+        public bool FollowNewPort = false;
 
         public string Describe()
         {
@@ -241,23 +244,37 @@ namespace PSTerm.Backends
             RaiseClosed(null, null);
         }
 
+        /// <summary>
+        /// The port to reopen after a loss: the same one when it is back, otherwise - only when following new
+        /// ports - one that was not there when the cable was lost. Null while there is nothing to open.
+        /// </summary>
+        public static string ChooseReturningPort(string wanted, string[] present, ICollection<string> before, bool followNew)
+        {
+            if (present == null) return null;
+            foreach (string name in present)
+                if (string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase)) return name;
+            if (!followNew || before == null) return null;
+            foreach (string name in present)
+                if (!before.Contains(name)) return name;
+            return null;
+        }
+
         private bool WaitForPortAndReopen()
         {
+            HashSet<string> before = new HashSet<string>(GetPortNames(), StringComparer.OrdinalIgnoreCase);
+            before.Add(_settings.PortName);
             while (!_closing)
             {
                 Thread.Sleep(_settings.ReconnectIntervalMs);
                 if (_closing) return false;
 
-                bool present = false;
-                foreach (string name in GetPortNames())
-                {
-                    if (string.Equals(name, _settings.PortName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        present = true;
-                        break;
-                    }
-                }
-                if (!present) continue;
+                string[] present = GetPortNames();
+                string next = ChooseReturningPort(_settings.PortName, present, before, _settings.FollowNewPort);
+                // A port that went away and came back counts as new from then on.
+                before.IntersectWith(present);
+                before.Add(_settings.PortName);
+                if (next == null) continue;
+                _settings.PortName = next;
 
                 try
                 {

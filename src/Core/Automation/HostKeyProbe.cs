@@ -181,6 +181,7 @@ namespace PSTerm.Automation
             SshLaunchOptions c = new SshLaunchOptions();
             c.Host = o.Host; c.User = o.User; c.Port = o.Port;
             c.IdentityFile = o.IdentityFile; c.ProxyJump = o.ProxyJump;
+            c.CertificateFile = o.CertificateFile; c.IdentitiesOnly = o.IdentitiesOnly; c.RsaSha1 = o.RsaSha1;
             c.RemoteCommand = o.RemoteCommand; c.ForwardAgent = false; c.Compression = false;
             c.AllowLegacyAlgorithms = o.AllowLegacyAlgorithms; c.KeepAliveSeconds = 0;
             foreach (string extra in o.ExtraOptions) c.ExtraOptions.Add(extra);

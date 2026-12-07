@@ -54,6 +54,8 @@ function Assert-True { param([bool]$Condition, [string]$Because='')
 # A scratch install root per run, so nothing touches the real profile store.
 $sandbox = Join-Path ([System.IO.Path]::GetTempPath()) ("psterm-profiles-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $sandbox 'Profiles') -Force | Out-Null
+# The keys a master password leaves on a PC stay in the sandbox too.
+$env:PSTERM_KEY_FOLDER = Join-Path $sandbox 'keys'
 
 Write-Host "`nPSTerm profile and connection tests" -ForegroundColor Cyan
 Write-Host ("-" * 60)
@@ -396,6 +398,121 @@ Test-Case 'a secret can be removed' {
     Assert-Equal $null (Get-PSTermSecret -Root $sandbox -Key 'test-key')
 }
 
+# ------------------------------------------------------ master password -----
+
+Write-Host "`nMaster password" -ForegroundColor Yellow
+
+function New-VaultRoot {
+    # A profile folder with two saved passwords, on "PC A". Use-Pc switches which PC's keys are seen.
+    $r = Join-Path $sandbox ('vault-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+    Use-Pc 'A'
+    [void](Set-PSTermSecret -Root $r -Key 'cred:a' -Value 'alpha password')
+    [void](Set-PSTermSecret -Root $r -Key 'folder:Site' -Value 'beta password')
+    $r
+}
+function Assert-Throws {
+    param([scriptblock]$Body)
+    $threw = $false
+    try { & $Body | Out-Null } catch { $threw = $true }
+    Assert-True $threw "was allowed: $Body"
+}
+function Use-Pc { param([string]$Name) $env:PSTERM_KEY_FOLDER = Join-Path $sandbox "keys-$Name-$script:VaultRun" }
+$script:VaultRun = 0
+function Test-VaultCase {
+    param([string]$Name, [scriptblock]$Body)
+    $script:VaultRun++
+    Test-Case $Name $Body
+    $env:PSTERM_KEY_FOLDER = Join-Path $sandbox 'keys'
+}
+
+Test-VaultCase 'a master password covers the saved passwords, and the folder holds neither it nor them in clear' {
+    $r = New-VaultRoot
+    Assert-Equal 'None' (Get-PSTermVaultState -Root $r)
+    $result = Enable-PSTermVault -Root $r -Password 'correct horse battery'
+    Assert-Equal '2|0' "$($result.Moved)|$($result.Unreadable)"
+    Assert-Equal 'Unlocked' (Get-PSTermVaultState -Root $r)
+    Assert-Equal 'alpha password' (Get-PSTermSecret -Root $r -Key 'cred:a')
+    $raw = Get-Content -Raw -LiteralPath (Get-PSTermSecretPath -Root $r)
+    Assert-True ($raw -notmatch 'alpha password|beta password|correct horse') 'something is readable in the file'
+    Assert-True ($raw -match '\|600000\|') 'the password is not stretched as meant'
+    Assert-True (-not (Test-Path -LiteralPath "$(Get-PSTermSecretPath -Root $r).bak")) 'a copy only DPAPI protects was left behind'
+    Assert-Equal 0 @(Get-ChildItem (Join-Path $r 'Profiles') -Filter '*.key').Count 'the key is in the profile folder'
+}
+
+Test-VaultCase 'another PC reads nothing until it is given the master password, once' {
+    $r = New-VaultRoot
+    [void](Enable-PSTermVault -Root $r -Password 'correct horse battery' -Iterations 1000)
+    Use-Pc 'B'
+    Assert-Equal 'Locked' (Get-PSTermVaultState -Root $r)
+    Assert-Equal $null (Get-PSTermSecret -Root $r -Key 'cred:a')
+    Assert-True (Test-PSTermSecretUnreadable -Root $r -Key 'cred:a')
+    Assert-True (-not (Test-PSTermSecretUnreadable -Root $r -Key 'no-such-key'))
+    Assert-True (-not (Unlock-PSTermVault -Root $r -Password 'Correct horse battery')) 'a wrong password was taken'
+    Assert-Equal 'Locked' (Get-PSTermVaultState -Root $r)
+    Assert-True (Unlock-PSTermVault -Root $r -Password 'correct horse battery')
+    Assert-Equal 'Unlocked' (Get-PSTermVaultState -Root $r)
+    Assert-Equal 'alpha password' (Get-PSTermSecret -Root $r -Key 'cred:a')
+    Assert-Equal 'beta password' (Get-PSTermSecret -Root $r -Key 'folder:Site')
+}
+
+Test-VaultCase 'a password saved on a PC that is still locked reaches the others once that PC is unlocked' {
+    $r = New-VaultRoot
+    [void](Enable-PSTermVault -Root $r -Password 'correct horse battery' -Iterations 1000)
+    Use-Pc 'B'
+    [void](Set-PSTermSecret -Root $r -Key 'cred:b' -Value 'typed on B')
+    Assert-Equal 'typed on B' (Get-PSTermSecret -Root $r -Key 'cred:b')
+    Assert-True (Unlock-PSTermVault -Root $r -Password 'correct horse battery')
+    Use-Pc 'A'
+    Assert-Equal 'typed on B' (Get-PSTermSecret -Root $r -Key 'cred:b')
+}
+
+Test-VaultCase 'changing the master password asks the other PCs for the new one' {
+    $r = New-VaultRoot
+    [void](Enable-PSTermVault -Root $r -Password 'first password' -Iterations 1000)
+    Use-Pc 'B'
+    Assert-True (Unlock-PSTermVault -Root $r -Password 'first password')
+    Use-Pc 'C'
+    Assert-Throws { Enable-PSTermVault -Root $r -Password 'taken over' -Iterations 1000 }
+    Use-Pc 'A'
+    [void](Enable-PSTermVault -Root $r -Password 'second password' -Iterations 1000)
+    Assert-Equal 'alpha password' (Get-PSTermSecret -Root $r -Key 'cred:a')
+    Use-Pc 'B'
+    Assert-Equal 'Locked' (Get-PSTermVaultState -Root $r)
+    Assert-True (-not (Unlock-PSTermVault -Root $r -Password 'first password')) 'the old password still opens it'
+    Assert-True (Unlock-PSTermVault -Root $r -Password 'second password')
+    Assert-Equal 'beta password' (Get-PSTermSecret -Root $r -Key 'folder:Site')
+}
+
+Test-VaultCase 'an entry moved to another name, or altered, is not accepted' {
+    $r = New-VaultRoot
+    [void](Enable-PSTermVault -Root $r -Password 'correct horse battery' -Iterations 1000)
+    $table = Import-PSTermSecrets -Root $r
+    $blob = $table['cred:a']
+    $table['folder:Site'] = $blob
+    $at = $blob.Length - 12
+    $table['cred:a'] = $blob.Substring(0, $at) + $(if ($blob[$at] -ceq 'A') { 'B' } else { 'A' }) + $blob.Substring($at + 1)
+    Save-PSTermSecrets -Root $r -Secrets $table
+    Assert-Equal $null (Get-PSTermSecret -Root $r -Key 'folder:Site')
+    Assert-Equal $null (Get-PSTermSecret -Root $r -Key 'cred:a')
+}
+
+Test-VaultCase 'the master password can be turned off, or given up together with what it protected' {
+    $r = New-VaultRoot
+    [void](Enable-PSTermVault -Root $r -Password 'correct horse battery' -Iterations 1000)
+    Disable-PSTermVault -Root $r
+    Assert-Equal 'None' (Get-PSTermVaultState -Root $r)
+    Assert-Equal 'alpha password' (Get-PSTermSecret -Root $r -Key 'cred:a')
+    Assert-Equal 0 @(Get-ChildItem $env:PSTERM_KEY_FOLDER -Filter '*.key').Count
+
+    [void](Enable-PSTermVault -Root $r -Password 'correct horse battery' -Iterations 1000)
+    Use-Pc 'B'
+    Assert-Throws { Disable-PSTermVault -Root $r }
+    Assert-Equal 2 (Remove-PSTermVault -Root $r)
+    Assert-Equal 'None' (Get-PSTermVaultState -Root $r)
+    Assert-Equal $null (Get-PSTermSecret -Root $r -Key 'cred:a')
+}
+
 # ---------------------------------------------------------- ssh_config ------
 
 Write-Host "`nssh_config import" -ForegroundColor Yellow
@@ -699,7 +816,7 @@ Test-Case 'pinning and unpinning' {
     Assert-True (Test-PSTermPinned -Store $store -Id 'b') 'b lost'
 }
 
-Test-Case 'a quick credential keeps its secret out of the store and can be renamed without retyping it' {
+Test-Case 'a saved credential keeps its secret out of the store and can be renamed without retyping it' {
     $store = New-TestStore
     $c = Set-PSTermCredential -Store $store -Root $sandbox -Name 'enable' -Secret 'hunter2'
     Assert-True (-not (($store | ConvertTo-Json -Depth 6) -match 'hunter2')) 'secret found in the store'
@@ -797,6 +914,163 @@ Test-Case 'an SSH connection with no user falls back to the default SSH user fro
     Assert-Equal 'netops' (Resolve-PSTermLogin -Store $store -Root $r -Profile $p).User
     $t = New-PSTermProfile -Type Telnet
     Assert-Equal '' (Resolve-PSTermLogin -Store $store -Root $r -Profile $t).User 'a Telnet connection got an SSH user'
+}
+
+function New-CredentialStore {
+    # One folder "Site" and one connection "sw" in it, and a saved credential "Core" (netadmin/corepw).
+    $store = New-TestStore
+    $c = Set-PSTermCredential -Store $store -Root $sandbox -Name 'Core' -Username 'netadmin' -Secret 'corepw'
+    $rec = Add-PSTermFolder -Store $store -Path 'Site'
+    $rec.defaults = New-PSTermProfile
+    $p = New-PSTermProfile -Name 'sw' -Type SSH; $p.folder = 'Site/Floor'; $p.ssh.host = '10.0.0.9'
+    [void](Set-PSTermProfile -Store $store -Profile $p)
+    [pscustomobject]@{ Store = $store; Credential = $c; Folder = $rec; Profile = $p }
+}
+
+Test-Case 'a saved credential is the login of a connection, and a change to it reaches the connection' {
+    $t = New-CredentialStore
+    $t.Profile.ssh.user = 'typed'
+    $t.Profile.loginCredentialId = $t.Credential.id
+    $login = Resolve-PSTermLogin -Store $t.Store -Root $sandbox -Profile $t.Profile
+    Assert-Equal 'netadmin/corepw/Core' "$($login.User)/$($login.Password)/$($login.Credential)"
+    [void](Set-PSTermCredential -Store $t.Store -Root $sandbox -Id $t.Credential.id -Name 'Core' -Username 'netadmin2' -Secret 'rotated')
+    $login = Resolve-PSTermLogin -Store $t.Store -Root $sandbox -Profile $t.Profile
+    Assert-Equal 'netadmin2/rotated' "$($login.User)/$($login.Password)"
+}
+
+Test-Case 'a saved credential picked for a folder reaches the connections under it, unless they log in as someone else' {
+    $t = New-CredentialStore
+    $t.Folder.defaults.loginCredentialId = $t.Credential.id
+    $login = Resolve-PSTermLogin -Store $t.Store -Root $sandbox -Profile $t.Profile
+    Assert-Equal 'netadmin/corepw/Core' "$($login.User)/$($login.Password)/$($login.Credential)"
+    $t.Profile.ssh.user = 'mine'
+    $login = Resolve-PSTermLogin -Store $t.Store -Root $sandbox -Profile $t.Profile
+    Assert-Equal 'mine/' "$($login.User)/$($login.Password)" 'the credential''s password went to another user'
+    $found = Get-PSTermFolderLogin -Store $t.Store -Path 'Site/Floor'
+    Assert-Equal 'netadmin/Core/Site' "$($found.User)/$($found.Credential)/$($found.PasswordFolder)"
+}
+
+Test-Case '"connect as" another user gets no saved password, from the connection or its folders' {
+    $t = New-CredentialStore
+    $t.Folder.defaults.loginCredentialId = $t.Credential.id
+    $copy = $t.Profile | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+    $copy.ssh.user = 'netadmin'
+    Add-Member -InputObject $copy -NotePropertyName askPassword -NotePropertyValue $true
+    $login = Resolve-PSTermLogin -Store $t.Store -Root $sandbox -Profile $copy
+    Assert-Equal 'netadmin/' "$($login.User)/$($login.Password)"
+    Assert-Equal '' $login.Credential
+}
+
+Test-Case 'deleting a saved credential says who used it, and they keep the user name' {
+    $t = New-CredentialStore
+    $t.Profile.loginCredentialId = $t.Credential.id
+    $t.Folder.defaults.autoEnable.credentialId = $t.Credential.id
+    $use = Get-PSTermCredentialUse -Store $t.Store -Id $t.Credential.id
+    Assert-Equal '1/1' "$($use.Connections)/$($use.Folders)"
+    Remove-PSTermCredential -Store $t.Store -Root $sandbox -Id $t.Credential.id
+    Assert-Equal '' $t.Profile.loginCredentialId
+    Assert-Equal '' $t.Folder.defaults.autoEnable.credentialId
+    Assert-Equal 'netadmin' $t.Profile.ssh.user
+    $login = Resolve-PSTermLogin -Store $t.Store -Root $sandbox -Profile $t.Profile
+    Assert-Equal 'netadmin/' "$($login.User)/$($login.Password)"
+}
+
+Test-Case 'an exported connection carries the user name of its saved credential, not the reference' {
+    $t = New-CredentialStore
+    $t.Profile.loginCredentialId = $t.Credential.id
+    $file = Join-Path $sandbox 'cred-export.psterm'
+    [void](Export-PSTermSessions -Store $t.Store -Path $file)
+    $text = [IO.File]::ReadAllText($file)
+    Assert-True ($text -notmatch [regex]::Escape($t.Credential.id)) 'the credential id was exported'
+    Assert-True ($text -notmatch 'corepw') 'the password was exported'
+    Assert-True ($text -match 'netadmin') 'the user name was lost'
+    Assert-Equal $t.Credential.id $t.Profile.loginCredentialId 'exporting changed the connection'
+}
+
+Test-Case 'the key passphrase is a saved credential, counted and cleared like the others' {
+    $t = New-CredentialStore
+    $t.Profile.ssh.passphraseCredentialId = $t.Credential.id
+    Assert-Equal 'corepw' (Get-PSTermKeyPassphrase -Store $t.Store -Root $sandbox -Profile $t.Profile)
+    Assert-Equal 'corepw' (Resolve-PSTermDeviceLogin -Profile $t.Profile -Store $t.Store -Root $sandbox).KeyPassphrase 'plugins were not told'
+    Assert-Equal 1 (Get-PSTermCredentialUse -Store $t.Store -Id $t.Credential.id).Connections
+    $file = Join-Path $sandbox 'key-export.psterm'
+    [void](Export-PSTermSessions -Store $t.Store -Path $file)
+    Assert-True ([IO.File]::ReadAllText($file) -notmatch [regex]::Escape($t.Credential.id)) 'the credential id was exported'
+    Remove-PSTermCredential -Store $t.Store -Root $sandbox -Id $t.Credential.id
+    Assert-Equal '' $t.Profile.ssh.passphraseCredentialId
+    Assert-True ($null -eq (Get-PSTermKeyPassphrase -Store $t.Store -Root $sandbox -Profile $t.Profile))
+}
+
+function New-LookStore {
+    # Site (green, highlighting on) > Site/Prod (a red background only) and one connection in each.
+    $store = New-TestStore
+    $site = Add-PSTermFolder -Store $store -Path 'Site'
+    $site.defaults = New-PSTermProfile; $site.defaults.terminal.scheme = 'Green on black'; $site.defaults.terminal.highlight = 'On'
+    $prod = Add-PSTermFolder -Store $store -Path 'Site/Prod'
+    $prod.defaults = New-PSTermProfile; $prod.defaults.terminal.background = '#3B0D0D'
+    [pscustomobject]@{ Store = $store; Site = $site; Prod = $prod }
+}
+function Get-LookText {
+    param($Look)
+    "$($Look.Scheme)|$($Look.Foreground)|$($Look.Background)|$($Look.Highlight)"
+}
+
+Test-Case 'terminal colours and highlighting come from the nearest place that sets them' {
+    $t = New-LookStore
+    $settings = New-PSTermDefaultSettings
+    $p = New-PSTermProfile; $p.folder = 'Site/Prod/Rack'
+    Assert-Equal 'Green on black||#3B0D0D|True' (Get-LookText (Get-PSTermTerminalLook -Store $t.Store -Profile $p -Settings $settings))
+    $p.terminal.highlight = 'Off'
+    Assert-Equal 'False' (Get-PSTermTerminalLook -Store $t.Store -Profile $p -Settings $settings).Highlight
+    # A scheme of its own: single colours from further away belong to another scheme.
+    $p.terminal.scheme = 'Blue'
+    Assert-Equal 'Blue|||False' (Get-LookText (Get-PSTermTerminalLook -Store $t.Store -Profile $p -Settings $settings))
+    # Nothing anywhere: Dark, and the settings decide about highlighting.
+    $plain = New-PSTermProfile; $plain.folder = 'Elsewhere'
+    $settings.highlightKeywords = $true
+    Assert-Equal 'Dark|||True' (Get-LookText (Get-PSTermTerminalLook -Store $t.Store -Profile $plain -Settings $settings))
+    $settings.terminalScheme = 'Amber on black'; $settings.terminalBackground = '#101010'
+    Assert-Equal 'Amber on black||#101010|True' (Get-LookText (Get-PSTermTerminalLook -Store $t.Store -Profile $plain -Settings $settings))
+    # An old connection that said "Light" keeps it.
+    $plain.terminal.theme = 'Light'
+    Assert-Equal 'Light|||True' (Get-LookText (Get-PSTermTerminalLook -Store $t.Store -Profile $plain -Settings $settings))
+}
+
+Test-Case 'colours are not copied into new connections: they follow the folder' {
+    $t = New-LookStore
+    $new = New-PSTermProfileInFolder -Store $t.Store -Folder 'Site' -Name 'sw'
+    Assert-Equal '||' "$($new.terminal.scheme)|$($new.terminal.highlight)|$($new.terminal.background)"
+    $t.Site.defaults.terminal.scheme = 'Black'
+    Assert-Equal 'Black' (Get-PSTermTerminalLook -Store $t.Store -Profile $new).Scheme
+}
+
+Test-Case 'the profile folder can be elsewhere: every file of the user follows, and copying overwrites nothing' {
+    $app = Join-Path $sandbox 'app'; New-Item -ItemType Directory -Path (Join-Path $app 'Profiles') -Force | Out-Null
+    $own = Join-Path $app 'Profiles'
+    Assert-Equal $own (Get-PSTermProfileFolder -Root $app)
+    $store = Import-PSTermProfiles -Root $app
+    [void](Set-PSTermCredential -Store $store -Root $app -Name 'c' -Secret 's')
+    Save-PSTermProfiles -Root $app -Store $store
+
+    $elsewhere = Join-Path $sandbox 'my files'; New-Item -ItemType Directory -Path $elsewhere -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $elsewhere 'settings.json'), '{ "theme": "Light" }')
+    Copy-PSTermProfileFiles -From $own -To $elsewhere
+    $env:PSTERM_TEST_DIR = $sandbox
+    try {
+        Set-PSTermProfileFolder -Root $app -Folder '%PSTERM_TEST_DIR%\my files'
+        Assert-Equal $elsewhere (Get-PSTermProfileFolder -Root $app)
+        foreach ($path in @((Get-PSTermProfilePath -Root $app), (Get-PSTermSecretPath -Root $app), (Get-PSTermSettingsPath -Root $app), (Get-PSTermSnippetPath -Root $app))) {
+            Assert-Equal $elsewhere (Split-Path -Parent $path)
+        }
+        Assert-Equal 'Light' (Import-PSTermSettings -Root $app).theme 'the settings already there were overwritten'
+        Assert-Equal 1 @((Import-PSTermProfiles -Root $app).credentials).Count
+        # A drive that is not there is still named, not an error.
+        Set-PSTermProfileFolder -Root $app -Folder 'Q:\nowhere\psterm'
+        Assert-Equal 'Q:\nowhere\psterm' (Get-PSTermProfileFolder -Root $app)
+        Set-PSTermProfileFolder -Root $app -Folder ''
+        Assert-Equal $own (Get-PSTermProfileFolder -Root $app)
+    }
+    finally { $env:PSTERM_TEST_DIR = $null }
 }
 
 # --------------------------------------------------------- csv import -------
@@ -1070,6 +1344,31 @@ Test-Case 'a file that is not a session file is refused' {
     $failed = $false
     try { [void](Import-PSTermSessions -Path $file) } catch { $failed = $true }
     Assert-True $failed 'accepted a file with no format marker'
+}
+
+Write-Host "`nFirst available serial port" -ForegroundColor Yellow
+
+Test-Case 'adapters are taken before the built-in port, ports in use are skipped, Bluetooth never' {
+    $port = { param($name, $text) [pscustomobject]@{ PortName = $name; Description = $text } }
+    $ports = @((& $port 'COM1' 'Communications Port'), (& $port 'COM3' 'Standard Serial over Bluetooth link'),
+        (& $port 'COM4' 'USB Serial Port'), (& $port 'COM7' 'Prolific USB-to-Serial Comm Port'))
+    Assert-Equal 'COM4,COM7,COM1' (@(Select-PSTermSerialPorts -Ports $ports) -join ',')
+    Assert-Equal 'COM7,COM1' (@(Select-PSTermSerialPorts -Ports $ports -Busy @('com4')) -join ',')
+    Assert-Equal 0 @(Select-PSTermSerialPorts -Ports @()).Count
+    Assert-Equal 0 @(Select-PSTermSerialPorts -Ports @(& $port 'COM3' 'Standard Serial over Bluetooth link')).Count
+}
+
+Test-Case 'after a lost cable the same port is reopened; only "first available" moves to a newly plugged one' {
+    $choose = { param($present, $before, $follow) [PSTerm.Backends.SerialBackend]::ChooseReturningPort('COM4', [string[]]$present, (New-Object 'System.Collections.Generic.HashSet[string]' (, [string[]]$before)), $follow) }
+    Assert-Equal 'COM4' (& $choose @('COM1', 'COM4') @('COM1', 'COM4') $false)
+    Assert-True ($null -eq (& $choose @('COM1', 'COM9') @('COM1', 'COM4') $false)) 'a fixed port moved'
+    Assert-Equal 'COM9' (& $choose @('COM1', 'COM9') @('COM1', 'COM4') $true)
+    Assert-True ($null -eq (& $choose @('COM1') @('COM1', 'COM4') $true)) 'a port that was there all along was taken'
+}
+
+Test-Case 'a connection saved for the first available port says so instead of a port name' {
+    $p = New-PSTermProfile -Name 'console' -Type Serial; $p.serial.portName = 'auto'
+    Assert-Equal 'First available port @ 9600' (Get-PSTermProfileTarget -Profile $p)
 }
 
 Write-Host "`nSaving and recovering" -ForegroundColor Yellow

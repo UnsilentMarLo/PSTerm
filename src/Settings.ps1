@@ -37,9 +37,61 @@ function Keep-PSTermUnreadableFile {
     try { Copy-Item -LiteralPath $Path -Destination $copy -Force -ErrorAction Stop; return $copy } catch { return '' }
 }
 
+function Get-PSTermProfileFolder {
+    <#
+    .SYNOPSIS
+        The folder with the user's own files: connections, credentials, settings, snippets, highlights.
+    .DESCRIPTION
+        'Profiles' beside the program, unless profile-location.txt beside it names another folder (its
+        first line that is not a # comment; %variables% are expanded, a relative path counts from the
+        program's folder).
+    #>
+    param([Parameter(Mandatory)][string]$Root)
+
+    $pointer = [System.IO.Path]::Combine($Root, 'profile-location.txt')
+    if ([System.IO.File]::Exists($pointer)) {
+        foreach ($line in [System.IO.File]::ReadAllLines($pointer)) {
+            $text = $line.Trim().Trim('"')
+            if (-not $text -or $text.StartsWith('#')) { continue }
+            # Combine, not Join-Path: the latter fails for a drive that is not there right now.
+            return [System.IO.Path]::Combine($Root, [System.Environment]::ExpandEnvironmentVariables($text))
+        }
+    }
+    [System.IO.Path]::Combine($Root, 'Profiles')
+}
+
+function Set-PSTermProfileFolder {
+    <# Point PSTerm at another folder for the user's files. '' = back to 'Profiles' beside the program. #>
+    param([Parameter(Mandatory)][string]$Root, [AllowEmptyString()][string]$Folder = '')
+
+    $pointer = [System.IO.Path]::Combine($Root, 'profile-location.txt')
+    if (-not $Folder.Trim()) {
+        if ([System.IO.File]::Exists($pointer)) { [System.IO.File]::Delete($pointer) }
+        return
+    }
+    $text = "# Where PSTerm keeps connections, credentials, settings and snippets (Menu > Profile folder).`r`n" +
+        "# Delete this file to use the Profiles folder beside PSTerm again.`r`n$($Folder.Trim())`r`n"
+    [System.IO.File]::WriteAllText($pointer, $text, (New-Object System.Text.UTF8Encoding($true)))
+}
+
+function Copy-PSTermProfileFiles {
+    <#
+    .SYNOPSIS
+        Copy the user's files to another profile folder. A file that is already there is left as it is.
+    #>
+    param([Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
+
+    if (-not (Test-Path -LiteralPath $To)) { New-Item -ItemType Directory -Path $To -Force -ErrorAction Stop | Out-Null }
+    foreach ($name in 'profiles.json', 'credentials.dat', 'settings.json', 'snippets.json', 'highlights.json') {
+        $source = [System.IO.Path]::Combine($From, $name)
+        $target = [System.IO.Path]::Combine($To, $name)
+        if ([System.IO.File]::Exists($source) -and -not [System.IO.File]::Exists($target)) { [System.IO.File]::Copy($source, $target) }
+    }
+}
+
 function Get-PSTermSettingsPath {
     param([Parameter(Mandatory)][string]$Root)
-    Join-Path $Root 'Profiles\settings.json'
+    [System.IO.Path]::Combine((Get-PSTermProfileFolder -Root $Root), 'settings.json')
 }
 
 function New-PSTermDefaultSettings {
@@ -71,10 +123,28 @@ function New-PSTermDefaultSettings {
         pacePasteLines   = 1
         # Paint a few words in colour as they are drawn (down, err-disabled, % Invalid input, ...).
         highlightKeywords = $false
+        # Terminal colours of connections that set none, and whose folders set none: a scheme name and,
+        # beside it, single colours as #RRGGBB. '' = the scheme's.
+        terminalScheme     = ''
+        terminalForeground = ''
+        terminalBackground = ''
+        terminalCursor     = ''
+        # Own interface colours for the dark and the light theme, as #RRGGBB. '' = PSTerm's.
+        uiDarkBackground   = ''
+        uiDarkSurface      = ''
+        uiDarkText         = ''
+        uiDarkAccent       = ''
+        uiLightBackground  = ''
+        uiLightSurface     = ''
+        uiLightText        = ''
+        uiLightAccent      = ''
         # Ask GitHub once a day whether there is a newer release. Nothing but the question is sent.
         checkForUpdates  = $true
         sidebarVisible   = $true
         sidebarWidth     = 310
+        # Folders folded away in the session list, as the list's own tags ("f:Site/Floor").
+        collapsedFolders = @()
+        pluginDeviceWidth = 236
     }
 }
 

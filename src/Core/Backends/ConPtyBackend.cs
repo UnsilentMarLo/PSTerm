@@ -383,6 +383,15 @@ namespace PSTerm.Backends
             if (!string.IsNullOrEmpty(options.IdentityFile))
                 sb.Append(" -i ").Append(Quote(options.IdentityFile));
 
+            // The quotes inside are for ssh's own reading of the option, so a path with spaces stays one.
+            if (!string.IsNullOrEmpty(options.CertificateFile))
+                sb.Append(" -o ").Append(Quote("CertificateFile=\"" + options.CertificateFile.Replace("\"", "") + "\""));
+
+            // Without this ssh also offers every key of the agent and of .ssh, and a server that counts
+            // each of them as a failed login hangs up before the right one has had its turn.
+            if (options.IdentitiesOnly)
+                sb.Append(" -o ").Append(Quote("IdentitiesOnly=yes"));
+
             if (!string.IsNullOrEmpty(options.ProxyJump))
                 sb.Append(" -J ").Append(Quote(options.ProxyJump));
 
@@ -423,6 +432,14 @@ namespace PSTerm.Backends
                 sb.Append(" -o ").Append(Quote(extra));
             }
 
+            // Old devices sign RSA with SHA-1 only. After the connection's own options: ssh takes the first
+            // value of an option, so a list typed there wins.
+            if (options.RsaSha1)
+            {
+                sb.Append(" -o ").Append(Quote("PubkeyAcceptedAlgorithms=+ssh-rsa"));
+                sb.Append(" -o ").Append(Quote("HostKeyAlgorithms=+ssh-rsa"));
+            }
+
             // "--" ends option parsing, so nothing after it can be taken for a flag.
             sb.Append(" -- ");
             if (!string.IsNullOrEmpty(options.User))
@@ -443,6 +460,9 @@ namespace PSTerm.Backends
         public string User;
         public int Port = 22;
         public string IdentityFile;
+        public string CertificateFile;
+        public bool IdentitiesOnly;
+        public bool RsaSha1;
         public string ProxyJump;
         public string RemoteCommand;
         public bool ForwardAgent;

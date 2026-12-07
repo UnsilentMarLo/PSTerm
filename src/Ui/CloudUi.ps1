@@ -119,7 +119,7 @@ function Invoke-PSTermImportLmc {
         $keyBox = $keyPanel.Tag
         $groupBox = Add-PSTermField $grid 'Subfolders by' (New-PSTermComboField -Items @($groups.Keys) -Value (@($groups.Keys | Where-Object { $groups[$_] -eq $values.Group })[0])) $theme -Tip 'Below the project''s folder: a folder per site, per kind of device (routers, switches, access points), or both.' -Tips $tips
         $folderBox = Add-PSTermField $grid 'Into folder' (New-PSTermComboField -Items (Get-PSTermAllFolderPaths -Store $State.Store) -Value $values.Folder -Editable) $theme -Tip 'The folder the projects go into. A new name creates it.' -Tips $tips
-        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember the key (encrypted for this Windows account)' $remember) $theme -Tip 'Keeps it in the same encrypted store as passwords, so the next import needs only a click. Untick to forget it.' -Tips $tips
+        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember the key (encrypted)' $remember) $theme -Tip 'Keeps it in the same encrypted store as passwords, so the next import needs only a click. Untick to forget it.' -Tips $tips
 
         $hint = New-Object System.Windows.Forms.Label
         $hint.Dock = 'Fill'
@@ -160,7 +160,7 @@ function Invoke-PSTermImportLmc {
             [void](Set-PSTermSecret -Root $State.Root -Key 'lmc.group' -Value $values.Group)
             [void](Set-PSTermSecret -Root $State.Root -Key 'lmc.folder' -Value $values.Folder)
         }
-        else {
+        elseif (-not (Test-PSTermSecretUnreadable -Root $State.Root -Key 'lmc.apikey')) {
             foreach ($k in 'lmc.apikey', 'lmc.group', 'lmc.folder') { Remove-PSTermSecret -Root $State.Root -Key $k }
         }
 

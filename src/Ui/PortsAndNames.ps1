@@ -35,6 +35,18 @@ function Update-PSTermDetectedPorts {
     $State.PortsReady = $true
 
     Update-PSTermTree -State $State
+    Resume-PSTermWaitingTabs -State $State
+}
+
+function Resume-PSTermWaitingTabs {
+    <# "First available port" tabs that found none try again when the ports change. #>
+    param([Parameter(Mandatory)]$State)
+
+    foreach ($tab in @($State.Tabs)) {
+        if (-not $tab.PSObject.Properties['WaitingForPort'] -or -not $tab.WaitingForPort -or $tab.Closed) { continue }
+        Start-PSTermConnection -State $State -Tab $tab
+        Update-PSTermPortMarks -State $State
+    }
 }
 
 function Open-PSTermDetectedPort {

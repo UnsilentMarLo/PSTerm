@@ -19,6 +19,13 @@ PSTerm folder:
 powershell -ExecutionPolicy Bypass -File .\PSTerm.ps1
 ```
 
+If Windows asks "Do you trust this file?" because the folder was downloaded, run this once; it removes
+the downloaded-from-the-internet mark from every file in the PSTerm folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Unblock-PSTerm.ps1
+```
+
 (*Run with PowerShell* in the right-click menu of `PSTerm.ps1` does the same where
 your execution policy allows it.) PSTerm then keeps a **`PSTerm.lnk`** next to
 itself: double-click that from now on. *Menu > Create shortcuts* puts one on the
@@ -76,7 +83,10 @@ put on a share or a USB stick.
   "my backspace prints `^H` on this box".
 - **Ctrl + mouse wheel** changes the text size of the tab (6 to 40 points), `Ctrl+0`
   returns to the size it was opened with. Nothing is saved.
-- **Keyword highlighting** (Settings): `down`, `err-disabled`, `% Invalid input`,
+- **Colours per connection or folder** (editor, *Terminal*): a scheme (Dark, Light, Black, Green or Amber on
+  black, Blue, Solarized) and your own text, background and cursor colour - a red-tinted background for
+  production devices, say. What is not set follows the folder, then *Menu > Colours*.
+- **Keyword highlighting** (Settings, and *On* / *Off* per connection or folder): `down`, `err-disabled`, `% Invalid input`,
   syslog warnings and errors, non-zero error counters and half duplex are painted in
   colour as they are drawn. The text is not changed, so copying, searching and logs are
   the same. Your own rules go in `Profiles\highlights.json`:
@@ -88,7 +98,7 @@ put on a share or a USB stick.
 
 - A toolbar with icons and captions, grouped like a Word ribbon: new, reconnect,
   duplicate, close; copy, paste, select all; find, clear scrollback, reset
-  terminal, serial break; quick credentials; import and export; the session list
+  terminal, serial break; saved credentials; import and export; the session list
   and the theme. Every button and every field has a tooltip.
 - Tabs with a close button, a connection-state dot, a `+` that opens the connection
   editor, and a **colour mark** (right-click a tab) to flag how important it is.
@@ -99,7 +109,9 @@ put on a share or a USB stick.
   drag and drop (connections into folders, folders into folders, onto Pinned), a
   chevron that folds with one click, and right-click menus on folders, connections,
   tabs and the empty list. Hover a folder for `+` (new connection in it) and a
-  connection for its pin.
+  connection for its pin. Folding a folder leaves the folders inside as they were,
+  *Collapse all folders* (right-click) folds every one, and what you folded stays
+  folded the next time.
 - `<` at the left of the top bar (or `Ctrl+B`) folds the session list away.
 - **Folder settings**: right-click a folder. Every new connection created in it
   starts with that folder's user, device kind, ports, terminal, logging and
@@ -113,6 +125,9 @@ put on a share or a USB stick.
 - **Serial ports appear by themselves**: plug in a console cable and its COM port is
   listed under *Detected serial ports*, with the adapter's name; double-click to open
   it. Nothing is saved unless you choose *Save as connection*.
+- A serial connection can be saved with **First available port** instead of a COM number: it takes the
+  first free adapter (the built-in port only when there is none, Bluetooth never), waits for one if
+  nothing is plugged in, and follows the cable if it comes back under another number.
 - Import from a **CSV file** (a NetBox IP export works as it is, German headers
   included), from a PSTerm `.psterm` session file, from the PuTTY registry and from
   `~/.ssh/config`. Export a connection, a folder or everything to a `.psterm` file to
@@ -150,15 +165,22 @@ put on a share or a USB stick.
   ```powershell
   .\tests\Run-LmcCheck.ps1
   ```
-- Dark and light themes, with matching title bars; DPI-aware at any display scaling.
+- Dark and light themes, with matching title bars; DPI-aware at any display scaling. *Menu > Colours* changes
+  the background, panel, text and highlight colour of each theme.
 
 **Logging in**
 
 - **SSH user**: never guessed. A connection with no user (and no folder or global
   default) asks for one, instead of letting `ssh` quietly send your Windows account
   name to the device.
-- **Password** on a connection or a folder, with Show/Hide. It is stored encrypted
-  with DPAPI for your Windows account (`Profiles\credentials.dat`), never in
+- **Saved credentials** (toolbar, or *Menu > Credentials*): a name with a user name and a password. Pick one
+  as a connection's or a folder's **Saved login** and change the password in one place; the same list holds
+  enable passwords, key passphrases, and what the toolbar types into a terminal.
+- **Connect as** (right-click an SSH or Telnet connection): open it once with another saved credential, or
+  (SSH) another user name. The connection itself is not changed.
+- **Password** on a connection or a folder, with Show/Hide, where a saved credential is more than you need.
+  It is stored encrypted (`Profiles\credentials.dat`: for your Windows account, or under a master
+  password, see *Where things are kept*), never in
   `profiles.json`, and typed once at the first password prompt - a wrong one is not
   retried, so it cannot lock the account out.
 - **Host keys** are asked about in a dialog with the fingerprints, before the session
@@ -172,12 +194,14 @@ put on a share or a USB stick.
   says what the device offers, which of those this ssh still has, and offers to allow exactly those for this
   connection (`KexAlgorithms=+...`), warning about weak ones. Nothing changes without your yes, and it is far
   narrower than the *legacy algorithms* checkbox.
+- **SSH keys**: pick the key file with *Browse* (OpenSSH format; export a PuTTY `.ppk` from PuTTYgen first).
+  On *SSH advanced*: a certificate file, the saved credential that holds the key's passphrase, *Offer only
+  this key* (for "Too many authentication failures"), and *Allow RSA with SHA-1* for devices that know only
+  `ssh-rsa`.
 - **SSH advanced** (the connection editor): the algorithm lists (key exchange, host key types, login key types,
   ciphers, MACs), other `ssh_config` options one per line, and a remote command, for one connection or a whole
   folder. Options that run a program on this PC (`ProxyCommand` and the like) are refused, and so is a list
   ssh would not understand. The page also shows which `ssh.exe` is in use and its version.
-- **Quick credentials** (toolbar): named secrets, with an optional user name, that
-  you can send into the terminal with one click - an enable password, say.
 - **Reconnect automatically** (SSH and Telnet, per connection): when the connection
   drops - a reload, a flapping link - it is opened again in the same tab after 10 s,
   up to five times, with the scrollback kept. It never tries again after the device
@@ -192,7 +216,7 @@ put on a share or a USB stick.
   password prompt is skipped, and you are asked first.
 - **Auto-enable**: when the device shows its `>` prompt, send `enable` (or any
   command) after a delay and answer the password prompt - and the user name prompt,
-  if the device asks for one - from a quick credential.
+  if the device asks for one - from a saved credential.
 - **Names fill themselves in**: enter only an IP address and leave the name as it is;
   PSTerm names the connection from a reverse DNS lookup, or failing that from the
   device's own prompt once it has connected.
@@ -238,7 +262,7 @@ paste in the middle of a line. Other sessions (a Linux shell) get the paste at o
 
 *Plugins...* in the menu opens a window that runs a small script against many devices at
 once and shows what comes back as a table you can sort and save as CSV. Pick a plugin, fill in
-its form, pick devices (or a whole folder with the filter), and Run. Nine ship with PSTerm,
+its form, pick devices (a click on a folder name picks all listed under it), and Run. Nine ship with PSTerm,
 all read-only:
 
 | Plugin | What it gives you |
@@ -255,14 +279,15 @@ all read-only:
 | Compliance check | the running configuration against a list of rules (HTTP server off, no default SNMP communities, ...) that you can extend |
 
 The window is opened by the **Plugins** button on the toolbar (or the menu). Its device list holds
-your saved connections and the serial ports PSTerm has detected; a port that a tab already has
-open is marked, because a port can be opened only once.
+your saved connections, by name under their folders, and the serial ports PSTerm has detected; a port
+that a tab already has open is marked, because a port can be opened only once. The filter above it
+looks at names and addresses. Drag the line beside the list to make it wider.
 
 Up to ten devices are asked at once (a field in the window); a device that fails or runs past
 its time limit is reported and the others carry on. A plugin is read-only because the session
 it gets refuses anything that is not a look-only command (`show`, `ping`, ...) - that check is
 in the engine, not in the plugin, so a plugin cannot reconfigure a device whatever it contains.
-A plugin is not handed a password: PSTerm logs in with the quick credential you choose and hands
+A plugin is not handed a password: PSTerm logs in with the saved credential you choose and hands
 the plugin an open session. That is care, not a sandbox - a plugin is PowerShell and runs with
 your Windows rights, so run only plugins you trust (one that is not shipped with PSTerm asks for
 approval of its exact files first). Every run leaves a log of what was sent to which device
@@ -305,7 +330,7 @@ show version
 ```
 
 `@wait <pattern>` (a regular expression, matched against new output), `@timeout <seconds>` (for the waits after
-it; the default is 30), `@sleep <seconds>`, `@secret <quick credential>` (types the saved secret, which is never
+it; the default is 30), `@sleep <seconds>`, `@secret <credential name>` (types the saved secret, which is never
 shown) and `@type <text>` (no Enter). You see all of it before it starts; a directive that is not known is an
 error before anything is typed; a wait that runs out stops the snippet and says what it waited for. *Stop the
 running snippet* is in the command palette.
@@ -434,19 +459,40 @@ text. A paste that contains a command that can take the device out of service
 ```
 Profiles\profiles.json      saved connections
 Profiles\settings.json      application settings
-Profiles\credentials.dat    DPAPI-encrypted store, current user and machine only
-                            (not yet used to log in - see below)
+Profiles\credentials.dat    encrypted passwords (this PC only, unless you set a master password)
+Profiles\snippets.json      snippets
+Profiles\highlights.json    your own highlight rules, if you made any
 Logs\psterm-errors.log     unexpected errors, if any
 Logs\                       session logs, unless a profile says otherwise
 bin\                        compiled core, regenerated whenever the source changes
 ```
 
-Everything lives in the install folder, so the whole thing is portable. Secrets
-deliberately are not: DPAPI ties them to the Windows account that created them, so
-copying the folder to another machine carries the connections but not the
-passwords.
+Everything lives in the install folder, so the whole thing is portable. Saved passwords
+are not, unless you say so: Windows (DPAPI) ties them to the account that saved them, so
+copying the folder to another machine carries the connections but not the passwords.
 
-A saved password lives only in the DPAPI store (`Profiles\credentials.dat`), never in
+**Passwords on several PCs**: set a *Menu > Master password* and every PC that uses the same
+profile folder can read the saved passwords. Each one asks for it once, when PSTerm starts,
+and remembers it for that Windows account (`%LOCALAPPDATA%\PSTerm\keys`, never in the profile
+folder).
+
+- The passwords are encrypted with AES-256 under a random key; the folder holds that key only
+  encrypted under your master password (PBKDF2-SHA256, 600,000 rounds). Whoever gets a copy of
+  the folder can try passwords against it as long as they like, so choose a long one.
+- It cannot be recovered. A PC that is still unlocked can set a new one; otherwise *Forgot it*
+  removes it together with the passwords saved under it.
+- Changing it makes the other PCs ask for the new one. It does not take back a copy of the
+  folder somebody already has: if the old password leaked, change the device passwords too.
+- *Forget on this PC* undoes the unlocking of one machine; *Turn off* returns to this-PC-only.
+- A password saved on a PC you have not unlocked yet stays on that PC until you do.
+
+**Your files elsewhere**: *Menu > Profile folder* keeps connections, credentials, settings, snippets and
+highlight rules in a folder of your choice (another drive, OneDrive, a share), copying them there if you like.
+The choice is written to `profile-location.txt` beside PSTerm; delete that file to go back. Update notices
+and plugin approvals stay with the program. When several PCs share a folder, close PSTerm on one before you
+change connections on another: a running PSTerm saves its own list over the file.
+
+A saved password lives only in the encrypted store (`Profiles\credentials.dat`), never in
 `profiles.json`. Do not put a password in a profile's auto-input lines - that file is
 plain text. Use an SSH key where the device allows it.
 

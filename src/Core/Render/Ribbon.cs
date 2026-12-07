@@ -13,6 +13,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Windows.Forms;
@@ -103,6 +104,8 @@ namespace PSTerm.Render
         private string _delayText;
         private bool _shown;
         private string _pending;
+        private bool _disposed;
+        private readonly Dictionary<Control, string> _texts = new Dictionary<Control, string>();
 
         public ThemedToolTip()
         {
@@ -139,7 +142,88 @@ namespace PSTerm.Render
         public void SetTip(Control control, string text)
         {
             if (control == null) return;
+            bool known = _texts.ContainsKey(control);
+            _texts[control] = text ?? "";
             _tip.SetToolTip(control, text ?? "");
+            if (known) return;
+            control.HandleCreated += OnControlHandle;
+            ComboBox combo = control as ComboBox;
+            if (combo != null && combo.IsHandleCreated) EditHover.Attach(this, combo);
+        }
+
+        /// <summary>
+        /// Attach the tip again once a control has its window. When a window is rebuilt before the form is
+        /// shown (a text box is, while a dialog is put together), .NET still counts the tip as attached and
+        /// never adds it to the new window: the label beside the box showed the tip and the box did not.
+        /// </summary>
+        private void OnControlHandle(object sender, EventArgs e)
+        {
+            Control control = (Control)sender;
+            control.BeginInvoke(new MethodInvoker(delegate { Reattach(control); }));
+        }
+
+        private void Reattach(Control control)
+        {
+            string text;
+            if (_disposed || control.IsDisposed || !_texts.TryGetValue(control, out text)) return;
+            _tip.SetToolTip(control, "");
+            _tip.SetToolTip(control, text);
+            ComboBox combo = control as ComboBox;
+            if (combo != null && combo.IsHandleCreated) EditHover.Attach(this, combo);
+        }
+
+        /// <summary>
+        /// The typing area of an editable drop-down is a window of its own, which the system tooltip does
+        /// not watch. This shows the drop-down's tip while the pointer is over it.
+        /// </summary>
+        private sealed class EditHover : NativeWindow
+        {
+            private const int WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_KEYDOWN = 0x0100, WM_MOUSELEAVE = 0x02A3, WM_NCDESTROY = 0x0082;
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct TRACKMOUSEEVENT { public int cbSize; public int dwFlags; public IntPtr hwndTrack; public int dwHoverTime; }
+
+            [DllImport("user32.dll")] private static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT track);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+
+            private static readonly Dictionary<IntPtr, EditHover> _attached = new Dictionary<IntPtr, EditHover>();
+
+            private ThemedToolTip _owner;
+            private ComboBox _combo;
+            private bool _over;
+
+            public static void Attach(ThemedToolTip owner, ComboBox combo)
+            {
+                IntPtr edit = FindWindowEx(combo.Handle, IntPtr.Zero, "Edit", null);
+                if (edit == IntPtr.Zero || _attached.ContainsKey(edit)) return;
+                EditHover hover = new EditHover();
+                hover._owner = owner;
+                hover._combo = combo;
+                hover.AssignHandle(edit);
+                _attached[edit] = hover;
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WM_MOUSEMOVE && !_over)
+                {
+                    _over = true;
+                    TRACKMOUSEEVENT track = new TRACKMOUSEEVENT();
+                    track.cbSize = Marshal.SizeOf(typeof(TRACKMOUSEEVENT));
+                    track.dwFlags = 0x00000002;     // TME_LEAVE
+                    track.hwndTrack = Handle;
+                    TrackMouseEvent(ref track);
+                    string text;
+                    if (!_owner._disposed && _owner._texts.TryGetValue(_combo, out text)) _owner.ShowAt(_combo, text, Point.Empty);
+                }
+                else if (m.Msg == WM_MOUSELEAVE || m.Msg == WM_LBUTTONDOWN || m.Msg == WM_KEYDOWN)
+                {
+                    if (m.Msg == WM_MOUSELEAVE) _over = false;
+                    if (!_owner._disposed) _owner.Hide(_combo);
+                }
+                else if (m.Msg == WM_NCDESTROY) _attached.Remove(Handle);
+                base.WndProc(ref m);
+            }
         }
 
         /// <summary>
@@ -219,6 +303,9 @@ namespace PSTerm.Render
 
         public void Dispose()
         {
+            _disposed = true;
+            foreach (Control control in _texts.Keys) control.HandleCreated -= OnControlHandle;
+            _texts.Clear();
             _delay.Stop();
             _delay.Tick -= OnDelayTick;
             _delay.Dispose();

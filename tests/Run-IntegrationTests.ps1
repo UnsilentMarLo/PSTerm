@@ -241,6 +241,27 @@ Test-Case 'paths containing spaces are quoted' {
     Assert-True ($cmd -match '"C:\\my keys\\id_rsa"') "identity file not quoted in: $cmd"
 }
 
+Test-Case 'the key options become ssh options, and ssh reads a certificate path with spaces as one' {
+    $o = New-Object PSTerm.Backends.SshLaunchOptions
+    $o.Host = 'h'; $o.IdentityFile = 'C:\my keys\id_rsa'; $o.CertificateFile = 'C:\my keys\id_rsa-cert.pub'
+    $cmd = [PSTerm.Backends.ConPtyCommands]::BuildSshCommandLine($o)
+    Assert-True ($cmd -notmatch 'IdentitiesOnly|ssh-rsa') "on without being asked for: $cmd"
+    $o.IdentitiesOnly = $true; $o.RsaSha1 = $true
+    $o.ExtraOptions.Add('HostKeyAlgorithms=ssh-ed25519')
+    $cmd = [PSTerm.Backends.ConPtyCommands]::BuildSshCommandLine($o)
+    # What ssh itself makes of that command line (-G prints the settings and connects nowhere).
+    $info = New-Object System.Diagnostics.ProcessStartInfo([PSTerm.Backends.ConPtyCommands]::FindSsh())
+    $info.Arguments = '-G ' + ($cmd -replace '^("[^"]*"|\S+) ', '')
+    $info.UseShellExecute = $false; $info.RedirectStandardOutput = $true; $info.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($info)
+    $read = $process.StandardOutput.ReadToEnd()
+    [void]$process.WaitForExit(10000)
+    Assert-True ($read -match '(?m)^certificatefile C:\\my keys\\id_rsa-cert\.pub\r?$') "certificate: $cmd"
+    Assert-True ($read -match '(?m)^identitiesonly yes') "identities only: $cmd"
+    Assert-True ($read -match '(?m)^pubkeyacceptedalgorithms \S*,ssh-rsa\r?$') "ssh-rsa for logging in: $cmd"
+    Assert-True ($read -match '(?m)^hostkeyalgorithms ssh-ed25519\r?$') 'the connection''s own list did not win'
+}
+
 Test-Case 'the destination follows -- so it can never be read as an option' {
     $o = New-Object PSTerm.Backends.SshLaunchOptions
     $o.Host = 'h'; $o.User = 'u'

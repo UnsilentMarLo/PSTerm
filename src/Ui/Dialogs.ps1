@@ -86,16 +86,77 @@ function Add-PSTermField {
     $Control
 }
 
+function Select-PSTermKeyFile {
+    <# The "open file" window for a key or certificate. Returns the path, or '' when cancelled. #>
+    param($Owner, [string]$Title, [string]$Current = '')
+
+    $dialog = New-Object System.Windows.Forms.OpenFileDialog
+    try {
+        $dialog.Title = $Title
+        # Key files usually have no extension, so everything is shown.
+        $dialog.Filter = 'All files (*.*)|*.*'
+        $folder = ''
+        if ($Current -and [System.IO.Path]::IsPathRooted($Current)) { $folder = [System.IO.Path]::GetDirectoryName($Current) }
+        if (-not $folder -or -not (Test-Path -LiteralPath $folder)) { $folder = Join-Path $env:USERPROFILE '.ssh' }
+        if (Test-Path -LiteralPath $folder) { $dialog.InitialDirectory = $folder }
+        if ($dialog.ShowDialog($Owner) -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.FileName } else { '' }
+    }
+    finally { $dialog.Dispose() }
+}
+
 function Hide-PSTermField {
     <#
     .SYNOPSIS
-        Hide a field and its label, for the folder-defaults view of the editor.
+        Hide a field and its label (or show them again).
     #>
-    param($Grid, $Control)
+    param($Grid, $Control, [switch]$Show)
     $position = $Grid.GetPositionFromControl($Control)
     $label = $Grid.GetControlFromPosition(0, $position.Row)
-    if ($label) { $label.Visible = $false }
-    $Control.Visible = $false
+    if ($label) { $label.Visible = [bool]$Show }
+    $Control.Visible = [bool]$Show
+}
+
+function New-PSTermPickRow {
+    <#
+    .SYNOPSIS
+        A text box or drop-down with a button beside it, as one field. The input is on the .Tag of the
+        returned panel.
+    #>
+    param([Parameter(Mandatory)]$Control, [Parameter(Mandatory)][string]$Button)
+
+    $font = New-PSTermFont
+    $panel = New-Object System.Windows.Forms.TableLayoutPanel
+    $panel.ColumnCount = 2
+    $panel.RowCount = 1
+    $panel.Margin = New-Object System.Windows.Forms.Padding(0)
+    if ($Control -is [PSTerm.Render.ThemedComboBox]) {
+        $Control.ItemHeight = [int]($font.Height * 1.25)
+        $height = $Control.ItemHeight + 6
+    }
+    else {
+        $probe = New-Object System.Windows.Forms.TextBox
+        $probe.Font = $font
+        $height = $probe.PreferredHeight
+        $probe.Dispose()
+        $Control.AutoSize = $false    # so it fills the row instead of centring at its own height
+    }
+    $panel.Height = $height
+    [void]$panel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
+    [void]$panel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+    [void]$panel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
+    $Control.Dock = 'Fill'
+    $Control.Margin = New-Object System.Windows.Forms.Padding(0, 0, 4, 0)
+
+    $press = New-Object System.Windows.Forms.Button
+    $press.Text = $Button
+    $press.Dock = 'Fill'
+    $press.Width = [System.Windows.Forms.TextRenderer]::MeasureText($Button, $font).Width + [int]($font.Height * 1.5)
+    $press.Margin = New-Object System.Windows.Forms.Padding(0)
+    $panel.Controls.Add($Control, 0, 0)
+    $panel.Controls.Add($press, 1, 0)
+    $panel.Tag = $Control
+    $font.Dispose()
+    $panel
 }
 
 function New-PSTermTextField { param([string]$Value = '')
@@ -153,10 +214,13 @@ function Get-PSTermEditorValues {
     $parts = Split-PSTermSshOptions -Options $p.ssh.extraOptions
     $preset = Get-PSTermProfilePreset -Profile $p
     $credential = Get-PSTermCredentialById -Store $Store -Id ([string]$p.autoEnable.credentialId)
+    $phrase = Get-PSTermCredentialById -Store $Store -Id ([string]$p.ssh.passphraseCredentialId)
     @{
         type = [string]$p.type
         device = [string](@($DriverList | Where-Object { $_.Name -eq $preset } | Select-Object -First 1 | ForEach-Object { $_.Description }))
         sshPort = [string]$p.ssh.port; sshKey = [string]$p.ssh.identityFile; sshJump = [string]$p.ssh.proxyJump
+        advCert = [string]$p.ssh.certificateFile; advOnly = [string][bool]$p.ssh.identitiesOnly; advRsa = [string][bool]$p.ssh.rsaSha1
+        advPassphrase = $(if ($phrase) { [string]$phrase.name } else { '(ask me)' })
         sshKeepAlive = [string]$p.ssh.keepAliveSeconds; sshAgent = [string][bool]$p.ssh.forwardAgent
         sshCompress = [string][bool]$p.ssh.compression; sshLegacy = [string][bool]$p.ssh.allowLegacyAlgorithms
         sshReconnect = [string][bool]$p.autoReconnect; telnetReconnect = [string][bool]$p.autoReconnect
@@ -171,7 +235,10 @@ function Get-PSTermEditorValues {
         advPubkey = [string]$parts.Algorithms['PubkeyAcceptedAlgorithms']; advCiphers = [string]$parts.Algorithms['Ciphers']
         advMacs = [string]$parts.Algorithms['MACs']; advOther = (@($parts.Other) -join "`n"); advCommand = [string]$p.ssh.remoteCommand
         termEncoding = [string]$p.terminal.encoding; termBackspace = [string]$p.terminal.backspace
-        termFunctionKeys = [string]$p.terminal.functionKeys; termTheme = [string]$p.terminal.theme
+        termFunctionKeys = [string]$p.terminal.functionKeys
+        termScheme = $(if ($p.terminal.scheme) { [string]$p.terminal.scheme } elseif ($p.terminal.theme -eq 'Light') { 'Light' } else { '(default)' })
+        termFore = [string]$p.terminal.foreground; termBack = [string]$p.terminal.background; termCursor = [string]$p.terminal.cursor
+        termHighlight = $(if ($p.terminal.highlight) { [string]$p.terminal.highlight } else { '(default)' })
         termFont = [string]$p.terminal.fontFamily; termFontSize = [string]$p.terminal.fontSize
         termScrollback = [string]$p.terminal.scrollback; termAltEscape = [string][bool]$p.terminal.altSendsEscape
         termCtrlC = [string][bool]$p.terminal.ctrlCAbort
@@ -187,6 +254,7 @@ function Get-PSTermEditorValues {
 function Get-PSTermEditorText {
     <# What a field of the editor holds, in the same writing as Get-PSTermEditorValues. #>
     param([Parameter(Mandatory)]$Control)
+    if ($Control -is [System.Windows.Forms.TableLayoutPanel]) { $Control = $Control.Tag }    # a field with a button beside it
     if ($Control -is [System.Windows.Forms.CheckBox]) { return [string][bool]$Control.Checked }
     if ($Control -is [System.Windows.Forms.ComboBox]) {
         if ([string]$Control.DropDownStyle -eq 'DropDown') { return $Control.Text.Trim() }
@@ -216,6 +284,8 @@ function New-PSTermFolderMarks {
         # key -> @(grid, control); keys as in Get-PSTermEditorValues.
         [Parameter(Mandatory)][hashtable]$Fields,
         $UserBox, $PasswordPanels, [Parameter(Mandatory)]$TrustBox, [bool]$OwnTrust,
+        # The "Saved login" drop-downs, one beside each password.
+        $LoginBoxes = @(),
         $FolderBox,
         # Editing the settings of this folder: only what it takes from the folders above is marked.
         [string]$FolderModePath = '',
@@ -223,7 +293,7 @@ function New-PSTermFolderMarks {
     )
 
     $marks = @{
-        State = $State; Theme = $Theme; Tips = $Tips; Fields = $Fields; UserBox = $UserBox; PasswordPanels = @($PasswordPanels)
+        State = $State; Theme = $Theme; Tips = $Tips; Fields = $Fields; UserBox = $UserBox; PasswordPanels = @($PasswordPanels); LoginBoxes = @($LoginBoxes)
         TrustBox = $TrustBox; OwnTrust = $OwnTrust; FolderBox = $FolderBox; FolderModePath = $FolderModePath; Hint = $Hint
         DriverList = $DriverList; Factory = (Get-PSTermEditorValues -Profile (New-PSTermProfile) -Store $State.Store -DriverList $DriverList)
         Labels = @{}; Grids = @{}; Busy = $false; Width = 0
@@ -251,7 +321,7 @@ function New-PSTermFolderMarks {
     }
 
     $changed = { Update-PSTermFolderMarks -Marks $marks }.GetNewClosure()
-    $watch = @($Fields.Values | ForEach-Object { $_[1] }) + @($UserBox, $TrustBox, $FolderBox) + @($marks.PasswordPanels | ForEach-Object { $_.Tag })
+    $watch = @($Fields.Values | ForEach-Object { if ($_[1] -is [System.Windows.Forms.TableLayoutPanel]) { $_[1].Tag } else { $_[1] } }) + @($UserBox, $TrustBox, $FolderBox) + @($marks.PasswordPanels | ForEach-Object { $_.Tag }) + $marks.LoginBoxes
     foreach ($control in ($watch | Where-Object { $_ })) {
         if ($control -is [System.Windows.Forms.CheckBox]) { $control.Add_CheckedChanged($changed) }
         else {
@@ -288,16 +358,33 @@ function Update-PSTermFolderMarks {
         $defaults = if ($settingsPath) { (Get-PSTermFolderRecord -Store $store -Path $settingsPath).defaults } else { $null }
         $trustPath = Get-PSTermHostKeyTrustFolder -Store $store -Path $path
         $ownUser = if ($Marks.UserBox) { $Marks.UserBox.Text.Trim() } else { '' }
+        # A saved login picked here takes the place of the typed fields.
+        $picked = if ($Marks.LoginBoxes.Count) { [string]$Marks.LoginBoxes[0].SelectedItem } else { '' }
+        $own = @($store.credentials) | Where-Object { $_.name -eq $picked } | Select-Object -First 1
+        if ($own -and $own.username) { $ownUser = [string]$own.username }
         $login = Get-PSTermFolderLogin -Store $store -Path $path -User $ownUser -Inherited:$folderMode
 
-        foreach ($style in $Marks.Grids.Values) { $style.Width = $(if ($defaults -or $trustPath -or $login.User -or $login.CredentialKey) { $Marks.Width } else { 0 }) }
+        $looks = (Get-PSTermTerminalLook -Store $store -Profile ([pscustomobject]@{ folder = $path; terminal = $null })).From.Count -gt 0
+        foreach ($style in $Marks.Grids.Values) { $style.Width = $(if ($defaults -or $trustPath -or $login.User -or $login.CredentialKey -or $looks) { $Marks.Width } else { 0 }) }
 
         # Values a new connection copies from the folder. Only what the folder's settings actually set counts.
         $theirs = if ($defaults) { Get-PSTermEditorValues -Profile $defaults -Store $store -DriverList $Marks.DriverList } else { $null }
-        foreach ($key in @($Marks.Fields.Keys)) {
+        $followedFolder = ''
+        foreach ($key in @($Marks.Fields.Keys | Where-Object { $_ -notin @('termScheme', 'termFore', 'termBack', 'termCursor', 'termHighlight') })) {
             $same = $false
             if ($theirs -and [string]$theirs[$key] -cne [string]$Marks.Factory[$key]) { $same = (Get-PSTermEditorText -Control $Marks.Fields[$key][1]) -ceq [string]$theirs[$key] }
             Set-PSTermFolderMark -Marks $Marks -Key $key -Folder $(if ($same) { $settingsPath } else { '' })
+        }
+
+        # Colours and highlighting follow the folders while the connection sets nothing.
+        $nothing = [pscustomobject]@{ folder = $path; terminal = $null }
+        $followed = (Get-PSTermTerminalLook -Store $store -Profile $nothing).From
+        foreach ($pair in @(@('termScheme', 'Scheme', '(default)'), @('termFore', 'Foreground', ''), @('termBack', 'Background', ''), @('termCursor', 'Cursor', ''), @('termHighlight', 'Highlight', '(default)'))) {
+            if (-not $Marks.Fields.ContainsKey($pair[0])) { continue }
+            $unset = (Get-PSTermEditorText -Control $Marks.Fields[$pair[0]][1]) -ceq $pair[2]
+            $folder = $(if ($unset -and $followed.ContainsKey($pair[1])) { [string]$followed[$pair[1]] } else { '' })
+            Set-PSTermFolderMark -Marks $Marks -Key $pair[0] -Live -Folder $folder
+            if ($folder) { $followedFolder = $folder }
         }
 
         # Accepting new host keys: on for as long as a folder says so.
@@ -312,7 +399,7 @@ function Update-PSTermFolderMarks {
 
         # The user name and the password follow the folders for as long as nothing nearer sets them.
         $userFollows = [bool]($login.User -and -not $ownUser)
-        $userSame = [bool](-not $folderMode -and $login.User -and $ownUser -ceq $login.User)
+        $userSame = [bool](-not $folderMode -and -not $own -and $login.User -and $ownUser -ceq $login.User)
         $userFrom = $(if ($userFollows -or $userSame) { $login.UserFolder } else { '' })
         Set-PSTermFolderMark -Marks $Marks -Key 'sshUser' -Live:$userFollows -Folder $userFrom
         if ($Marks.UserBox) { [PSTerm.Render.NativeTheme]::SetCueBanner($Marks.UserBox, $(if ($userFollows) { $login.User } else { '' })) }
@@ -320,14 +407,14 @@ function Update-PSTermFolderMarks {
         $passwordFrom = ''
         $n = 0
         foreach ($panel in $Marks.PasswordPanels) {
-            $uses = [bool]($login.CredentialKey -and -not $panel.Tag.Text)
+            $uses = [bool]($login.CredentialKey -and -not $own -and -not $panel.Tag.Text)
             if ($uses) { $passwordFrom = $login.PasswordFolder }
             Set-PSTermFolderMark -Marks $Marks -Key "password$n" -Live -Folder $(if ($uses) { $login.PasswordFolder } else { '' })
-            [PSTerm.Render.NativeTheme]::SetCueBanner($panel.Tag, $(if ($uses) { 'saved in the folder' } else { '' }))
+            [PSTerm.Render.NativeTheme]::SetCueBanner($panel.Tag, $(if (-not $uses) { '' } elseif ($login.Credential) { "from the saved login '$($login.Credential)'" } else { 'saved in the folder' }))
             $n++
         }
 
-        $names = @(@($settingsPath, $trustPath, $userFrom, $passwordFrom) | Where-Object { $_ } | Select-Object -Unique | ForEach-Object { "'$_'" })
+        $names = @(@($settingsPath, $trustPath, $userFrom, $passwordFrom, $followedFolder) | Where-Object { $_ } | Select-Object -Unique | ForEach-Object { "'$_'" })
         $Marks.Hint.Visible = ($names.Count -gt 0)
         if ($names.Count -gt 0) {
             $from = if ($names.Count -eq 1) { "the folder $($names[0])" } else { "the folders $($names[0..($names.Count - 2)] -join ', ') and $($names[-1])" }
@@ -386,6 +473,9 @@ function Invoke-PSTermEditProfile {
 
     $secretKey = if ($FolderMode) { "folder:$FolderPath" } else { "profile:$($Profile.id)" }
     $existingSecret = if ($Profile.credentialKey) { Get-PSTermSecret -Root $State.Root -Key ([string]$Profile.credentialKey) } else { $null }
+    $unreadableTip = if ($Profile.credentialKey -and (Test-PSTermSecretUnreadable -Root $State.Root -Key ([string]$Profile.credentialKey))) {
+        ' A password is saved, but this PC cannot read it (see Menu > Master password). Left empty, it is kept.'
+    } else { '' }
 
     $tips = New-Object PSTerm.Render.ThemedToolTip
     $tips.Apply((New-PSTermControlTheme -Theme $theme))
@@ -425,11 +515,22 @@ function Invoke-PSTermEditProfile {
     # ---- per-transport panels ------------------------------------------
     $sshGrid = New-PSTermFieldGrid
     $sshHost     = Add-PSTermField $sshGrid 'Host'          (New-PSTermTextField $Profile.ssh.host) $theme -Tip 'The device''s IP address or host name.'
+    $loginNames = @('(none)') + @(@($State.Store.credentials) | ForEach-Object { [string]$_.name })
+    $currentLogin = Get-PSTermCredentialById -Store $State.Store -Id ([string]$Profile.loginCredentialId)
+    $loginValue = if ($currentLogin) { [string]$currentLogin.name } else { '(none)' }
+    $loginTip = 'A saved credential to log in with: it gives the user name and password, and changing it under Credentials changes it everywhere it is used. (none): the fields below, or what the folder sets.'
+    $sshLoginRow = New-PSTermPickRow -Control (New-PSTermComboField -Items $loginNames -Value $loginValue) -Button 'Manage...'
+    [void](Add-PSTermField $sshGrid 'Saved login' $sshLoginRow $theme -Tip $loginTip)
+    $sshLogin = $sshLoginRow.Tag
+    $sshLogin.AccessibleName = 'Saved login'
     $sshUser     = Add-PSTermField $sshGrid 'Username'      (New-PSTermTextField $Profile.ssh.user) $theme -Tip 'The account to log in as. If left empty PSTerm asks when you connect - it never silently uses your Windows user name.'
-    $sshPasswordPanel = New-PSTermPasswordField -Value ([string]$existingSecret)
-    $sshPassword = Add-PSTermField $sshGrid 'Password' $sshPasswordPanel $theme -Tip 'Typed automatically at the password prompt. Stored encrypted for your Windows account, never in the connection file. Leave empty to type it yourself.'
+    $sshPasswordPanel = New-PSTermPasswordField -Value ([string]$existingSecret) -Tips $tips
+    $sshPassword = Add-PSTermField $sshGrid 'Password' $sshPasswordPanel $theme -Tip "Typed automatically at the password prompt. Stored encrypted, never in the connection file. Leave empty to type it yourself.$unreadableTip"
     $sshPort     = Add-PSTermField $sshGrid 'Port'          (New-PSTermTextField $Profile.ssh.port) $theme -Tip 'The SSH port, normally 22.'
-    $sshKey      = Add-PSTermField $sshGrid 'Key file'      (New-PSTermTextField $Profile.ssh.identityFile) $theme -Tip 'Path to a private key to log in with instead of a password.'
+    $sshKeyRow = New-PSTermPickRow -Control (New-PSTermTextField $Profile.ssh.identityFile) -Button 'Browse...'
+    [void](Add-PSTermField $sshGrid 'Key file' $sshKeyRow $theme -Tip 'Path to a private key to log in with instead of a password (OpenSSH format, not PuTTY''s .ppk). More about keys is on the SSH advanced page.')
+    $sshKey = $sshKeyRow.Tag
+    $sshKey.AccessibleName = 'Key file'
     $sshJump     = Add-PSTermField $sshGrid 'Jump host'     (New-PSTermTextField $Profile.ssh.proxyJump) $theme -Tip 'Reach the device through another SSH host, as user@host[:port].'
     $sshKeepAlive= Add-PSTermField $sshGrid 'Keep-alive (s)'(New-PSTermTextField $Profile.ssh.keepAliveSeconds) $theme -Tip 'Send a keep-alive this often so idle sessions are not dropped. 0 turns it off.'
     $sshAccept   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Accept new host keys automatically' ([bool]$Profile.ssh.autoAcceptHostKey)) $theme -Tip "Trust a device's host key the first time without asking. A key that later CHANGES is still refused, because that is what a man-in-the-middle looks like. Switched on for a folder, it holds for every connection in it and in its subfolders."
@@ -442,8 +543,12 @@ function Invoke-PSTermEditProfile {
     $telnetGrid = New-PSTermFieldGrid
     $telnetHost = Add-PSTermField $telnetGrid 'Host' (New-PSTermTextField $Profile.telnet.host) $theme -Tip 'The device''s IP address or host name.'
     $telnetPort = Add-PSTermField $telnetGrid 'Port' (New-PSTermTextField $Profile.telnet.port) $theme -Tip 'The Telnet port, normally 23.'
-    $telnetPasswordPanel = New-PSTermPasswordField -Value ([string]$existingSecret)
-    $telnetPassword = Add-PSTermField $telnetGrid 'Password' $telnetPasswordPanel $theme -Tip 'Typed automatically at the password prompt. Stored encrypted for your Windows account.'
+    $telnetLoginRow = New-PSTermPickRow -Control (New-PSTermComboField -Items $loginNames -Value $loginValue) -Button 'Manage...'
+    [void](Add-PSTermField $telnetGrid 'Saved login' $telnetLoginRow $theme -Tip $loginTip)
+    $telnetLogin = $telnetLoginRow.Tag
+    $telnetLogin.AccessibleName = 'Saved login'
+    $telnetPasswordPanel = New-PSTermPasswordField -Value ([string]$existingSecret) -Tips $tips
+    $telnetPassword = Add-PSTermField $telnetGrid 'Password' $telnetPasswordPanel $theme -Tip "Typed automatically at the password prompt. Stored encrypted.$unreadableTip"
     $telnetType = Add-PSTermField $telnetGrid 'Terminal type' (New-PSTermComboField -Items @('xterm-256color', 'xterm', 'vt220', 'vt100', 'ansi', 'linux') -Value $Profile.telnet.terminalType -Editable) $theme -Tip 'The terminal type announced to the device.'
     $telnetNeg  = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Negotiate options actively (recommended)' ([bool]$Profile.telnet.activeNegotiation)) $theme -Tip 'Offer the standard Telnet options up front. Devices that skip this tend to echo wrongly or ignore the window size.'
     $telnetBin  = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Request 8-bit binary mode (needed for UTF-8)' ([bool]$Profile.telnet.binary)) $theme -Tip 'Ask for 8-bit clean transmission, needed for anything outside plain ASCII.'
@@ -452,8 +557,8 @@ function Invoke-PSTermEditProfile {
     $telnetReconnect = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, up to five times. It does not try again after a refused login or after you log out.'
 
     $serialGrid = New-PSTermFieldGrid
-    $serialPorts = @([PSTerm.Backends.SerialBackend]::GetPortNames())
-    $serialPort = Add-PSTermField $serialGrid 'COM port' (New-PSTermComboField -Items $serialPorts -Value $Profile.serial.portName -Editable) $theme -Tip 'The COM port the console cable is on.'
+    $serialPorts = @($script:PSTermAutoPortText) + @([PSTerm.Backends.SerialBackend]::GetPortNames())
+    $serialPort = Add-PSTermField $serialGrid 'COM port' (New-PSTermComboField -Items $serialPorts -Value (Get-PSTermPortText -Name $Profile.serial.portName) -Editable) $theme -Tip "The COM port the console cable is on. '$($script:PSTermAutoPortText)' takes whichever adapter is plugged in when you connect, and waits for one if there is none, so the connection keeps working when the port number changes."
     $serialBaud = Add-PSTermField $serialGrid 'Baud rate' (New-PSTermComboField -Items @('300','1200','2400','4800','9600','19200','38400','57600','115200','230400','460800','921600') -Value ([string]$Profile.serial.baudRate) -Editable) $theme -Tip 'The line speed. Cisco consoles use 9600.'
     $serialData = Add-PSTermField $serialGrid 'Data bits' (New-PSTermComboField -Items @('5','6','7','8') -Value ([string]$Profile.serial.dataBits)) $theme -Tip 'Almost always 8.'
     $serialParity = Add-PSTermField $serialGrid 'Parity' (New-PSTermComboField -Items ([enum]::GetNames([System.IO.Ports.Parity])) -Value ([string]$Profile.serial.parity)) $theme -Tip 'Almost always None.'
@@ -470,6 +575,14 @@ function Invoke-PSTermEditProfile {
     # ---- ssh advanced -------------------------------------------------------
     $parts = Split-PSTermSshOptions -Options $Profile.ssh.extraOptions
     $advGrid = New-PSTermFieldGrid
+    $advCertRow = New-PSTermPickRow -Control (New-PSTermTextField ([string]$Profile.ssh.certificateFile)) -Button 'Browse...'
+    [void](Add-PSTermField $advGrid 'Certificate file' $advCertRow $theme -Tip 'CertificateFile: the signed certificate that belongs to the key file, where your servers use SSH certificates. Usually empty; ssh finds a <key>-cert.pub beside the key by itself.')
+    $advCert = $advCertRow.Tag
+    $advCert.AccessibleName = 'Certificate file'
+    $phraseNow = Get-PSTermCredentialById -Store $State.Store -Id ([string]$Profile.ssh.passphraseCredentialId)
+    $advPassphrase = Add-PSTermField $advGrid 'Key passphrase' (New-PSTermComboField -Items (@('(ask me)') + @(@($State.Store.credentials) | ForEach-Object { [string]$_.name })) -Value $(if ($phraseNow) { [string]$phraseNow.name } else { '(ask me)' })) $theme -Tip 'For a key file protected by a passphrase: the saved credential whose password is that passphrase. (ask me): you type it when ssh asks.'
+    $advOnly = Add-PSTermField $advGrid '' (New-PSTermCheckField 'Offer only this key' ([bool]$Profile.ssh.identitiesOnly)) $theme -Tip 'IdentitiesOnly: do not also try the keys of the SSH agent and your .ssh folder. Needed where a device gives up after a few wrong keys ("Too many authentication failures").'
+    $advRsa = Add-PSTermField $advGrid '' (New-PSTermCheckField 'Allow RSA with SHA-1 (ssh-rsa), for older devices' ([bool]$Profile.ssh.rsaSha1)) $theme -Tip 'For devices that only know the old ssh-rsa signatures, for logging in and for their host key ("no matching host key type found", or a key that is refused although it is installed). Narrower than allowing all legacy algorithms.'
     $advKex     = Add-PSTermField $advGrid 'Key exchange' (New-PSTermTextField ([string]$parts.Algorithms['KexAlgorithms'])) $theme -Tip 'KexAlgorithms. Start with + to add to what ssh offers by default, for example +diffie-hellman-group14-sha1. Leave empty for the defaults.'
     $advHostKey = Add-PSTermField $advGrid 'Host key types' (New-PSTermTextField ([string]$parts.Algorithms['HostKeyAlgorithms'])) $theme -Tip 'HostKeyAlgorithms, the kinds of host key ssh will accept, for example +ssh-rsa. Leave empty for the defaults.'
     $advPubkey  = Add-PSTermField $advGrid 'Login key types' (New-PSTermTextField ([string]$parts.Algorithms['PubkeyAcceptedAlgorithms'])) $theme -Tip 'PubkeyAcceptedAlgorithms, the kinds of key you may log in with, for example +ssh-rsa for a device that does not know SHA-2 signatures. Leave empty for the defaults.'
@@ -499,7 +612,30 @@ function Invoke-PSTermEditProfile {
     $termEncoding = Add-PSTermField $termGrid 'Encoding' (New-PSTermComboField -Items @('Utf8','Latin1','Ascii','Oem') -Value ([string]$Profile.terminal.encoding)) $theme -Tip 'How bytes from the device become text. Utf8 suits nearly everything; use Latin1 or Oem for older equipment that draws boxes.'
     $termBackspace = Add-PSTermField $termGrid 'Backspace sends' (New-PSTermComboField -Items @('Delete','Backspace') -Value ([string]$Profile.terminal.backspace)) $theme -Tip 'The code the Backspace key sends. If it prints ^H or ~ on a device, switch it.'
     $termFunctionKeys = Add-PSTermField $termGrid 'Function keys' (New-PSTermComboField -Items @('Xterm','Vt220','LinuxConsole') -Value ([string]$Profile.terminal.functionKeys)) $theme -Tip 'Which escape sequences F1-F12 send.'
-    $termTheme = Add-PSTermField $termGrid 'Colours' (New-PSTermComboField -Items @('Dark','Light') -Value ([string]$Profile.terminal.theme)) $theme -Tip 'The colour scheme of the terminal itself.'
+    $ownValues = Get-PSTermEditorValues -Profile $Profile -Store $State.Store -DriverList $driverList
+    $termScheme = Add-PSTermField $termGrid 'Colour scheme' (New-PSTermComboField -Items (@('(default)') + @(Get-PSTermTerminalSchemeNames)) -Value $ownValues.termScheme) $theme -Tip 'The colours of the terminal. (default): the folder''s, else the one in Menu > Colours (Dark when nothing is set). A folder''s colours apply to every connection in it that picks none.'
+    $colourRows = @{}
+    foreach ($entry in @(
+            @('termFore', 'Text colour', $ownValues.termFore, 'The colour of ordinary text, as #RRGGBB. Empty: the scheme''s.'),
+            @('termBack', 'Background colour', $ownValues.termBack, 'The terminal''s background, as #RRGGBB. Empty: the scheme''s. A red-tinted one for production devices is a cheap safeguard.'),
+            @('termCursor', 'Cursor colour', $ownValues.termCursor, 'The colour of the cursor, as #RRGGBB. Empty: the scheme''s.'))) {
+        $row = New-PSTermPickRow -Control (New-PSTermTextField ([string]$entry[2])) -Button 'Pick...'
+        [void](Add-PSTermField $termGrid $entry[1] $row $theme -Tip $entry[3])
+        $row.Tag.AccessibleName = $entry[1]
+        $colourRows[$entry[0]] = $row
+    }
+    $termFore = $colourRows.termFore.Tag; $termBack = $colourRows.termBack.Tag; $termCursor = $colourRows.termCursor.Tag
+    $termPreview = New-Object System.Windows.Forms.Label
+    $termPreview.AutoSize = $false
+    $termPreview.Dock = 'Fill'
+    $termPreview.TextAlign = 'MiddleLeft'
+    $termPreview.Height = [int](52 * $scale)
+    $termPreview.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 4)
+    $termPreview.Padding = New-Object System.Windows.Forms.Padding([int](8 * $scale), 0, 0, 0)
+    $termPreview.Text = "sw1# show ip interface brief`r`nGigabitEthernet0/1   up   up   _"
+    $termPreview.Font = New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)
+    [void](Add-PSTermField $termGrid 'Preview' $termPreview $theme)
+    $termHighlight = Add-PSTermField $termGrid 'Highlight keywords' (New-PSTermComboField -Items @('(default)', 'On', 'Off') -Value $ownValues.termHighlight) $theme -Tip 'Paint words such as down, err-disabled and % Invalid input in colour. (default): the folder''s choice, else the one in Settings.'
     $termFont = Add-PSTermField $termGrid 'Font' (New-PSTermComboField -Items (Get-PSTermAvailableMonospaceFonts) -Value ([string]$Profile.terminal.fontFamily) -Editable) $theme -Tip 'A fixed-width font for the terminal.'
     $termFontSize = Add-PSTermField $termGrid 'Font size' (New-PSTermTextField $Profile.terminal.fontSize) $theme -Tip 'Font size in points.'
     $termScrollback = Add-PSTermField $termGrid 'Scrollback lines' (New-PSTermTextField $Profile.terminal.scrollback) $theme -Tip 'How many lines are kept to scroll back through.'
@@ -532,19 +668,19 @@ function Invoke-PSTermEditProfile {
     $autoBox.AcceptsReturn = $true
     $autoBox.Height = [int](110 * $scale)
     $autoBox.Text = (@($Profile.autoInput) -join "`r`n")
-    [void](Add-PSTermField $autoGrid 'Send after connecting' $autoBox $theme -Tip 'Commands typed for you once connected, one per line, with a short pause between each. Do not put passwords here: use the Password field or a quick credential.')
+    [void](Add-PSTermField $autoGrid 'Send after connecting' $autoBox $theme -Tip 'Commands typed for you once connected, one per line, with a short pause between each. Do not put passwords here: use the Password field or a saved credential.')
 
     $autoHint = New-PSTermLabel -Text 'One command per line, sent with a short pause between each. Do not put passwords here: this file is not encrypted.' -Theme $theme
     $autoHint.ForeColor = $theme.Warning
     $autoHint.MaximumSize = New-Object System.Drawing.Size([int](500 * $scale), 0)
 
     $enableGrid = New-PSTermFieldGrid
-    $enableOn = Add-PSTermField $enableGrid '' (New-PSTermCheckField 'Enter privileged mode after login (Cisco "enable")' ([bool]$Profile.autoEnable.enabled)) $theme -Tip 'When the device shows its user prompt (ending in >), send the enable command and answer the password prompt with a quick credential.'
+    $enableOn = Add-PSTermField $enableGrid '' (New-PSTermCheckField 'Enter privileged mode after login (Cisco "enable")' ([bool]$Profile.autoEnable.enabled)) $theme -Tip 'When the device shows its user prompt (ending in >), send the enable command and answer the password prompt with a saved credential.'
     $enableCmd = Add-PSTermField $enableGrid 'Command' (New-PSTermTextField $Profile.autoEnable.command) $theme -Tip 'The command that enters privileged mode, normally enable.'
     $enableDelay = Add-PSTermField $enableGrid 'Delay (ms)' (New-PSTermTextField $Profile.autoEnable.delayMs) $theme -Tip 'How long to wait after the prompt appears before sending the command. Raise it for slow devices.'
-    $credNames = @('(none)') + @(@($State.Store.credentials) | ForEach-Object { [string]$_.name })
+    $credNames = $loginNames
     $currentCred = Get-PSTermCredentialById -Store $State.Store -Id ([string]$Profile.autoEnable.credentialId)
-    $enableCred = Add-PSTermField $enableGrid 'Credential' (New-PSTermComboField -Items $credNames -Value $(if ($currentCred) { [string]$currentCred.name } else { '(none)' })) $theme -Tip 'The quick credential whose secret answers the enable password prompt. Manage them with Credentials on the toolbar.'
+    $enableCred = Add-PSTermField $enableGrid 'Credential' (New-PSTermComboField -Items $credNames -Value $(if ($currentCred) { [string]$currentCred.name } else { '(none)' })) $theme -Tip 'The saved credential whose password answers the enable prompt. Manage them with Credentials on the toolbar.'
     $enableUser = Add-PSTermField $enableGrid '' (New-PSTermCheckField 'The credential has a user name that is asked for first' ([bool]$Profile.autoEnable.useUsername)) $theme -Tip 'Tick this when the device asks for a user name before the enable password. Leave it off for the usual password-only enable.'
     $manageCreds = New-Object System.Windows.Forms.Button
     $manageCreds.Text = 'Manage credentials...'
@@ -684,9 +820,33 @@ function Invoke-PSTermEditProfile {
 
     Set-PSTermFormTheme -Control $dialog -Theme $theme
 
+    # A saved login replaces the typed user name and password. The SSH and Telnet pages share the choice.
+    $applyLogin = {
+        param($source)
+        $name = [string]$source.SelectedItem
+        foreach ($box in @($sshLogin, $telnetLogin)) { if ([string]$box.SelectedItem -ne $name -and $box.Items.Contains($name)) { $box.SelectedItem = $name } }
+        $picked = @($State.Store.credentials) | Where-Object { $_.name -eq $name } | Select-Object -First 1
+        Hide-PSTermField -Grid $sshGrid -Control $sshUser -Show:(-not ($picked -and $picked.username))
+        Hide-PSTermField -Grid $sshGrid -Control $sshPasswordPanel -Show:(-not $picked)
+        Hide-PSTermField -Grid $telnetGrid -Control $telnetPasswordPanel -Show:(-not $picked)
+    }.GetNewClosure()
+    foreach ($box in @($sshLogin, $telnetLogin)) { $box.Add_SelectedIndexChanged({ param($sender, $e) & $applyLogin $sender }.GetNewClosure()) }
+    foreach ($row in @($sshLoginRow, $telnetLoginRow)) {
+        $tips.SetTip($row.Controls[1], 'Add or change the saved credentials.')
+        $row.Controls[1].Add_Click({
+            Show-PSTermCredentialManager -State $State
+            $keep = [string]$sshLogin.SelectedItem
+            foreach ($box in @($sshLogin, $telnetLogin)) {
+                $box.Items.Clear()
+                foreach ($n in (@('(none)') + @(@($State.Store.credentials) | ForEach-Object { [string]$_.name }))) { [void]$box.Items.Add($n) }
+                $box.SelectedItem = $(if ($box.Items.Contains($keep)) { $keep } else { '(none)' })
+            }
+        }.GetNewClosure())
+    }
+
     $markFields = @{
         type = @($general, $typeBox); device = @($general, $presetBox)
-        sshPort = @($sshGrid, $sshPort); sshKey = @($sshGrid, $sshKey); sshJump = @($sshGrid, $sshJump); sshKeepAlive = @($sshGrid, $sshKeepAlive)
+        sshPort = @($sshGrid, $sshPort); sshKey = @($sshGrid, $sshKeyRow); sshJump = @($sshGrid, $sshJump); sshKeepAlive = @($sshGrid, $sshKeepAlive)
         sshAgent = @($sshGrid, $sshAgent); sshCompress = @($sshGrid, $sshCompress); sshLegacy = @($sshGrid, $sshLegacy); sshReconnect = @($sshGrid, $sshReconnect)
         telnetPort = @($telnetGrid, $telnetPort); telnetType = @($telnetGrid, $telnetType); telnetNeg = @($telnetGrid, $telnetNeg)
         telnetBin = @($telnetGrid, $telnetBin); telnetKeep = @($telnetGrid, $telnetKeep); telnetReconnect = @($telnetGrid, $telnetReconnect)
@@ -694,10 +854,12 @@ function Invoke-PSTermEditProfile {
         serialStop = @($serialGrid, $serialStop); serialFlow = @($serialGrid, $serialFlow); serialDtr = @($serialGrid, $serialDtr)
         serialRts = @($serialGrid, $serialRts); serialReconnect = @($serialGrid, $serialReconnect)
         shellDir = @($shellGrid, $shellDir)
+        advCert = @($advGrid, $advCertRow); advPassphrase = @($advGrid, $advPassphrase); advOnly = @($advGrid, $advOnly); advRsa = @($advGrid, $advRsa)
         advKex = @($advGrid, $advKex); advHostKey = @($advGrid, $advHostKey); advPubkey = @($advGrid, $advPubkey)
         advCiphers = @($advGrid, $advCiphers); advMacs = @($advGrid, $advMacs); advOther = @($advGrid, $advOther); advCommand = @($advGrid, $advCommand)
         termEncoding = @($termGrid, $termEncoding); termBackspace = @($termGrid, $termBackspace); termFunctionKeys = @($termGrid, $termFunctionKeys)
-        termTheme = @($termGrid, $termTheme); termFont = @($termGrid, $termFont); termFontSize = @($termGrid, $termFontSize)
+        termScheme = @($termGrid, $termScheme); termFore = @($termGrid, $colourRows.termFore); termBack = @($termGrid, $colourRows.termBack)
+        termCursor = @($termGrid, $colourRows.termCursor); termHighlight = @($termGrid, $termHighlight); termFont = @($termGrid, $termFont); termFontSize = @($termGrid, $termFontSize)
         termScrollback = @($termGrid, $termScrollback); termAltEscape = @($termGrid, $termAltEscape); termCtrlC = @($termGrid, $termCtrlC)
         logEnabled = @($logGrid, $logEnabled); logPath = @($logGrid, $logPath); logFormat = @($logGrid, $logFormat); logInput = @($logGrid, $logInput)
         logMask = @($logGrid, $logMask); logAppend = @($logGrid, $logAppend); logRotate = @($logGrid, $logRotate)
@@ -706,18 +868,57 @@ function Invoke-PSTermEditProfile {
         enableCred = @($enableGrid, $enableCred); enableUser = @($enableGrid, $enableUser)
     }
     $marks = New-PSTermFolderMarks -State $State -Theme $theme -Tips $tips -DriverList $driverList -Fields $markFields `
-        -UserBox $sshUser -PasswordPanels @($sshPasswordPanel, $telnetPasswordPanel) -TrustBox $sshAccept -OwnTrust ([bool]$Profile.ssh.autoAcceptHostKey) `
+        -UserBox $sshUser -PasswordPanels @($sshPasswordPanel, $telnetPasswordPanel) -LoginBoxes @($sshLogin, $telnetLogin) -TrustBox $sshAccept -OwnTrust ([bool]$Profile.ssh.autoAcceptHostKey) `
         -FolderBox $folderBox -FolderModePath $(if ($FolderMode) { $FolderPath } else { '' }) -Hint $marksHint
+    & $applyLogin $sshLogin
     Update-PSTermFolderMarks -Marks $marks
     # The marks have a column of their own; the dialog grows by it rather than squeezing the fields.
     if (@($marks.Grids.Values | Where-Object { $_.Width -gt 0 }).Count -gt 0) { $dialog.Width += $marks.Width }
+    # The preview shows what the boxes and the folder together make; set after theming, which colours labels.
+    $showLook = {
+        $typed = [pscustomobject]@{
+            folder = $(if ($FolderMode) { $FolderPath } else { Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path $folderBox.Text.Trim()) })
+            terminal = [pscustomobject]@{
+                theme = 'Dark'; scheme = $(if ($termScheme.SelectedIndex -gt 0) { [string]$termScheme.SelectedItem } else { '' })
+                foreground = (Format-PSTermColorText $termFore.Text); background = (Format-PSTermColorText $termBack.Text)
+                cursor = (Format-PSTermColorText $termCursor.Text); highlight = '' }
+        }
+        $palette = Get-PSTermLookPalette -Look (Get-PSTermTerminalLook -Store $State.Store -Profile $typed -Settings $settings)
+        $termPreview.BackColor = $palette.Background
+        $termPreview.ForeColor = $palette.Foreground
+    }.GetNewClosure()
+    $termScheme.Add_SelectedIndexChanged($showLook)
+    $folderBox.Add_TextChanged($showLook)
+    foreach ($box in @($termFore, $termBack, $termCursor)) { $box.Add_TextChanged($showLook) }
+    & $showLook
+    foreach ($key in @($colourRows.Keys)) {
+        $row = $colourRows[$key]
+        $box = $row.Tag
+        $title = [string]$box.AccessibleName
+        $tips.SetTip($row.Controls[1], "Choose the $($title.ToLowerInvariant()).")
+        $row.Controls[1].Add_Click({
+            $picked = Show-PSTermColorPicker -State $State -Owner $dialog -Title $title -Value $box.Text
+            if ($null -ne $picked) { $box.Text = $picked }
+        }.GetNewClosure())
+    }
+
     # Grey hints in the boxes are set again once the window exists.
     $dialog.Add_Shown({ Update-PSTermFolderMarks -Marks $marks }.GetNewClosure())
 
     # An option line that ssh would refuse (or that would run a program) keeps the dialog open, with the reason.
     $dialog.Add_FormClosing({
         param($sender, $e)
-        if ($sender.DialogResult -ne [System.Windows.Forms.DialogResult]::OK -or [string]$typeBox.SelectedItem -ne 'SSH') { return }
+        if ($sender.DialogResult -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        foreach ($box in @($termFore, $termBack, $termCursor)) {
+            if ($box.Text.Trim() -and -not (Test-PSTermColorText -Text $box.Text)) {
+                $e.Cancel = $true
+                $sender.DialogResult = [System.Windows.Forms.DialogResult]::None
+                $pageStrip.SelectedIndex = 2
+                [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Terminal colours' -Level Warning -Message "$($box.AccessibleName): write the colour as #RRGGBB, for example #1E2A3C, or leave it empty.")
+                return
+            }
+        }
+        if ([string]$typeBox.SelectedItem -ne 'SSH') { return }
         $problem = ''
         foreach ($pair in @(@('KexAlgorithms', $advKex), @('HostKeyAlgorithms', $advHostKey), @('PubkeyAcceptedAlgorithms', $advPubkey), @('Ciphers', $advCiphers), @('MACs', $advMacs))) {
             $text = $pair[1].Text.Trim()
@@ -739,6 +940,21 @@ function Invoke-PSTermEditProfile {
         }
     }.GetNewClosure())
 
+    $tips.SetTip($sshKeyRow.Controls[1], 'Pick the private key file.')
+    $tips.SetTip($advCertRow.Controls[1], 'Pick the certificate file.')
+    foreach ($pick in @(@($sshKeyRow, 'Private key file'), @($advCertRow, 'Certificate file'))) {
+        $box = $pick[0].Tag
+        $title = [string]$pick[1]
+        $pick[0].Controls[1].Add_Click({
+            $path = Select-PSTermKeyFile -Owner $dialog -Title $title -Current $box.Text
+            if (-not $path) { return }
+            $box.Text = $path
+            if ($path -match '\.ppk$') {
+                [void](Show-PSTermMessage -Theme $theme -Owner $dialog -Title $title -Level Warning -Message "ssh cannot read PuTTY's .ppk files.`r`n`r`nIn PuTTYgen: Load this file, then Conversions > Export OpenSSH key, and pick the exported file here.")
+            }
+        }.GetNewClosure())
+    }
+
     $result = $dialog.ShowDialog($State.Form)
     $script:DialogTips = $null
     if ($result -ne [System.Windows.Forms.DialogResult]::OK) {
@@ -757,6 +973,11 @@ function Invoke-PSTermEditProfile {
     $Profile.ssh.user = $sshUser.Text.Trim()
     $Profile.ssh.port = ConvertTo-PSTermInt $sshPort.Text 22
     $Profile.ssh.identityFile = $sshKey.Text.Trim()
+    $Profile.ssh.certificateFile = $advCert.Text.Trim()
+    $Profile.ssh.identitiesOnly = [bool]$advOnly.Checked
+    $Profile.ssh.rsaSha1 = [bool]$advRsa.Checked
+    $phrase = @($State.Store.credentials) | Where-Object { $_.name -eq [string]$advPassphrase.SelectedItem } | Select-Object -First 1
+    $Profile.ssh.passphraseCredentialId = $(if ($phrase) { [string]$phrase.id } else { '' })
     $Profile.ssh.proxyJump = $sshJump.Text.Trim()
     $Profile.ssh.keepAliveSeconds = ConvertTo-PSTermInt $sshKeepAlive.Text 30
     # A box ticked and locked by a folder is the folder's setting, not this one's.
@@ -775,7 +996,7 @@ function Invoke-PSTermEditProfile {
     $Profile.telnet.binary = $telnetBin.Checked
     $Profile.telnet.keepAliveSeconds = ConvertTo-PSTermInt $telnetKeep.Text 0
 
-    $Profile.serial.portName = $serialPort.Text.Trim()
+    $Profile.serial.portName = $(if ($serialPort.Text.Trim() -eq $script:PSTermAutoPortText) { $script:PSTermAutoPort } else { $serialPort.Text.Trim() })
     $Profile.serial.baudRate = ConvertTo-PSTermInt $serialBaud.Text 9600
     $Profile.serial.dataBits = ConvertTo-PSTermInt $serialData.Text 8
     $Profile.serial.parity = [string]$serialParity.SelectedItem
@@ -793,7 +1014,12 @@ function Invoke-PSTermEditProfile {
     $Profile.terminal.encoding = [string]$termEncoding.SelectedItem
     $Profile.terminal.backspace = [string]$termBackspace.SelectedItem
     $Profile.terminal.functionKeys = [string]$termFunctionKeys.SelectedItem
-    $Profile.terminal.theme = [string]$termTheme.SelectedItem
+    $Profile.terminal.scheme = $(if ($termScheme.SelectedIndex -gt 0) { [string]$termScheme.SelectedItem } else { '' })
+    $Profile.terminal.theme = $(if ($Profile.terminal.scheme -eq 'Light') { 'Light' } else { 'Dark' })
+    $Profile.terminal.foreground = Format-PSTermColorText -Text $termFore.Text
+    $Profile.terminal.background = Format-PSTermColorText -Text $termBack.Text
+    $Profile.terminal.cursor = Format-PSTermColorText -Text $termCursor.Text
+    $Profile.terminal.highlight = $(if ($termHighlight.SelectedIndex -gt 0) { [string]$termHighlight.SelectedItem } else { '' })
     $Profile.terminal.fontFamily = $termFont.Text.Trim()
     [double]$size = 0
     $Profile.terminal.fontSize = if ([double]::TryParse(($termFontSize.Text -replace ',', '.'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$size) -and $size -gt 4) { $size } else { 10.5 }
@@ -823,11 +1049,22 @@ function Invoke-PSTermEditProfile {
     # whichever type is chosen supplies it.
     $panel = if ($Profile.type -eq 'Telnet') { $telnetPasswordPanel } else { $sshPasswordPanel }
     $secret = [string]$panel.Tag.Text
+
+    # A saved login takes the place of the typed user name and password.
+    $loginName = [string]$sshLogin.SelectedItem
+    $picked = @($State.Store.credentials) | Where-Object { $_.name -eq $loginName } | Select-Object -First 1
+    if (-not $FolderMode -and $Profile.type -notin @('SSH', 'Telnet')) { $picked = $null }
+    $Profile.loginCredentialId = $(if ($picked) { [string]$picked.id } else { '' })
+    if ($picked) {
+        $secret = ''
+        if ($picked.username) { $Profile.ssh.user = '' }
+    }
     if ($secret) {
         [void](Set-PSTermSecret -Root $State.Root -Key $secretKey -Value $secret)
         $Profile.credentialKey = $secretKey
     }
-    elseif ($Profile.credentialKey) {
+    # Empty because this PC cannot read what is saved is not the same as emptied.
+    elseif ($Profile.credentialKey -and ($picked -or -not (Test-PSTermSecretUnreadable -Root $State.Root -Key ([string]$Profile.credentialKey)))) {
         Remove-PSTermSecret -Root $State.Root -Key ([string]$Profile.credentialKey)
         $Profile.credentialKey = ''
     }
@@ -836,12 +1073,13 @@ function Invoke-PSTermEditProfile {
         $record.defaults = $Profile
         Save-PSTermProfiles -Root $State.Root -Store $State.Store
         $tips.Dispose(); $dialog.Dispose()
+        Update-PSTermHighlights -State $State
         Set-PSTermStatusMessage -State $State -Message "Saved default settings for '$FolderPath'."
         return $Profile
     }
 
     $name = $nameBox.Text.Trim()
-    $hostText = switch ($Profile.type) { 'SSH' { $Profile.ssh.host } 'Telnet' { $Profile.telnet.host } 'Serial' { $Profile.serial.portName } default { '' } }
+    $hostText = switch ($Profile.type) { 'SSH' { $Profile.ssh.host } 'Telnet' { $Profile.telnet.host } 'Serial' { if (Test-PSTermAutoPort -Name $Profile.serial.portName) { 'Serial console' } else { $Profile.serial.portName } } default { '' } }
     $Profile.folder = $folderBox.Text.Trim()
     if ($Profile.folder) { [void](Add-PSTermFolder -Store $State.Store -Path $Profile.folder) }
 
@@ -866,6 +1104,7 @@ function Invoke-PSTermEditProfile {
     [void](Set-PSTermProfile -Store $State.Store -Profile $Profile)
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
     Update-PSTermTree -State $State
+    Update-PSTermHighlights -State $State
     Set-PSTermStatusMessage -State $State -Message "Saved '$name'$renamedNote." -Level $(if ($renamedNote) { 'Warning' } else { 'Info' })
     if ($Profile.autoName) { Register-PSTermAutoName -State $State -Profile $Profile }
     $Profile
@@ -927,13 +1166,16 @@ function Show-PSTermCommandPalette {
 
     Add-Command 'New connection...'      'Create a saved profile'      { Invoke-PSTermNewConnection -State $State }.GetNewClosure()
     Add-Command 'New folder...'          'Group connections'           { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure()
-    Add-Command 'Quick credentials...'   'Saved enable and login secrets' { Show-PSTermCredentialManager -State $State }.GetNewClosure()
+    Add-Command 'Credentials...'         'Saved logins and enable passwords' { Show-PSTermCredentialManager -State $State }.GetNewClosure()
     Add-Command 'Plugins...'           'Health, inventory and topology of many devices' { Show-PSTermPluginDialog -State $State }.GetNewClosure()
     Add-Command 'Import from CSV...'     'e.g. a NetBox export'        { Invoke-PSTermImportCsv -State $State }.GetNewClosure()
     Add-Command 'Import PSTerm session file...' '.psterm'             { Invoke-PSTermImportSessions -State $State }.GetNewClosure()
     Add-Command 'Export all connections...' '.psterm'                 { Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure()
     Add-Command 'Toggle session list'    'Ctrl+B'                      { Set-PSTermSidebar -State $State -Toggle }.GetNewClosure()
     Add-Command 'Settings...'            'Default user, ports'         { Show-PSTermSettings -State $State }.GetNewClosure()
+    Add-Command 'Colours...'             'Window and terminal colours' { Show-PSTermColorSettings -State $State }.GetNewClosure()
+    Add-Command 'Profile folder...'      'Where your files are kept'   { Show-PSTermProfileFolder -State $State }.GetNewClosure()
+    Add-Command 'Master password...'     'Share passwords between PCs' { Show-PSTermMasterPassword -State $State }.GetNewClosure()
     Add-Command 'Close tab'              'Ctrl+Shift+W' { Close-PSTermTab -State $State }.GetNewClosure()
     Add-Command 'Reconnect tab'          'Ctrl+Shift+R' { Restart-PSTermTab -State $State }.GetNewClosure()
     Add-Command 'Clear scrollback'       'Ctrl+Shift+L' { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.ClearScrollback() } }.GetNewClosure()
@@ -1273,7 +1515,8 @@ function Show-PSTermMenu {
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure())
     [void](Add-MenuItem 'New folder...' { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure())
-    [void](Add-MenuItem 'Quick credentials...' { Show-PSTermCredentialManager -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Credentials...' { Show-PSTermCredentialManager -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Master password...' { Show-PSTermMasterPassword -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Plugins...' { Show-PSTermPluginDialog -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Compare backups...' { Show-PSTermBackupCompare -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
@@ -1288,6 +1531,8 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'Export all connections...' { Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'Settings...' { Show-PSTermSettings -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Colours...' { Show-PSTermColorSettings -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Profile folder...' { Show-PSTermProfileFolder -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Toggle theme' { Invoke-PSTermToggleTheme -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Open the PSTerm folder' { Start-Process explorer.exe $State.Root }.GetNewClosure())
     [void](Add-MenuItem 'Create shortcuts...' { Show-PSTermShortcutDialog -State $State }.GetNewClosure())
@@ -1343,7 +1588,7 @@ function Invoke-PSTermToggleTheme {
     $settings.theme = if ($settings.theme -eq 'Dark') { 'Light' } else { 'Dark' }
     Save-PSTermSettings -Root $State.Root -Settings $settings
 
-    $State.Theme = New-PSTermChromeTheme -Mode $settings.theme
+    $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
     Apply-PSTermTheme -State $State
 
     # Existing terminals keep their own per-profile colours; only new tabs and the

@@ -447,7 +447,8 @@ namespace PSTerm.Render
                 // can follow would fold it straight back, so that one is swallowed.
                 if (node.Nodes.Count > 0 && ChevronHit(node, e.Location))
                 {
-                    if (e.Clicks == 1) { if (node.IsExpanded) node.Collapse(); else node.Expand(); }
+                    // Collapse() would fold every folder inside as well, and they would stay folded.
+                    if (e.Clicks == 1) { if (node.IsExpanded) node.Collapse(true); else node.Expand(); }
                     else _blockToggle = true;
                     SelectedNode = node;
                     return;
