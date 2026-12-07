@@ -16,6 +16,8 @@ public class FakeIosDevice : ITerminalBackend
     public string Hostname = "sw1";
     public string EnableSecret = "enablepw";
     public bool RequireLoginPassword = false;
+    // ssh asking for the passphrase of the key file before the device says anything.
+    public string KeyPassphrase = "";
     public string LoginPassword = "loginpw";
     public int PageLength = 24;
     public bool Dirty = false;           // unsaved changes
@@ -64,6 +66,7 @@ public class FakeIosDevice : ITerminalBackend
         if (Status != null) Status(this, new BackendStatusEventArgs("up", true));
         string first = RequireLoginPassword ? "\r\nPassword: " : "\r\n" + Prompt;
         if (RequireLoginPassword) _stage = "login";
+        if (KeyPassphrase.Length > 0) { first = "Enter passphrase for key 'C:\\Users\\me/.ssh/id_rsa': "; _stage = "passphrase"; }
         if (StartDelayMs > 0) { int wait = StartDelayMs; ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(wait); Emit(first); }); }
         else Emit(first);
     }
@@ -114,7 +117,7 @@ public class FakeIosDevice : ITerminalBackend
             else if (c >= 0x20 && c < 0x7f)
             {
                 _line.Append(c);
-                if (_stage != "login" && _stage != "enable-pw") echo.Append(c);
+                if (_stage != "login" && _stage != "enable-pw" && _stage != "passphrase") echo.Append(c);
             }
         }
         if (echo.Length > 0) Emit(echo.ToString());
@@ -124,6 +127,10 @@ public class FakeIosDevice : ITerminalBackend
     {
         switch (_stage)
         {
+            case "passphrase":
+                if (text == KeyPassphrase) { _stage = ""; o.Append(Prompt); }
+                else o.Append("Enter passphrase for key 'C:\\Users\\me/.ssh/id_rsa': ");
+                return;
             case "login":
                 if (text == LoginPassword)
                 {

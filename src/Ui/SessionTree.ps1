@@ -294,6 +294,44 @@ function Find-PSTermTreeNode {
     $null
 }
 
+# ---- folded folders ------------------------------------------------------------
+
+function Set-PSTermAllFolders {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][bool]$Folded)
+
+    foreach ($path in @(Get-PSTermAllFolderPaths -Store $State.Store)) {
+        if ($Folded) { $State.Collapsed["f:$path"] = $true } else { $State.Collapsed.Remove("f:$path") }
+    }
+    # A selected or topmost row inside a folder would open it again when the list is rebuilt.
+    if ($Folded) {
+        $State.Tree.SelectedNode = $null
+        $State.Tree.TopNodeIndex = 0
+    }
+    Update-PSTermTree -State $State
+}
+
+function Move-PSTermFoldState {
+    <# A folder that is renamed or moved stays folded or open, and so does everything inside it. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$OldPath, [Parameter(Mandatory)][string]$NewPath)
+
+    $old = "f:$OldPath"
+    foreach ($tag in @($State.Collapsed.Keys)) {
+        $name = [string]$tag
+        if ($name -ne $old -and -not $name.StartsWith("$old/", [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        $State.Collapsed.Remove($name)
+        $State.Collapsed["f:$NewPath" + $name.Substring($old.Length)] = $true
+    }
+}
+
+function Get-PSTermFoldedTags {
+    <# What to remember: the folded rows that still exist, in a stable order. #>
+    param([Parameter(Mandatory)]$State)
+
+    $known = @{}
+    foreach ($path in @(Get-PSTermAllFolderPaths -Store $State.Store)) { $known["f:$path"] = $true }
+    @($State.Collapsed.Keys | ForEach-Object { [string]$_ } | Where-Object { -not $_.StartsWith('f:') -or $known.ContainsKey($_) } | Sort-Object)
+}
+
 # ---- drag and drop -----------------------------------------------------------
 
 function Test-PSTermDrop {
@@ -348,7 +386,7 @@ function Complete-PSTermDrop {
     elseif ($s.Kind -eq 'f') {
         $leaf = @(Split-PSTermFolderPath -Path $s.Value)[-1]
         $destination = if ($t -and $t.Kind -eq 'f') { Join-PSTermFolderPath -Segments @($t.Value, $leaf) } else { $leaf }
-        [void](Rename-PSTermFolder -Store $State.Store -OldPath $s.Value -NewPath $destination)
+        if (Rename-PSTermFolder -Store $State.Store -OldPath $s.Value -NewPath $destination) { Move-PSTermFoldState -State $State -OldPath $s.Value -NewPath $destination }
     }
 
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
@@ -375,6 +413,8 @@ function Show-PSTermTreeContext {
     if (-not $info) {
         [void](Add-PSTermMenuItem $menu 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure() 'Create a connection at the top level.')
         [void](Add-PSTermMenuItem $menu 'New folder...' { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure() 'Create a folder.')
+        [void](Add-PSTermMenuItem $menu 'Collapse all folders' { Set-PSTermAllFolders -State $State -Folded $true }.GetNewClosure() 'Fold every folder in the list.')
+        [void](Add-PSTermMenuItem $menu 'Expand all folders' { Set-PSTermAllFolders -State $State -Folded $false }.GetNewClosure() 'Open every folder in the list.')
         [void]$menu.Items.Add('-')
         [void](Add-PSTermMenuItem $menu 'Import from CSV...' { Invoke-PSTermImportCsv -State $State }.GetNewClosure() 'Create connections from a spreadsheet export.')
         [void](Add-PSTermMenuItem $menu 'Import PSTerm session file...' { Invoke-PSTermImportSessions -State $State }.GetNewClosure())
@@ -390,6 +430,7 @@ function Show-PSTermTreeContext {
             $pinned = Test-PSTermPinned -Store $State.Store -Id $id
 
             [void](Add-PSTermMenuItem $menu 'Connect' { Connect-PSTermProfileById -State $State -Id $id }.GetNewClosure() 'Open this connection in a new tab.')
+            if ($profile.type -in @('SSH', 'Telnet')) { Add-PSTermConnectAsMenu -Menu $menu -State $State -Profile $profile }
             [void](Add-PSTermMenuItem $menu 'Edit...' { Invoke-PSTermEditSelected -State $State -ProfileId $id }.GetNewClosure() 'Change this connection''s settings.')
             [void](Add-PSTermMenuItem $menu 'Duplicate' { Invoke-PSTermDuplicateProfile -State $State -Id $id }.GetNewClosure() 'Make a copy of this connection (without its password).')
             [void]$menu.Items.Add('-')
@@ -422,7 +463,9 @@ function Show-PSTermTreeContext {
             [void](Add-PSTermMenuItem $menu 'Folder settings...' { [void](Invoke-PSTermEditProfile -State $State -FolderMode -FolderPath $path) }.GetNewClosure() 'The settings every new connection in this folder starts with: user, password, ports, terminal, logging, auto-enable. Connections here and in subfolders use its user and password when nothing nearer sets them, and its automatic host key acceptance.')
             [void](Add-PSTermMenuItem $menu 'Rename...' { Invoke-PSTermRenameFolder -State $State -Path $path }.GetNewClosure() 'Rename the folder (F2).')
             $node = $Node
-            [void](Add-PSTermMenuItem $menu $(if ($Node.IsExpanded) { 'Collapse' } else { 'Expand' }) { if ($node.IsExpanded) { $node.Collapse() } else { $node.Expand() } }.GetNewClosure())
+            [void](Add-PSTermMenuItem $menu $(if ($Node.IsExpanded) { 'Collapse' } else { 'Expand' }) { if ($node.IsExpanded) { $node.Collapse($true) } else { $node.Expand() } }.GetNewClosure())
+            [void](Add-PSTermMenuItem $menu 'Collapse all folders' { Set-PSTermAllFolders -State $State -Folded $true }.GetNewClosure() 'Fold every folder in the list.')
+            [void](Add-PSTermMenuItem $menu 'Expand all folders' { Set-PSTermAllFolders -State $State -Folded $false }.GetNewClosure() 'Open every folder in the list.')
             [void]$menu.Items.Add('-')
             [void](Add-PSTermMenuItem $menu 'Export folder...' { Invoke-PSTermExportSessions -State $State -Scope Folder -Target $path }.GetNewClosure() 'Save this folder, its settings and its connections to a file you can share.')
             [void](Add-PSTermMenuItem $menu 'Import CSV into this folder...' { Invoke-PSTermImportCsv -State $State -Folder $path }.GetNewClosure())
@@ -447,6 +490,31 @@ function Show-PSTermTreeContext {
         }
     }
     $menu.Show($Location)
+}
+
+function Add-PSTermConnectAsMenu {
+    <# "Connect as": the saved credentials, or another user name, for one connection this once. #>
+    param([Parameter(Mandatory)]$Menu, [Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Profile)
+
+    $id = [string]$Profile.id
+    $as = $Menu.Items.Add('Connect as')
+    $as.ToolTipText = 'Log in with another saved credential or user name, just this once. The connection is not changed.'
+    $as.DropDown.Renderer = $Menu.Renderer
+    $as.DropDown.BackColor = $State.Theme.Surface
+    $as.DropDown.ForeColor = $State.Theme.Text
+    foreach ($c in @($State.Store.credentials)) {
+        $credential = $c
+        $text = if ($credential.username) { "$($credential.name)  ($($credential.username))" } else { "$($credential.name)  (password only)" }
+        $entry = $as.DropDownItems.Add($text.Replace('&', '&&'))
+        $entry.Add_Click({ Connect-PSTermProfileAs -State $State -Id $id -Credential $credential }.GetNewClosure())
+    }
+    if ($as.DropDownItems.Count -gt 0) { [void]$as.DropDownItems.Add('-') }
+    if ($Profile.type -eq 'SSH') {
+        $other = $as.DropDownItems.Add('Other user...')
+        $other.Add_Click({ Connect-PSTermProfileAs -State $State -Id $id }.GetNewClosure())
+    }
+    $manage = $as.DropDownItems.Add('Manage credentials...')
+    $manage.Add_Click({ Show-PSTermCredentialManager -State $State }.GetNewClosure())
 }
 
 # ---- tree actions --------------------------------------------------------------
@@ -498,6 +566,7 @@ function Invoke-PSTermRenameFolder {
     if (-not $answer -or -not $answer.Value.Trim() -or $answer.Value.Trim() -eq $leaf) { return }
     $new = Join-PSTermFolderPath -Segments @((Get-PSTermParentFolder -Path $Path), ($answer.Value.Trim() -replace '[\\/]', '-'))
     if (Rename-PSTermFolder -Store $State.Store -OldPath $Path -NewPath $new) {
+        Move-PSTermFoldState -State $State -OldPath $Path -NewPath $new
         Save-PSTermProfiles -Root $State.Root -Store $State.Store
         Update-PSTermTree -State $State
     }

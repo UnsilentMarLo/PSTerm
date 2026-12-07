@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Folders with default settings, pinned connections, quick credentials, and
+    Folders with default settings, pinned connections, saved credentials, and
     importing and exporting sessions.
 
 .DESCRIPTION
@@ -265,6 +265,8 @@ function New-PSTermProfileInFolder {
         }
         foreach ($section in 'terminal', 'logging', 'autoEnable') {
             foreach ($prop in $copy.$section.PSObject.Properties) {
+                # Colours and highlighting are not copied: they follow the folder (Get-PSTermTerminalLook).
+                if ($section -eq 'terminal' -and $prop.Name -in @('theme', 'scheme', 'foreground', 'background', 'cursor', 'highlight')) { continue }
                 $profile.$section.($prop.Name) = $prop.Value
             }
         }
@@ -280,6 +282,63 @@ function New-PSTermProfileInFolder {
 # =============================================================================
 # What follows a folder
 # =============================================================================
+
+function Get-PSTermTerminalLook {
+    <#
+    .SYNOPSIS
+        The colours and highlighting of a connection's terminal.
+    .DESCRIPTION
+        Each comes from the nearest place that sets it: the connection, its folders from the nearest one
+        up, then the settings. A place that picks a colour scheme ends the search for single colours: those
+        from further away belong to another scheme.
+    .OUTPUTS
+        Scheme, Foreground, Background, Cursor ('' = the scheme's), Highlight ($true/$false), and From:
+        for what a folder supplies, the attribute -> the folder's path.
+    #>
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile, $Settings)
+
+    $look = @{ Scheme = ''; Foreground = ''; Background = ''; Cursor = ''; Highlight = '' }
+    $from = @{}
+    $schemeFound = $false
+
+    $take = {
+        param($terminal, [string]$folder)
+        if (-not $terminal) { return $schemeFound }
+        $value = { param($name) if ($terminal.PSObject.Properties[$name]) { [string]$terminal.$name } else { '' } }
+        if (-not $look.Highlight -and (& $value 'highlight')) { $look.Highlight = & $value 'highlight'; if ($folder) { $from.Highlight = $folder } }
+        if ($schemeFound) { return $true }
+        foreach ($pair in @(@('Foreground', 'foreground'), @('Background', 'background'), @('Cursor', 'cursor'))) {
+            if (-not $look[$pair[0]] -and (& $value $pair[1])) { $look[$pair[0]] = & $value $pair[1]; if ($folder) { $from[$pair[0]] = $folder } }
+        }
+        $scheme = & $value 'scheme'
+        # Before there were schemes, "Light" was the only thing a connection could say.
+        if (-not $scheme -and (& $value 'theme') -eq 'Light') { $scheme = 'Light' }
+        if (-not $scheme) { return $false }
+        $look.Scheme = $scheme
+        if ($folder) { $from.Scheme = $folder }
+        $true
+    }
+
+    $schemeFound = & $take $Profile.terminal ''
+    $current = Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path ([string]$Profile.folder))
+    while ($current) {
+        $record = Get-PSTermFolderRecord -Store $Store -Path $current
+        if ($record -and $record.defaults) { $schemeFound = & $take $record.defaults.terminal ([string]$record.path) }
+        $current = Get-PSTermParentFolder -Path $current
+    }
+    if ($Settings) {
+        $schemeFound = & $take ([pscustomobject]@{
+                scheme = $Settings.terminalScheme; foreground = $Settings.terminalForeground; background = $Settings.terminalBackground
+                cursor = $Settings.terminalCursor; highlight = $(if ($Settings.highlightKeywords) { 'On' } else { 'Off' }) }) ''
+    }
+
+    [pscustomobject]@{
+        Scheme = $(if ($look.Scheme) { $look.Scheme } else { 'Dark' })
+        Foreground = $look.Foreground; Background = $look.Background; Cursor = $look.Cursor
+        Highlight = ($look.Highlight -eq 'On')
+        From = $from
+    }
+}
 
 function Get-PSTermHostKeyTrustFolder {
     <#
@@ -336,8 +395,10 @@ function Set-PSTermPinned {
 }
 
 # =============================================================================
-# Quick credentials
+# Credentials
 # =============================================================================
+# Named logins and secrets, used to log in (a connection or a folder picks one),
+# to enter enable mode, by plugins, rollouts and snippets, and from the toolbar.
 
 function Get-PSTermCredentialById {
     param([Parameter(Mandatory)]$Store, [string]$Id)
@@ -345,10 +406,52 @@ function Get-PSTermCredentialById {
     @($Store.credentials) | Where-Object { $_.id -eq $Id } | Select-Object -First 1
 }
 
+function Get-PSTermProfileLogin {
+    <#
+    .SYNOPSIS
+        What a connection - or a folder's settings - sets itself to log in with: through a saved
+        credential, or typed into it.
+    .OUTPUTS
+        User and Key (into the secret store), and Credential: the name of the saved credential, or ''.
+    #>
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile)
+
+    $user = [string]$Profile.ssh.user
+    $key = [string]$Profile.credentialKey
+    $name = ''
+    $id = if ($Profile.PSObject.Properties['loginCredentialId']) { [string]$Profile.loginCredentialId } else { '' }
+    $credential = Get-PSTermCredentialById -Store $Store -Id $id
+    if ($credential) {
+        $name = [string]$credential.name
+        $key = [string]$credential.secretKey
+        if ($credential.username) { $user = [string]$credential.username }
+    }
+    [pscustomobject]@{ User = $user; Key = $key; Credential = $name }
+}
+
+function Get-PSTermKeyPassphrase {
+    <# The saved passphrase of a connection's SSH key file, or $null. #>
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)]$Profile)
+    if ([string]$Profile.type -ne 'SSH' -or -not $Profile.ssh.PSObject.Properties['passphraseCredentialId']) { return $null }
+    $credential = Get-PSTermCredentialById -Store $Store -Id ([string]$Profile.ssh.passphraseCredentialId)
+    if (-not $credential) { return $null }
+    Get-PSTermSecret -Root $Root -Key ([string]$credential.secretKey)
+}
+
+function Get-PSTermCredentialUse {
+    <# How many connections and folders point at a saved credential, to log in or to enable. #>
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Id)
+    $uses = { param($p) $p -and (([string]$p.loginCredentialId -eq $Id) -or ([string]$p.autoEnable.credentialId -eq $Id) -or ([string]$p.ssh.passphraseCredentialId -eq $Id)) }
+    [pscustomobject]@{
+        Connections = @(@($Store.profiles) | Where-Object { & $uses $_ }).Count
+        Folders     = @(@($Store.folders) | Where-Object { & $uses $_.defaults }).Count
+    }
+}
+
 function Set-PSTermCredential {
     <#
     .SYNOPSIS
-        Add or update a quick credential. The secret goes to the encrypted store.
+        Add or update a saved credential. The secret goes to the encrypted store.
     #>
     param(
         [Parameter(Mandatory)]$Store,
@@ -382,12 +485,15 @@ function Remove-PSTermCredential {
     if (-not $cred) { return }
     Remove-PSTermSecret -Root $Root -Key ([string]$cred.secretKey)
     $Store.credentials = @(@($Store.credentials) | Where-Object { $_.id -ne $Id })
-    # Connections that pointed at it no longer have an enable credential.
-    foreach ($p in @($Store.profiles)) {
+    # Whatever pointed at it no longer does. The user name is not a secret and stays where it was used.
+    foreach ($p in @(@($Store.profiles) + @($Store.folders | ForEach-Object { $_.defaults }))) {
+        if (-not $p) { continue }
         if ($p.autoEnable.credentialId -eq $Id) { $p.autoEnable.credentialId = '' }
-    }
-    foreach ($f in @($Store.folders)) {
-        if ($f.defaults -and $f.defaults.autoEnable.credentialId -eq $Id) { $f.defaults.autoEnable.credentialId = '' }
+        if ([string]$p.ssh.passphraseCredentialId -eq $Id) { $p.ssh.passphraseCredentialId = '' }
+        if ([string]$p.loginCredentialId -eq $Id) {
+            $p.loginCredentialId = ''
+            if (-not $p.ssh.user -and $cred.username) { $p.ssh.user = [string]$cred.username }
+        }
     }
 }
 
@@ -397,7 +503,8 @@ function Get-PSTermFolderLogin {
         What the folders of a connection supply to log in with: the user name and where a password is saved.
     .DESCRIPTION
         Both follow the folders: each comes from the nearest folder at or above the path that has one, so a
-        subfolder whose settings leave them empty passes on those from above.
+        subfolder whose settings leave them empty passes on those from above. A folder that picks a saved
+        credential has that credential's user name and password.
 
         A password belongs to a user and is never tried for another one (on a device with central logins that
         is a failed attempt - and a lockout - for somebody else's account). A folder's password belongs to
@@ -408,7 +515,8 @@ function Get-PSTermFolderLogin {
     .PARAMETER Inherited
         The path is the parent of the folder whose settings apply, as when that folder is being edited.
     .OUTPUTS
-        User and UserFolder, CredentialKey and PasswordFolder; empty where the folders have nothing.
+        User and UserFolder, CredentialKey and PasswordFolder, and Credential and UserCredential: the saved
+        credential the password or the user name comes from. Empty where the folders have nothing.
     #>
     param(
         [Parameter(Mandatory)]$Store,
@@ -425,49 +533,59 @@ function Get-PSTermFolderLogin {
         $current = Get-PSTermParentFolder -Path $current
     }
 
+    $levels = @($chain | ForEach-Object { Get-PSTermProfileLogin -Store $Store -Profile $_.defaults })
+
     # For each of them, the user named there or above it.
     $owners = New-Object string[] $chain.Count
     $named = ''
     $namedBy = ''
+    $namedFrom = ''
     for ($i = $chain.Count - 1; $i -ge 0; $i--) {
-        if ([string]$chain[$i].defaults.ssh.user) { $named = [string]$chain[$i].defaults.ssh.user; $namedBy = [string]$chain[$i].path }
+        if ($levels[$i].User) { $named = $levels[$i].User; $namedBy = [string]$chain[$i].path; $namedFrom = $levels[$i].Credential }
         $owners[$i] = $named
     }
 
     $effective = if ($User) { $User } else { $named }
     $key = ''
     $keyFolder = ''
+    $keyFrom = ''
     for ($i = 0; $i -lt $chain.Count; $i++) {
-        $folderKey = [string]$chain[$i].defaults.credentialKey
+        $folderKey = $levels[$i].Key
         if (-not $folderKey) { continue }
-        $owner = if ($i -eq 0 -and -not $Inherited) { [string]$chain[$i].defaults.ssh.user } else { $owners[$i] }
-        if (-not $owner -or $owner -eq $effective) { $key = $folderKey; $keyFolder = [string]$chain[$i].path; break }
+        $owner = if ($i -eq 0 -and -not $Inherited) { $levels[$i].User } else { $owners[$i] }
+        if (-not $owner -or $owner -eq $effective) { $key = $folderKey; $keyFolder = [string]$chain[$i].path; $keyFrom = $levels[$i].Credential; break }
     }
 
-    [pscustomobject]@{ User = $named; UserFolder = $namedBy; CredentialKey = $key; PasswordFolder = $keyFolder }
+    [pscustomobject]@{ User = $named; UserFolder = $namedBy; UserCredential = $namedFrom; CredentialKey = $key; PasswordFolder = $keyFolder; Credential = $keyFrom }
 }
 
 function Resolve-PSTermLogin {
     <#
     .SYNOPSIS
-        The user name and password to log in with: the connection's own, then its
-        folders' (Get-PSTermFolderLogin). Returns an object; either field may be empty.
+        The user name and password to log in with: the connection's own (typed, or its saved
+        credential), then its folders' (Get-PSTermFolderLogin).
+    .OUTPUTS
+        User and Password, either may be empty, and Credential: the saved credential they came from, or ''.
     #>
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)]$Profile)
 
-    $user = [string]$Profile.ssh.user
-    $key = [string]$Profile.credentialKey
+    $own = Get-PSTermProfileLogin -Store $Store -Profile $Profile
+    $user = $own.User
+    $key = $own.Key
+    $from = $own.Credential
 
     if (-not $user -or -not $key) {
         $folder = Get-PSTermFolderLogin -Store $Store -Path ([string]$Profile.folder) -User $user
-        if (-not $user) { $user = $folder.User }
-        if (-not $key) { $key = $folder.CredentialKey }
+        if (-not $user) { $user = $folder.User; if (-not $from) { $from = $folder.UserCredential } }
+        if (-not $key) { $key = $folder.CredentialKey; if (-not $from) { $from = $folder.Credential } }
     }
+    # "Connect as another user": no saved password is tried for them.
+    if ($Profile.PSObject.Properties['askPassword'] -and $Profile.askPassword) { $key = ''; $from = '' }
     # The setting every SSH connection falls back to, in one place, so the terminal and the plugin host agree.
     if (-not $user -and [string]$Profile.type -eq 'SSH') { $user = [string](Import-PSTermSettings -Root $Root).defaultSshUser }
 
     $password = if ($key) { Get-PSTermSecret -Root $Root -Key $key } else { $null }
-    [pscustomobject]@{ User = $user; Password = $password }
+    [pscustomobject]@{ User = $user; Password = $password; Credential = $from }
 }
 
 # =============================================================================
@@ -613,8 +731,13 @@ function Export-PSTermSessions {
     $strip = {
         param($p)
         $copy = Copy-PSTermObject -Value $p
+        # A saved credential stays behind, its user name travels like a typed one.
+        $login = Get-PSTermCredentialById -Store $Store -Id ([string]$copy.loginCredentialId)
+        if ($login -and $login.username) { $copy.ssh.user = [string]$login.username }
+        $copy.loginCredentialId = ''
         $copy.credentialKey = ''
         $copy.autoEnable.credentialId = ''
+        if ($copy.ssh.PSObject.Properties['passphraseCredentialId']) { $copy.ssh.passphraseCredentialId = '' }
         $copy
     }
 
@@ -721,6 +844,9 @@ function Protect-PSTermImportedProfile {
     $Profile.credentialKey = ''
     if ($Profile.autoEnable.credentialId) { & $note 'stored password references' }
     $Profile.autoEnable.credentialId = ''
+    if ($Profile.loginCredentialId) { & $note 'stored password references' }
+    $Profile.loginCredentialId = ''
+    if ($Profile.ssh.PSObject.Properties['passphraseCredentialId'] -and $Profile.ssh.passphraseCredentialId) { & $note 'stored password references'; $Profile.ssh.passphraseCredentialId = '' }
 
     if ($Profile.shell.commandLine) { & $note 'shell command lines'; $Profile.shell.commandLine = '' }
     if ($Profile.shell.workingDirectory -match '^\s*[\\/]{2}') { & $note 'network paths'; $Profile.shell.workingDirectory = '' }
@@ -732,6 +858,7 @@ function Protect-PSTermImportedProfile {
     if ($ssh.autoAcceptHostKey) { & $note 'automatic host key acceptance'; $ssh.autoAcceptHostKey = $false }
     if ($ssh.allowLegacyAlgorithms) { & $note 'legacy algorithm switches'; $ssh.allowLegacyAlgorithms = $false }
     if ($ssh.identityFile -match '^\s*[\\/]{2}') { & $note 'network paths'; $ssh.identityFile = '' }
+    if ($ssh.PSObject.Properties['certificateFile'] -and $ssh.certificateFile -match '^\s*[\\/]{2}') { & $note 'network paths'; $ssh.certificateFile = '' }
 
     # A log may only be written below the logs folder: no drive, no network path, no '..'.
     $logTemplate = [string]$Profile.logging.pathTemplate

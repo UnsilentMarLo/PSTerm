@@ -156,6 +156,10 @@ namespace PSTerm.Automation
         private readonly List<string> _sent = new List<string>();
         private volatile bool _readOnly;
         private readonly Regex _noise, _prompt, _user, _privileged, _config, _pager, _error, _confirm, _yesNo, _passwordPrompt, _userPrompt;
+        // ssh's own question for a key file; its path may hold a colon, so it is not the device's password prompt.
+        private static readonly Regex _passphrasePrompt = new Regex(@"Enter passphrase for key '[^']*':\s*$", RegexOptions.IgnoreCase, MatchTimeout);
+        /// <summary>The passphrase of the SSH key file, when one is saved.</summary>
+        public string KeyPassphrase;
 
         private readonly object _gate = new object();
         private readonly LineAssembler _assembler = new LineAssembler();
@@ -481,6 +485,7 @@ namespace PSTerm.Automation
         /// </summary>
         public string Open(string user, string password, string enablePassword, bool enter, int timeoutMs)
         {
+            bool sentPassphrase = false;
             int start = Environment.TickCount;
             bool sentUser = false, sentPassword = false, sentEnable = false, enableAsked = false, answeredLeftover = false;
             int secretSeq = -1;                 // what had arrived when a password was last sent
@@ -508,6 +513,14 @@ namespace PSTerm.Automation
                     Write(Hit(_yesNo, pending) ? "no\r" : "n\r");
                     WaitForChange(400);
                     continue;
+                }
+
+                // ssh asking for the passphrase of the key file, before any login.
+                if (!string.IsNullOrEmpty(KeyPassphrase) && !sentPassword && Hit(_passphrasePrompt, pending))
+                {
+                    if (sentPassphrase && Seq == secretSeq) { WaitForChange(200); continue; }
+                    if (sentPassphrase) return "The key passphrase was refused.";
+                    sentPassphrase = true; secretSeq = Seq; secretTick = Environment.TickCount; Write(KeyPassphrase + "\r"); WaitForChange(300); continue;
                 }
 
                 if (Hit(_passwordPrompt, pending))

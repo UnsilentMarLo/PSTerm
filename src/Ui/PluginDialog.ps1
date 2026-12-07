@@ -155,16 +155,12 @@ function Set-PSTermListBoxTheme {
     }.GetNewClosure())
 }
 
-function Get-PSTermPluginTargetLabel {
-    param($Profile)
-    if ($Profile.folder) { "$($Profile.folder) / $($Profile.name)" } else { [string]$Profile.name }
-}
-
 function Get-PSTermPluginTargetEntries {
     <#
     .SYNOPSIS
         Every device a plugin can be pointed at: the saved connections and the serial ports
-        PSTerm has detected, each with the connection profile to use and whether a tab of this
+        PSTerm has detected, in the order they are listed. Each has the folder it is listed
+        under, its name, its address, the connection profile to use and whether a tab of this
         window already holds its serial port (a port can only be opened once).
     #>
     param([Parameter(Mandatory)]$State)
@@ -185,7 +181,8 @@ function Get-PSTermPluginTargetEntries {
             $savedPorts[$key] = $true
             if ($openPorts.ContainsKey($key)) { $busy = "$($p.serial.portName) is open in the tab '$($openPorts[$key])'" }
         }
-        $entries.Add([pscustomobject]@{ Id = [string]$p.id; Label = (Get-PSTermPluginTargetLabel $p); Profile = $p; Busy = $busy })
+        $address = switch ($p.type) { 'SSH' { [string]$p.ssh.host } 'Telnet' { [string]$p.telnet.host } 'Serial' { Get-PSTermPortText -Name $p.serial.portName } default { '' } }
+        $entries.Add([pscustomobject]@{ Id = [string]$p.id; Folder = [string]$p.folder; Name = [string]$p.name; Address = $address; Profile = $p; Busy = $busy })
     }
 
     # Detected ports that are not already a saved connection.
@@ -198,10 +195,10 @@ function Get-PSTermPluginTargetEntries {
         $p.id = "port:$name"
         $p.serial.portName = $name
         $p.serial.baudRate = $baud
-        $label = "Detected serial ports / $name"
+        $label = $name
         if ($port.Description) { $label += "  -  $($port.Description)" }
         $busy = $(if ($openPorts.ContainsKey($name.ToUpperInvariant())) { "$name is open in the tab '$($openPorts[$name.ToUpperInvariant()])'" } else { '' })
-        $entries.Add([pscustomobject]@{ Id = "port:$name"; Label = $label; Profile = $p; Busy = $busy })
+        $entries.Add([pscustomobject]@{ Id = "port:$name"; Folder = 'Detected serial ports'; Name = $label; Address = $name; Profile = $p; Busy = $busy })
     }
     $entries.ToArray()
 }
@@ -234,6 +231,8 @@ function New-PSTermPluginDialog {
     $st = @{
         Plugins = @(); Plugin = $null; Fields = @{}; Run = $null; Rows = @(); Topology = $null
         Targets = @(); Selected = (New-Object 'System.Collections.Generic.HashSet[string]'); Building = $false
+        # One per row of the device list: its device, or $null on a folder heading.
+        Lines = (New-Object System.Collections.Generic.List[object]); Needle = ''
         Preview = $null; Table = $null; HostsTable = $null; LastView = 'Results'
     }
 
@@ -276,8 +275,8 @@ function New-PSTermPluginDialog {
     $connectionHeader.Height += $gap
     $credGrid = New-PSTermFieldGrid
     $credGrid.Padding = New-Object System.Windows.Forms.Padding(0, [int](4 * $scale), 0, 0)
-    $loginBox = Add-PSTermField $credGrid 'Log in with' (New-PSTermComboField -Items @('(each connection''s own login)')) $theme -Tip 'A quick credential for the user name and password. PSTerm logs in, and the plugin is not handed the password.' -Tips $tips
-    $enableBox = Add-PSTermField $credGrid 'Enable with' (New-PSTermComboField -Items @('(none)')) $theme -Tip 'A quick credential holding the enable password, for devices that need it.' -Tips $tips
+    $loginBox = Add-PSTermField $credGrid 'Log in with' (New-PSTermComboField -Items @('(each connection''s own login)')) $theme -Tip 'A saved credential for the user name and password. PSTerm logs in, and the plugin is not handed the password.' -Tips $tips
+    $enableBox = Add-PSTermField $credGrid 'Enable with' (New-PSTermComboField -Items @('(none)')) $theme -Tip 'A saved credential holding the enable password, for devices that need it.' -Tips $tips
     $atOnce = Add-PSTermField $credGrid 'Devices at once' (New-PSTermTextField '10') $theme -Tip 'How many devices are asked at the same time.' -Tips $tips
 
     $left.Controls.Add($credGrid)
@@ -289,28 +288,53 @@ function New-PSTermPluginDialog {
     $left.Controls.Add((& $header 'Plugin'))
 
     # ---- middle: devices --------------------------------------------------------------
+    # As wide as it was last dragged to. The gap on its right is the handle.
     $mid = New-Object System.Windows.Forms.Panel
-    $mid.Dock = 'Left'; $mid.Width = [int](250 * $scale)
-    $mid.Padding = New-Object System.Windows.Forms.Padding(0, 0, [int](14 * $scale), 0)
+    $mid.Dock = 'Left'
+    $midMinimum = [int](236 * $scale)
+    $savedWidth = 236
+    try { $savedWidth = [int](Import-PSTermSettings -Root $State.Root).pluginDeviceWidth } catch { }
+    $mid.Width = [Math]::Max($midMinimum, [int]($savedWidth * $scale))
+
+    $splitter = New-Object System.Windows.Forms.Splitter
+    $splitter.Dock = 'Left'
+    $splitter.Width = [int](14 * $scale)
+    $splitter.MinSize = $midMinimum
+    $splitter.MinExtra = [int](340 * $scale)
+    $splitter.Cursor = [System.Windows.Forms.Cursors]::VSplit
+    $splitter.AccessibleName = 'Width of the device list'
+    $splitter.Add_Paint({
+        param($sender, $e)
+        $pen = New-Object System.Drawing.Pen($theme.Border)
+        $x = [int]($sender.Width / 2)
+        $e.Graphics.DrawLine($pen, $x, 0, $x, $sender.Height)
+        $pen.Dispose()
+    }.GetNewClosure())
+    $splitter.Add_SplitterMoved({ param($sender, $e) $sender.Invalidate() })
+    $tips.SetTip($splitter, 'Drag to make the device list wider or narrower.')
 
     $filter = New-Object System.Windows.Forms.TextBox
     $filter.Dock = 'Fill'
     # Measured with the font it will be drawn in, not the framework default.
     $filter.Font = $form.Font
     Set-PSTermPlaceholder -TextBox $filter -Text 'Filter devices' -Theme $theme
-    $tips.SetTip($filter, 'Type part of a name or folder to narrow the list. Devices you picked stay picked while hidden.')
+    $tips.SetTip($filter, 'Type part of a device''s name or address to narrow the list. Devices you picked stay picked while hidden.')
     $filterHost = New-Object System.Windows.Forms.Panel
     $filterHost.Dock = 'Top'; $filterHost.Height = $filter.PreferredHeight + [int](6 * $scale)
     $filterHost.Padding = New-Object System.Windows.Forms.Padding(0, 0, 0, [int](6 * $scale))
     $filterHost.Controls.Add($filter)
 
-    $targetList = New-Object System.Windows.Forms.ListBox
-    $targetList.Dock = 'Fill'; $targetList.IntegralHeight = $false; $targetList.BorderStyle = 'None'
+    $targetList = New-Object PSTerm.Render.ThemedListBox
+    $targetList.Dock = 'Fill'
     $targetList.SelectionMode = 'MultiExtended'
-    Set-PSTermListBoxTheme -List $targetList -Theme $theme -Font $form.Font -Scale $scale
+    $targetList.ItemHeight = [int]($form.Font.Height * 1.6)
+    $targetList.TextPadding = [int](8 * $scale)
+    $targetList.EntryIndent = [int](12 * $scale)
+    $targetList.ApplyTheme((New-PSTermControlTheme -Theme $theme))
+    Use-PSTermDarkScrollBars -Control $targetList -Theme $theme
     $targetList.AccessibleName = 'Devices'
     $filter.AccessibleName = 'Filter devices'
-    $tips.SetTip($targetList, 'Pick the devices to ask. Ctrl-click and Shift-click pick several.')
+    $tips.SetTip($targetList, 'Pick the devices to ask. Ctrl-click and Shift-click pick several; click a folder name to pick or unpick the devices under it.')
 
     $pickRow = New-Object System.Windows.Forms.FlowLayoutPanel
     $pickRow.Dock = 'Bottom'; $pickRow.Height = $row + $gap
@@ -348,6 +372,7 @@ function New-PSTermPluginDialog {
     $status.Dock = 'Fill'; $status.TextAlign = 'MiddleLeft'; $status.ForeColor = $theme.TextMuted; $status.Tag = 'muted'
     $status.Padding = New-Object System.Windows.Forms.Padding(2, 0, 0, [int](6 * $scale))
     $status.Text = 'Pick a plugin and some devices, then Run.'
+    $status.AutoEllipsis = $true    # one line, cut off with ... where the output is narrow
     $topBar.Controls.Add($status)
     $topBar.Controls.Add($viewHost)
 
@@ -396,6 +421,7 @@ function New-PSTermPluginDialog {
     $right.Controls.Add((& $header 'Output'))
 
     $shell.Body.Controls.Add($right)
+    $shell.Body.Controls.Add($splitter)
     $shell.Body.Controls.Add($mid)
     $shell.Body.Controls.Add($left)
 
@@ -415,12 +441,30 @@ function New-PSTermPluginDialog {
         try {
             $needle = $(if (Test-PSTermPlaceholderActive -TextBox $filter) { '' } else { $filter.Text.Trim() })
             $all = @(Get-PSTermPluginTargetEntries -State $State)
-            $st.Targets = @($all | Where-Object { -not $needle -or (Test-PSTermTextContains $_.Label $needle) })
+            # By name or address only: a word that is in a folder's name would otherwise show all of it.
+            $st.Targets = @($all | Where-Object { -not $needle -or (Test-PSTermTextContains $_.Name $needle) -or (Test-PSTermTextContains $_.Address $needle) })
+            # Refreshing must not move the list; a changed filter starts at the top.
+            $top = $(if ($needle -ceq $st.Needle) { $targetList.TopIndex } else { 0 })
+            $st.Needle = $needle
             $targetList.BeginUpdate()
             $targetList.Items.Clear()
-            foreach ($entry in $st.Targets) { [void]$targetList.Items.Add($(if ($entry.Busy) { "$($entry.Label)   (open in a tab)" } else { $entry.Label })) }
-            for ($i = 0; $i -lt $st.Targets.Count; $i++) { if ($st.Selected.Contains([string]$st.Targets[$i].Id)) { $targetList.SetSelected($i, $true) } }
+            $st.Lines.Clear()
+            $folder = ''
+            foreach ($entry in $st.Targets) {
+                if ($entry.Folder -ne $folder) {
+                    $folder = $entry.Folder
+                    $heading = New-Object PSTerm.Render.ThemedListRow
+                    $heading.Text = $folder; $heading.IsHeader = $true
+                    [void]$targetList.Items.Add($heading); $st.Lines.Add($null)
+                }
+                $line = New-Object PSTerm.Render.ThemedListRow
+                $line.Text = $(if ($entry.Busy) { "$($entry.Name)   (open in a tab)" } else { $entry.Name })
+                $line.Indented = [bool]$entry.Folder
+                [void]$targetList.Items.Add($line); $st.Lines.Add($entry)
+            }
+            for ($i = 0; $i -lt $st.Lines.Count; $i++) { if ($st.Lines[$i] -and $st.Selected.Contains([string]$st.Lines[$i].Id)) { $targetList.SetSelected($i, $true) } }
             $targetList.EndUpdate()
+            if ($targetList.Items.Count -gt 0) { $targetList.TopIndex = $top }
         }
         finally { $st.Building = $false }
         $pickCount.Text = "$($st.Selected.Count) picked"
@@ -428,10 +472,30 @@ function New-PSTermPluginDialog {
 
     $targetList.Add_SelectedIndexChanged({
         if ($st.Building) { return }
-        for ($i = 0; $i -lt $st.Targets.Count; $i++) {
-            $id = [string]$st.Targets[$i].Id
+        for ($i = 0; $i -lt $st.Lines.Count; $i++) {
+            if (-not $st.Lines[$i]) { continue }
+            $id = [string]$st.Lines[$i].Id
             if ($targetList.GetSelected($i)) { [void]$st.Selected.Add($id) } else { [void]$st.Selected.Remove($id) }
         }
+        $pickCount.Text = "$($st.Selected.Count) picked"
+    }.GetNewClosure())
+
+    # A click on a folder heading picks the devices listed under it, or unpicks them if all already are.
+    $targetList.Add_HeaderClick({
+        param($sender, $e)
+        $under = @(for ($i = $e.Index + 1; $i -lt $st.Lines.Count -and $st.Lines[$i]; $i++) { $i })
+        $pick = @($under | Where-Object { -not $st.Selected.Contains([string]$st.Lines[$_].Id) }).Count -gt 0
+        $top = $targetList.TopIndex
+        $st.Building = $true
+        try {
+            foreach ($i in $under) {
+                $id = [string]$st.Lines[$i].Id
+                if ($pick) { [void]$st.Selected.Add($id) } else { [void]$st.Selected.Remove($id) }
+                $targetList.SetSelected($i, $pick)
+            }
+            $targetList.TopIndex = $top
+        }
+        finally { $st.Building = $false }
         $pickCount.Text = "$($st.Selected.Count) picked"
     }.GetNewClosure())
     $filter.Add_TextChanged({ if (-not $st.Building) { & $fillTargets } }.GetNewClosure())
@@ -703,8 +767,25 @@ function New-PSTermPluginDialog {
 
     $logButton.Add_Click({ if ($st.Run -and $st.Run.LogPath) { Start-Process notepad.exe -ArgumentList ('"' + $st.Run.LogPath + '"') } }.GetNewClosure())
 
+    # A window made narrower takes the room from the device list before the output disappears.
+    $fitList = {
+        $room = $shell.Body.ClientSize.Width - $shell.Body.Padding.Horizontal - $left.Width - $splitter.Width - $splitter.MinExtra
+        if ($mid.Width -gt [Math]::Max($midMinimum, $room)) { $mid.Width = [Math]::Max($midMinimum, $room) }
+    }.GetNewClosure()
+    $form.Add_Resize($fitList)
+    $form.Add_Shown($fitList)
+
     # Closing the window with a run in progress lets the devices go.
+    $openedWidth = $mid.Width
     $form.Add_FormClosing({
+        if ($mid.Width -ne $openedWidth) {
+            try {
+                $current = Import-PSTermSettings -Root $State.Root
+                $current.pluginDeviceWidth = [int]($mid.Width / $scale)
+                Save-PSTermSettings -Root $State.Root -Settings $current
+            }
+            catch { }    # the width is not worth keeping the window open for
+        }
         $timer.Stop()
         if ($st.Run -and -not $st.Run.Done) { try { Stop-PSTermPluginRun -Run $st.Run } catch { } }
         if ($st.Preview) { $st.Preview.Dispose(); $st.Preview = $null }
@@ -728,6 +809,7 @@ function New-PSTermPluginDialog {
         PluginList = $pluginList; TargetList = $targetList; Grid = $grid; Picture = $picture; Status = $status
         RunButton = $runButton; StopButton = $stopButton; ViewBox = $viewBox; Filter = $filter
         PickAll = $pickAll; PickNone = $pickNone; LoginBox = $loginBox; EnableBox = $enableBox
+        DevicePanel = $mid; Splitter = $splitter
         Start = $start; Poll = { $timer.Stop(); [void](Update-PSTermPluginRun -Run $st.Run); if ($st.Run.Done) { & $finish } else { $timer.Start() } }.GetNewClosure()
         Timer = $timer
     }

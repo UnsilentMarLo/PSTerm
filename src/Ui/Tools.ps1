@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Smaller dialogs: prompts, the host-key popup, quick credentials, and the
+    Smaller dialogs: prompts, the host-key popup, saved credentials, and the
     import and export of sessions.
 
 .DESCRIPTION
@@ -281,17 +281,18 @@ function Show-PSTermHostKeyDialog {
 }
 
 # =============================================================================
-# Quick credentials
+# Credentials
 # =============================================================================
 
 function Show-PSTermCredentialManager {
     <#
     .SYNOPSIS
-        Add, change and delete quick credentials. Secrets are stored encrypted.
+        Add, change and delete the saved credentials: the logins connections and folders use, and
+        passwords to type into the terminal. Passwords are stored encrypted.
     #>
     param([Parameter(Mandatory)]$State)
 
-    $shell = New-PSTermDialogShell -State $State -Title 'Quick credentials' -Width 640 -Height 360 -OkText 'Close' -NoCancel
+    $shell = New-PSTermDialogShell -State $State -Title 'Credentials' -Width 660 -Height 400 -OkText 'Close' -NoCancel
     $scale = $shell.Scale
     $theme = $State.Theme
 
@@ -304,19 +305,34 @@ function Show-PSTermCredentialManager {
 
     $right = New-PSTermFieldGrid
     $right.Dock = 'Top'
-    $nameBox = Add-PSTermField $right 'Name' (New-PSTermTextField '') $theme -Tip 'What the credential is for, for example "Lab enable". It is the name shown in the Credentials menu.' -Tips $shell.Tips
-    $userBox = Add-PSTermField $right 'User name' (New-PSTermTextField '') $theme -Tip 'Optional. Leave empty for a secret that is typed on its own, such as an enable password.' -Tips $shell.Tips
-    $secretPanel = New-PSTermPasswordField -Tips $shell.Tips -Tip 'The secret that is typed into the terminal. It is stored encrypted for your Windows account and never written to the connection file.'
-    [void](Add-PSTermField $right 'Secret' $secretPanel $theme)
+    $nameBox = Add-PSTermField $right 'Name' (New-PSTermTextField '') $theme -Tip 'What the credential is for, for example "Core switches" or "Lab enable". It is the name you pick it by.' -Tips $shell.Tips
+    $userBox = Add-PSTermField $right 'User name' (New-PSTermTextField '') $theme -Tip 'The name to log in with. Leave empty for a password that is used on its own, such as an enable password.' -Tips $shell.Tips
+    $secretPanel = New-PSTermPasswordField -Tips $shell.Tips -Tip 'Stored encrypted and never written to the connection file.'
+    [void](Add-PSTermField $right 'Password' $secretPanel $theme)
     $secretBox = $secretPanel.Tag
 
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = "Leave the secret empty to keep the one that is saved."
+    $hint.Text = "Leave the password empty to keep the one that is saved."
     $hint.ForeColor = $theme.TextMuted
     $hint.Tag = 'muted'
     $hint.Dock = 'Top'
     $hint.Height = [int]((New-PSTermFont).Height * 1.8)
     $hint.Padding = New-Object System.Windows.Forms.Padding(8, 4, 0, 0)
+
+    # Where the selected one is used: a change here reaches all of those.
+    $usage = New-Object System.Windows.Forms.Label
+    $usage.ForeColor = $theme.TextMuted
+    $usage.Tag = 'muted'
+    $usage.Dock = 'Top'
+    $usage.Height = $hint.Height
+    $usage.Padding = $hint.Padding
+    $usageText = {
+        param($use)
+        $parts = @()
+        if ($use.Connections) { $parts += "$($use.Connections) connection$(if ($use.Connections -ne 1) { 's' })" }
+        if ($use.Folders) { $parts += "$($use.Folders) folder$(if ($use.Folders -ne 1) { 's' })" }
+        $parts -join ' and '
+    }
 
     $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
     $buttons.Dock = 'Top'
@@ -330,9 +346,10 @@ function Show-PSTermCredentialManager {
     $buttons.Controls.AddRange(@($new, $save, $delete))
     $shell.Tips.SetTip($new, 'Clear the fields to enter a new credential.')
     $shell.Tips.SetTip($save, 'Save this credential (add it, or update the selected one).')
-    $shell.Tips.SetTip($delete, 'Delete the selected credential and its stored secret.')
+    $shell.Tips.SetTip($delete, 'Delete the selected credential and its stored password.')
 
     $shell.Body.Controls.Add($buttons)
+    $shell.Body.Controls.Add($usage)
     $shell.Body.Controls.Add($hint)
     $shell.Body.Controls.Add($right)
     $shell.Body.Controls.Add($list)
@@ -354,20 +371,27 @@ function Show-PSTermCredentialManager {
         $nameBox.Text = [string]$c.name
         $userBox.Text = [string]$c.username
         $secretBox.Text = ''
+        $where = & $usageText (Get-PSTermCredentialUse -Store $State.Store -Id $edit.Id)
+        $usage.Text = if ($where) { "Used by $where." } else { 'Not used by any connection or folder.' }
+        if (Test-PSTermSecretUnreadable -Root $State.Root -Key ([string]$c.secretKey)) { $usage.Text += ' Password not readable on this PC.' }
     }.GetNewClosure()
     $list.Add_SelectedIndexChanged($load)
 
     $new.Add_Click({
         $list.ClearSelected()
         $edit.Id = ''
-        $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''
+        $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''; $usage.Text = ''
         $nameBox.Focus() | Out-Null
     }.GetNewClosure())
 
     $save.Add_Click({
         $name = $nameBox.Text.Trim()
         if (-not $name) {
-            [void](Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Quick credentials' -Message 'Give the credential a name.' -Level Warning)
+            [void](Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Credentials' -Message 'Give the credential a name.' -Level Warning)
+            return
+        }
+        if (@($State.Store.credentials) | Where-Object { $_.name -eq $name -and [string]$_.id -ne $edit.Id }) {
+            [void](Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Credentials' -Message "There is already a credential called '$name'." -Level Warning)
             return
         }
         $splat = @{ Store = $State.Store; Root = $State.Root; Name = $name; Username = $userBox.Text.Trim(); Secret = $secretBox.Text }
@@ -386,13 +410,15 @@ function Show-PSTermCredentialManager {
         if (-not $edit.Id) { return }
         $c = Get-PSTermCredentialById -Store $State.Store -Id $edit.Id
         if (-not $c) { return }
-        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete credential' -Buttons YesNo -Level Warning `
-            -Message "Delete '$($c.name)' and its stored secret?"
+        $question = "Delete '$($c.name)' and its stored password?"
+        $where = & $usageText (Get-PSTermCredentialUse -Store $State.Store -Id $edit.Id)
+        if ($where) { $question += "`n`nUsed by $where. They keep their user name, but will ask for the password." }
+        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete credential' -Buttons YesNo -Level Warning -Message $question
         if ($answer -ne 'Yes') { return }
         Remove-PSTermCredential -Store $State.Store -Root $State.Root -Id $edit.Id
         Save-PSTermProfiles -Root $State.Root -Store $State.Store
         $edit.Id = ''
-        $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''
+        $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''; $usage.Text = ''
         & $refresh
     }.GetNewClosure())
 
@@ -604,7 +630,7 @@ function Show-PSTermSnippetManager {
     $textBox.AcceptsReturn = $true
     $textBox.WordWrap = $false
     $textBox.Height = [int](190 * $scale)
-    [void](Add-PSTermField $right 'Commands' $textBox $theme -Tip 'One command per line. A line starting with ! is a comment and is not sent. {{name}} marks a value that is asked for when the snippet is used; {{name}} and {{host}} are filled in from the connection. Lines starting with @ wait or type for you: @wait <pattern>, @timeout <seconds>, @sleep <seconds>, @secret <quick credential>, @type <text>.' -Tips $shell.Tips)
+    [void](Add-PSTermField $right 'Commands' $textBox $theme -Tip 'One command per line. A line starting with ! is a comment and is not sent. {{name}} marks a value that is asked for when the snippet is used; {{name}} and {{host}} are filled in from the connection. Lines starting with @ wait or type for you: @wait <pattern>, @timeout <seconds>, @sleep <seconds>, @secret <credential name>, @type <text>.' -Tips $shell.Tips)
 
     $hint = New-Object System.Windows.Forms.Label
     $hint.Text = "{{variable}} is asked for when the snippet is used ({{name}} and {{host}} come from the connection). A line starting with ! is not sent. @wait <pattern>, @sleep <seconds> and @secret <credential> make it wait for the device or type a saved secret."
@@ -1047,7 +1073,7 @@ function Invoke-PSTermImportNetBox {
         $queryBox = Add-PSTermField $grid 'Filter' (New-PSTermTextField $values.Query) $theme -Tip 'Optional, as NetBox writes it in a URL: site=ams1&role=switch&status=active. Empty reads every device.' -Tips $tips
         $groupBox = Add-PSTermField $grid 'Subfolders by' (New-PSTermComboField -Items @($groups.Keys) -Value (@($groups.Keys | Where-Object { $groups[$_] -eq $values.Group })[0])) $theme -Tip 'Sort the devices into a folder per site, per role, or per site and then role.' -Tips $tips
         $folderBox = Add-PSTermField $grid 'Into folder' (New-PSTermComboField -Items (Get-PSTermAllFolderPaths -Store $State.Store) -Value $values.Folder -Editable) $theme -Tip 'The folder the devices go into. A new name creates it.' -Tips $tips
-        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember the address and token (encrypted for this Windows account)' $remembered) $theme -Tip 'Keeps them in the same encrypted store as passwords, so the next import needs only a click. Untick to forget them.' -Tips $tips
+        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember the address and token (encrypted)' $remembered) $theme -Tip 'Keeps them in the same encrypted store as passwords, so the next import needs only a click. Untick to forget them.' -Tips $tips
 
         $hint = New-Object System.Windows.Forms.Label
         $hint.Dock = 'Fill'
@@ -1086,7 +1112,7 @@ function Invoke-PSTermImportNetBox {
             [void](Set-PSTermSecret -Root $State.Root -Key 'netbox.url' -Value $values.Url)
             [void](Set-PSTermSecret -Root $State.Root -Key 'netbox.token' -Value $values.Token)
         }
-        else {
+        elseif (-not (Test-PSTermSecretUnreadable -Root $State.Root -Key 'netbox.token')) {
             Remove-PSTermSecret -Root $State.Root -Key 'netbox.url'
             Remove-PSTermSecret -Root $State.Root -Key 'netbox.token'
         }
@@ -1288,8 +1314,417 @@ function Invoke-PSTermImportSessions {
 }
 
 # =============================================================================
+# Master password
+# =============================================================================
+
+function Show-PSTermMasterPassword {
+    <#
+    .SYNOPSIS
+        Set, enter, change or remove the master password that lets other PCs read the saved passwords.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $theme = $State.Theme
+    $title = 'Master password'
+    $mode = Get-PSTermVaultState -Root $State.Root
+    $text = @{
+        None     = "Saved passwords can only be read on this PC. With a master password, every PC that uses the same profile folder (Menu > Profile folder) can read them, and asks for it once.`r`n`r`nChoose a long one that you use nowhere else. It cannot be recovered."
+        Locked   = 'The passwords in this profile folder are protected by a master password. Enter it to use them on this PC. You are asked only once.'
+        Unlocked = 'The master password is on and this PC is unlocked. To change it, enter a new one; the other PCs then ask for the new one once.'
+    }[$mode]
+    $okText = @{ None = 'Turn on'; Locked = 'Unlock'; Unlocked = 'Change' }[$mode]
+    $cancelText = @{ None = 'Cancel'; Locked = 'Later'; Unlocked = 'Close' }[$mode]
+    $height = @{ None = 220; Locked = 195; Unlocked = 225 }[$mode]
+    $shell = New-PSTermDialogShell -State $State -Title $title -Width 540 -Height $height -OkText $okText -CancelText $cancelText
+    $scale = $shell.Scale
+
+    $grid = New-PSTermFieldGrid
+    $grid.Dock = 'Top'
+    $first = New-PSTermPasswordField -Tips $shell.Tips
+    $second = New-PSTermPasswordField -Tips $shell.Tips
+    if ($mode -eq 'Locked') {
+        [void](Add-PSTermField $grid 'Master password' $first $theme -Tips $shell.Tips -Tip 'The one set on the PC where this profile folder was first protected.')
+    }
+    else {
+        [void](Add-PSTermField $grid 'New password' $first $theme -Tips $shell.Tips -Tip 'At least 8 characters. Anyone who gets a copy of the profile folder can try passwords against it, so longer is much better.')
+        [void](Add-PSTermField $grid 'Repeat' $second $theme -Tips $shell.Tips -Tip 'The same once more, because a typing mistake could not be undone.')
+    }
+
+    $note = New-PSTermLabel -Text $text -Theme $theme
+    $note.ForeColor = $theme.TextMuted
+    $note.Tag = 'muted'
+    $note.Dock = 'Top'
+    $note.MaximumSize = New-Object System.Drawing.Size([int](505 * $scale), 0)
+    $note.Padding = New-Object System.Windows.Forms.Padding(0, 0, 0, [int](6 * $scale))
+
+    $done = @{ Message = ''; Warning = '' }
+    $extra = New-Object System.Windows.Forms.FlowLayoutPanel
+    $extra.Dock = 'Top'
+    $extra.Height = $shell.RowHeight + [int](12 * $scale)
+    $extra.Padding = New-Object System.Windows.Forms.Padding(8, 4, 0, 0)
+    $addButton = {
+        param($caption, $tip)
+        $button = New-Object System.Windows.Forms.Button
+        $button.Text = $caption
+        $button.Width = [int](150 * $scale); $button.Height = $shell.RowHeight
+        $shell.Tips.SetTip($button, $tip)
+        $extra.Controls.Add($button)
+        $button
+    }
+    if ($mode -eq 'Unlocked') {
+        $forget = & $addButton 'Forget on this PC' 'This PC asks for the master password again. Nothing changes for the others.'
+        $forget.Add_Click({
+            Lock-PSTermVault -Root $State.Root
+            $done.Message = 'This PC forgot the master password.'
+            $shell.Form.DialogResult = 'Cancel'
+        }.GetNewClosure())
+        $off = & $addButton 'Turn off...' 'No master password any more: the saved passwords can be read on this PC only.'
+        $off.Add_Click({
+            $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title $title -Buttons YesNo -Level Warning -Message "Turn the master password off?`r`n`r`nThe saved passwords stay readable on this PC. Other PCs that use this profile folder can no longer read them."
+            if ($answer -ne 'Yes') { return }
+            Disable-PSTermVault -Root $State.Root
+            $done.Message = 'Master password turned off.'
+            $shell.Form.DialogResult = 'Cancel'
+        }.GetNewClosure())
+    }
+    elseif ($mode -eq 'Locked') {
+        $lost = & $addButton 'Forgot it...' 'Start over without the master password. The passwords saved under it are lost.'
+        $lost.Add_Click({
+            $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title $title -Buttons YesNo -Level Warning -Message "Remove the master password and every password saved under it?`r`n`r`nThey cannot be brought back, for this PC and for every other one that uses this profile folder. Connections, folders and credentials stay; their passwords have to be typed in again."
+            if ($answer -ne 'Yes') { return }
+            $count = Remove-PSTermVault -Root $State.Root
+            $done.Message = "Master password removed, together with $count saved password(s)."
+            $shell.Form.DialogResult = 'Cancel'
+        }.GetNewClosure())
+    }
+
+    if ($extra.Controls.Count) { $shell.Body.Controls.Add($extra) }
+    $shell.Body.Controls.Add($grid)
+    $shell.Body.Controls.Add($note)
+    $shell.Form.Add_Shown({ [void]$first.Tag.Focus() }.GetNewClosure())
+
+    $shell.Form.Add_FormClosing({
+        param($sender, $e)
+        if ($sender.DialogResult -ne 'OK') { return }
+        $password = [string]$first.Tag.Text
+        $problem = ''
+        if ($mode -ne 'Locked') {
+            if ($password.Length -lt 8) { $problem = 'Use at least 8 characters.' }
+            elseif ($password -cne [string]$second.Tag.Text) { $problem = 'The two entries are not the same.' }
+        }
+        if (-not $problem) {
+            [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
+            try {
+                if ($mode -eq 'Locked') {
+                    if (Unlock-PSTermVault -Root $State.Root -Password $password) { $done.Message = 'Unlocked: the saved passwords can be used on this PC.' }
+                    else { $problem = 'That is not the master password of this profile folder.' }
+                }
+                else {
+                    $result = Enable-PSTermVault -Root $State.Root -Password $password
+                    $done.Message = if ($mode -eq 'None') { 'Master password set.' } else { 'Master password changed.' }
+                    if ($result.Unreadable) {
+                        $done.Warning = "$($result.Unreadable) saved password(s) cannot be read on this PC, so they are not covered yet.`r`n`r`nStart PSTerm on the PC that saved them and enter the master password there, or type them in again."
+                    }
+                }
+            }
+            catch { $problem = $_.Exception.Message }
+            finally { [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default }
+        }
+        if ($problem) {
+            $e.Cancel = $true
+            $sender.DialogResult = 'None'
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title $title -Level Warning -Message $problem)
+        }
+    }.GetNewClosure())
+
+    [void](Show-PSTermDialogShell -Shell $shell -State $State)
+    if ($done.Message) { Set-PSTermStatusMessage -State $State -Message $done.Message }
+    if ($done.Warning) { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Level Warning -Message $done.Warning) }
+}
+
+function Request-PSTermUnlock {
+    <#
+    .SYNOPSIS
+        At start, and after changing the profile folder: ask for the master password if this PC does not
+        have it yet, or move passwords saved only for this PC under it.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    try {
+        switch (Get-PSTermVaultState -Root $State.Root) {
+            'Locked' { Show-PSTermMasterPassword -State $State }
+            'Unlocked' { [void](Update-PSTermVaultEntries -Root $State.Root) }
+        }
+    }
+    catch { Set-PSTermStatusMessage -State $State -Message "The saved passwords could not be opened: $($_.Exception.Message)" -Level Warning }
+}
+
+# =============================================================================
 # Settings
 # =============================================================================
+
+function Switch-PSTermProfileFolder {
+    <#
+    .SYNOPSIS
+        Move PSTerm to another profile folder while it is running.
+    .PARAMETER Copy
+        Take the connections, credentials, settings and snippets along (what the folder lacks).
+    #>
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '', [switch]$Copy)
+
+    $old = Get-PSTermProfileFolder -Root $State.Root
+    $default = Join-Path $State.Root 'Profiles'
+    $text = $Folder.Trim().Trim('"')
+    $new = if ($text) { [System.IO.Path]::Combine($State.Root, [System.Environment]::ExpandEnvironmentVariables($text)) } else { $default }
+    # What is folded and how wide the list is belong to the folder being left.
+    Save-PSTermWindowLayout -State $State
+    if (-not (Test-Path -LiteralPath $new)) { New-Item -ItemType Directory -Path $new -Force -ErrorAction Stop | Out-Null }
+    if ($Copy) { Copy-PSTermProfileFiles -From $old -To $new }
+    Set-PSTermProfileFolder -Root $State.Root -Folder $(if ($new.TrimEnd('\') -eq $default.TrimEnd('\')) { '' } else { $text })
+
+    # Everything held in memory is read again, so nothing from the old folder is saved into the new one.
+    $State.Store = Import-PSTermProfiles -Root $State.Root
+    $settings = Import-PSTermSettings -Root $State.Root
+    $State.Collapsed.Clear()
+    foreach ($tag in @($settings.collapsedFolders)) { if ($tag) { $State.Collapsed[[string]$tag] = $true } }
+    $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
+    Apply-PSTermTheme -State $State
+    Update-PSTermTree -State $State
+    Update-PSTermHighlights -State $State
+    Set-PSTermStatusMessage -State $State -Message "Profile folder: $new"
+}
+
+function Show-PSTermProfileFolder {
+    <#
+    .SYNOPSIS
+        Choose where PSTerm keeps the user's files.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $theme = $State.Theme
+    $current = Get-PSTermProfileFolder -Root $State.Root
+    $shell = New-PSTermDialogShell -State $State -Title 'Profile folder' -Width 620 -Height 250 -OkText 'Use this folder'
+
+    $grid = New-PSTermFieldGrid
+    $grid.Dock = 'Top'
+    $row = New-PSTermPickRow -Control (New-PSTermTextField $current) -Button 'Browse...'
+    [void](Add-PSTermField $grid 'Folder' $row $theme -Tips $shell.Tips -Tip 'Where connections, saved credentials, settings, snippets and your highlight rules are kept. Empty: the Profiles folder beside PSTerm. %USERPROFILE% and the like work.')
+    $box = $row.Tag
+    $box.AccessibleName = 'Folder'
+    $shell.Tips.SetTip($row.Controls[1], 'Pick a folder.')
+    $row.Controls[1].Add_Click({
+        $picker = New-Object System.Windows.Forms.FolderBrowserDialog
+        try {
+            $picker.Description = 'The folder for connections, credentials, settings and snippets'
+            if (Test-Path -LiteralPath $box.Text) { $picker.SelectedPath = $box.Text }
+            if ($picker.ShowDialog($shell.Form) -eq 'OK') { $box.Text = $picker.SelectedPath }
+        }
+        finally { $picker.Dispose() }
+    }.GetNewClosure())
+
+    $about = if ((Get-PSTermVaultState -Root $State.Root) -eq 'None') { 'Saved passwords can only be read on this PC. To use them from a shared or synced folder on other PCs, set a master password (Menu > Master password).' }
+        else { 'Saved passwords are protected by your master password: another PC that uses this folder asks for it once.' }
+    $note = New-PSTermLabel -Text $about -Theme $theme
+    $note.ForeColor = $theme.TextMuted
+    $note.Tag = 'muted'
+    $note.Dock = 'Top'
+    $note.MaximumSize = New-Object System.Drawing.Size([int](580 * $shell.Scale), 0)
+    $note.Padding = New-Object System.Windows.Forms.Padding(0, [int](10 * $shell.Scale), 0, 0)
+    $shell.Body.Controls.Add($note)
+    $shell.Body.Controls.Add($grid)
+
+    if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+
+    $text = $box.Text.Trim().Trim('"')
+    $new = if ($text) { [System.IO.Path]::Combine($State.Root, [System.Environment]::ExpandEnvironmentVariables($text)) } else { Join-Path $State.Root 'Profiles' }
+    if ($new.TrimEnd('\') -eq $current.TrimEnd('\')) { return }
+
+    $copy = $false
+    if (Test-Path -LiteralPath (Join-Path $new 'profiles.json')) {
+        [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Profile folder' -Message "That folder already holds connections, and PSTerm switches to them.`r`n`r`nThe ones you have now stay in:`r`n$current")
+    }
+    else {
+        $copy = (Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Profile folder' -Buttons YesNo -Message "Copy your connections, saved credentials, settings and snippets to the new folder?`r`n`r`nNo: start there with an empty list. Either way the files stay where they are now too.") -eq 'Yes'
+    }
+    try { Switch-PSTermProfileFolder -State $State -Folder $text -Copy:$copy }
+    catch {
+        [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Profile folder' -Level Warning -Message "That folder cannot be used:`r`n$($_.Exception.Message)")
+        return
+    }
+    Request-PSTermUnlock -State $State
+}
+
+function Show-PSTermColorPicker {
+    <#
+    .SYNOPSIS
+        Pick a colour: a field of ready ones, or its #RRGGBB.
+    .OUTPUTS
+        '#RRGGBB', '' for "none of my own", or $null when cancelled.
+    #>
+    param([Parameter(Mandatory)]$State, $Owner, [string]$Title = 'Colour', [AllowEmptyString()][string]$Value = '')
+
+    $shell = New-PSTermDialogShell -State $State -Title $Title -Width 420 -Height 300 -OkText 'Use it'
+    $scale = $shell.Scale
+    $theme = $State.Theme
+
+    $colours = @(
+        '#000000', '#12141A', '#1E1E1E', '#2B2B2B', '#555555', '#888888', '#CCCCCC', '#E5E5E5', '#F5F5F5', '#FFFFFF',
+        '#3B0D0D', '#7A1F1F', '#C42B1C', '#FF6B6B', '#4A2A00', '#A85A00', '#E6B450', '#FFB52E', '#FFD54A', '#FFF3C4',
+        '#07100A', '#0F3D1E', '#107C10', '#4AF272', '#6BD68A', '#002B36', '#007373', '#38A8A8', '#4FD6D6', '#C8F4F4',
+        '#012456', '#0B2A4A', '#005FB8', '#3B8EEA', '#60B0FF', '#B5D5FF', '#2A0E3B', '#6B2D8F', '#B267C9', '#FDF6E3'
+    )
+
+    $box = New-Object System.Windows.Forms.TextBox
+    $box.Text = $Value
+    $box.AccessibleName = 'Colour as #RRGGBB'
+    $row = New-PSTermFieldGrid
+    $row.Dock = 'Bottom'
+    [void](Add-PSTermField $row '#RRGGBB' $box $theme -Tips $shell.Tips -Tip 'The colour as red, green and blue in hexadecimal, for example #1E2A3C. Empty: no colour of your own.')
+
+    $swatches = New-Object System.Windows.Forms.FlowLayoutPanel
+    $swatches.Dock = 'Fill'
+    $cell = [int](30 * $scale)
+    $buttons = @()
+    foreach ($hex in $colours) {
+        $button = New-Object System.Windows.Forms.Button
+        $button.Size = New-Object System.Drawing.Size($cell, $cell)
+        $button.Margin = New-Object System.Windows.Forms.Padding([int](3 * $scale))
+        $button.Tag = $hex
+        $button.AccessibleName = $hex
+        $button.Add_Click({ $box.Text = $hex }.GetNewClosure())
+        $button.Add_DoubleClick({ $box.Text = $hex; $shell.Form.DialogResult = 'OK' }.GetNewClosure())
+        $shell.Tips.SetTip($button, $hex)
+        $swatches.Controls.Add($button)
+        $buttons += $button
+    }
+    $shell.Body.Controls.Add($swatches)
+    $shell.Body.Controls.Add($row)
+
+    $shell.Form.Add_FormClosing({
+        param($sender, $e)
+        if ($sender.DialogResult -eq 'OK' -and $box.Text.Trim() -and -not (Test-PSTermColorText -Text $box.Text)) {
+            $e.Cancel = $true
+            $sender.DialogResult = 'None'
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title $Title -Level Warning -Message 'Write the colour as #RRGGBB, for example #1E2A3C.')
+        }
+    }.GetNewClosure())
+
+    Set-PSTermFormTheme -Control $shell.Form -Theme $theme
+    # After theming, which would give the swatches the colour of an ordinary button.
+    foreach ($button in $buttons) {
+        $button.FlatStyle = 'Flat'
+        $button.UseVisualStyleBackColor = $false
+        $button.BackColor = [PSTerm.Render.TerminalPalette]::ColorFromHex([string]$button.Tag)
+        $button.FlatAppearance.BorderColor = $theme.BorderStrong
+        $button.FlatAppearance.MouseOverBackColor = $button.BackColor
+    }
+    try {
+        $parent = if ($Owner) { $Owner } else { $State.Form }
+        if ($shell.Form.ShowDialog($parent) -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+        Format-PSTermColorText -Text $box.Text
+    }
+    finally { $shell.Tips.Dispose(); $shell.Form.Dispose() }
+}
+
+function Show-PSTermColorSettings {
+    <#
+    .SYNOPSIS
+        The colours of the window (for the dark and the light theme) and of terminals that set none.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $settings = Import-PSTermSettings -Root $State.Root
+    $theme = $State.Theme
+    $mode = [string]$theme.Mode
+
+    $shell = New-PSTermDialogShell -State $State -Title 'Colours' -Width 560 -Height 520 -OkText 'Save'
+    $grid = New-PSTermFieldGrid
+    $grid.Dock = 'Top'
+
+    $heading = {
+        param([string]$Text)
+        $label = New-PSTermLabel -Text $Text -Theme $theme
+        $label.Margin = New-Object System.Windows.Forms.Padding(0, [int](8 * $shell.Scale), 0, 2)
+        $label.Font = New-PSTermFont -Style Bold
+        $at = $grid.RowCount
+        $grid.RowCount = $at + 1
+        [void]$grid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
+        $grid.Controls.Add($label, 0, $at)
+        $grid.SetColumnSpan($label, 2)
+    }
+    $rows = [ordered]@{}
+    $colourRow = {
+        param([string]$Key, [string]$Label, [string]$Tip)
+        $row = New-PSTermPickRow -Control (New-PSTermTextField ([string]$settings.$Key)) -Button 'Pick...'
+        [void](Add-PSTermField $grid $Label $row $theme -Tips $shell.Tips -Tip $Tip)
+        $row.Tag.AccessibleName = $Label
+        $rows[$Key] = $row
+    }
+
+    & $heading "Window, $($mode.ToLowerInvariant()) theme"
+    & $colourRow "ui${mode}Background" 'Background' 'Behind the panels. Empty: PSTerm''s own.'
+    & $colourRow "ui${mode}Surface" 'Panels' 'The session list, the toolbar and the dialogs. Fields and borders are shaded from this.'
+    & $colourRow "ui${mode}Text" 'Text' 'The text of the window. Pick one that stands out against the panel colour.'
+    & $colourRow "ui${mode}Accent" 'Highlight' 'Selections, the active tab and other marks.'
+
+    & $heading 'Terminals (unless a folder or connection sets its own)'
+    $scheme = Add-PSTermField $grid 'Colour scheme' (New-PSTermComboField -Items (@('(default)') + @(Get-PSTermTerminalSchemeNames)) -Value $(if ($settings.terminalScheme) { [string]$settings.terminalScheme } else { '(default)' })) $theme -Tips $shell.Tips `
+        -Tip 'For connections that pick none, and whose folders pick none. (default): Dark.'
+    & $colourRow 'terminalForeground' 'Text colour' 'Empty: the scheme''s.'
+    & $colourRow 'terminalBackground' 'Background colour' 'Empty: the scheme''s.'
+    & $colourRow 'terminalCursor' 'Cursor colour' 'Empty: the scheme''s.'
+
+    foreach ($key in @($rows.Keys)) {
+        $row = $rows[$key]
+        $box = $row.Tag
+        $title = [string]$box.AccessibleName
+        $row.Controls[1].Add_Click({
+            $picked = Show-PSTermColorPicker -State $State -Owner $shell.Form -Title $title -Value $box.Text
+            if ($null -ne $picked) { $box.Text = $picked }
+        }.GetNewClosure())
+        $shell.Tips.SetTip($row.Controls[1], 'Choose the colour.')
+    }
+
+    $reset = New-Object System.Windows.Forms.Button
+    $reset.Text = 'Reset all'
+    $reset.Width = [int](110 * $shell.Scale); $reset.Height = $shell.RowHeight
+    $reset.Add_Click({
+        foreach ($row in $rows.Values) { $row.Tag.Text = '' }
+        $scheme.SelectedIndex = 0
+    }.GetNewClosure())
+    $shell.Tips.SetTip($reset, 'Empty every field here, for PSTerm''s own colours. Applied when you press Save.')
+    $shell.Flow.Controls.Add($reset)
+
+    $page = New-Object PSTerm.Render.ThemedPanel
+    $page.Dock = 'Fill'
+    $page.AutoScroll = $true
+    $page.Controls.Add($grid)
+    $shell.Body.Controls.Add($page)
+
+    $shell.Form.Add_FormClosing({
+        param($sender, $e)
+        if ($sender.DialogResult -ne 'OK') { return }
+        foreach ($row in $rows.Values) {
+            if ($row.Tag.Text.Trim() -and -not (Test-PSTermColorText -Text $row.Tag.Text)) {
+                $e.Cancel = $true
+                $sender.DialogResult = 'None'
+                [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Colours' -Level Warning -Message "$($row.Tag.AccessibleName): write the colour as #RRGGBB, for example #1E2A3C, or leave it empty.")
+                return
+            }
+        }
+    }.GetNewClosure())
+
+    if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+
+    $settings = Import-PSTermSettings -Root $State.Root
+    foreach ($key in @($rows.Keys)) { $settings.$key = Format-PSTermColorText -Text $rows[$key].Tag.Text }
+    $settings.terminalScheme = $(if ($scheme.SelectedIndex -gt 0) { [string]$scheme.SelectedItem } else { '' })
+    Save-PSTermSettings -Root $State.Root -Settings $settings
+    $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
+    Apply-PSTermTheme -State $State
+    Update-PSTermHighlights -State $State
+    Set-PSTermStatusMessage -State $State -Message 'Colours saved.'
+}
 
 function Show-PSTermSettings {
     <#

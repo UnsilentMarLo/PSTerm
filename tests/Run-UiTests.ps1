@@ -42,6 +42,40 @@ Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Pat
 Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeTransferDevice.cs')
 . (Join-Path $PSScriptRoot 'Fixtures\New-FakeSwitchFactory.ps1')
 
+# Which windows the system tooltips of this thread are really attached to (.NET's own list can say otherwise).
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class TipTools
+{
+    [StructLayout(LayoutKind.Sequential)] private struct Rect { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] private struct ToolInfo { public int cbSize; public int uFlags; public IntPtr hwnd; public IntPtr uId; public Rect rect; public IntPtr hinst; public IntPtr lpszText; public IntPtr lParam; public IntPtr lpReserved; }
+    private delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] private static extern bool EnumThreadWindows(int id, EnumProc callback, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder name, int max);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")] private static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, ref ToolInfo l);
+    [DllImport("kernel32.dll")] private static extern int GetCurrentThreadId();
+    public static IntPtr[] Windows()
+    {
+        List<IntPtr> found = new List<IntPtr>();
+        EnumThreadWindows(GetCurrentThreadId(), delegate(IntPtr h, IntPtr l)
+        {
+            StringBuilder name = new StringBuilder(100); GetClassName(h, name, 100);
+            if (name.ToString().IndexOf("tooltips_class32", StringComparison.OrdinalIgnoreCase) < 0) return true;
+            for (int i = 0; ; i++)
+            {
+                ToolInfo info = new ToolInfo(); info.cbSize = Marshal.SizeOf(typeof(ToolInfo));
+                if (SendMessage(h, 0x0400 + 58 /* TTM_ENUMTOOLSW */, (IntPtr)i, ref info) == IntPtr.Zero) break;
+                if ((info.uFlags & 1 /* TTF_IDISHWND */) != 0) found.Add(info.uId);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found.ToArray();
+    }
+}
+'@
 Add-Type -Namespace T -Name W -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, int m, System.IntPtr w, System.IntPtr l);'
 
 $script:Passed = 0; $script:Failed = 0; $script:Skipped = 0
@@ -81,6 +115,8 @@ function Wait-Until {
 # A scratch install root, so nothing touches the real profiles.
 $sandbox = Join-Path ([System.IO.Path]::GetTempPath()) ("psterm-ui-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $sandbox 'Profiles') -Force | Out-Null
+# The keys a master password leaves on a PC stay in the sandbox too.
+$env:PSTERM_KEY_FOLDER = Join-Path $sandbox 'keys'
 [void](Test-PSTermDpapiAvailable)
 
 Write-Host "`nPSTerm window tests" -ForegroundColor Cyan
@@ -207,6 +243,71 @@ try {
         [void]$press.Invoke($tree, [object[]]@(,$click.PSObject.BaseObject))
         Pump 150
         Assert-True $lab.IsExpanded 'the second click did not open it again'
+    }
+
+    function Get-FolderNode { param([string]$Path) Find-PSTermTreeNode -Nodes $state.Tree.Nodes -Tag "f:$Path" }
+    function Click-Chevron { param($Node)
+        $x = [int]($state.Tree.Indent * $Node.Level + $state.Tree.Indent / 2)
+        $y = [int]($Node.Bounds.Top + $state.Tree.ItemHeight / 2)
+        $press = [System.Windows.Forms.Control].GetMethod('OnMouseDown', [System.Reflection.BindingFlags]'NonPublic,Instance')
+        $click = New-Object System.Windows.Forms.MouseEventArgs([System.Windows.Forms.MouseButtons]::Left, 1, $x, $y, 0)
+        [void]$press.Invoke($state.Tree, [object[]]@(,$click.PSObject.BaseObject))
+        Pump 100
+    }
+
+    Test-Case 'folding a folder leaves the folders inside as they were; Collapse all folders folds every one' {
+        Reset-Store
+        [void](Add-TestProfile 'a' 'Lab/Core/Rack')
+        [void](Add-TestProfile 'b' 'Lab/Edge')
+        $state.DetectedPorts = @()
+        Update-PSTermTree -State $state
+        Pump 100
+        Click-Chevron (Get-FolderNode 'Lab')
+        Assert-True (-not (Get-FolderNode 'Lab').IsExpanded) 'not folded'
+        Assert-Equal 'f:Lab' (@($state.Collapsed.Keys) -join ',') 'folders inside were folded with it'
+        Click-Chevron (Get-FolderNode 'Lab')
+        foreach ($path in 'Lab', 'Lab/Core', 'Lab/Core/Rack', 'Lab/Edge') { Assert-True (Get-FolderNode $path).IsExpanded "$path is folded" }
+
+        $state.Tree.SelectedNode = (Get-FolderNode 'Lab/Core/Rack').Nodes[0]
+        Set-PSTermAllFolders -State $state -Folded $true
+        foreach ($path in 'Lab', 'Lab/Core', 'Lab/Core/Rack', 'Lab/Edge') { Assert-True (-not (Get-FolderNode $path).IsExpanded) "$path is still open" }
+        Click-Chevron (Get-FolderNode 'Lab')
+        Assert-True ((Get-FolderNode 'Lab').IsExpanded -and -not (Get-FolderNode 'Lab/Core').IsExpanded) 'opening a folder opened the ones inside'
+        Set-PSTermAllFolders -State $state -Folded $false
+        foreach ($path in 'Lab', 'Lab/Core', 'Lab/Core/Rack', 'Lab/Edge') { Assert-True (Get-FolderNode $path).IsExpanded "$path was not opened" }
+    }
+
+    Test-Case 'folded folders are still folded in the next window, also after one was moved' {
+        Reset-Store
+        [void](Add-TestProfile 'a' 'Lab/Core')
+        [void](Add-TestProfile 'b' 'Site')
+        $state.DetectedPorts = @()
+        Update-PSTermTree -State $state
+        (Get-FolderNode 'Lab/Core').Collapse()
+        (Get-FolderNode 'Lab').Collapse($true)
+        Complete-PSTermDrop -State $state -Source (Get-FolderNode 'Lab') -Target (Get-FolderNode 'Site')
+        Assert-True (-not (Get-FolderNode 'Site/Lab').IsExpanded) 'the moved folder was opened'
+        Assert-True (-not (Get-FolderNode 'Site/Lab/Core').IsExpanded) 'the folder inside the moved one was opened'
+        $state.Collapsed['f:Gone'] = $true
+        Save-PSTermWindowLayout -State $state
+        try {
+            Assert-Equal 'f:Site/Lab,f:Site/Lab/Core' (@((Import-PSTermSettings -Root $sandbox).collapsedFolders) -join ',') 'what was saved'
+            $next = New-PSTermMainWindow -Root $sandbox
+            try {
+                Update-PSTermTree -State $next.Tag
+                $node = Find-PSTermTreeNode -Nodes $next.Tag.Tree.Nodes -Tag 'f:Site/Lab'
+                Assert-True ($node -and -not $node.IsExpanded) 'open in the next window'
+                Assert-True (Find-PSTermTreeNode -Nodes $next.Tag.Tree.Nodes -Tag 'f:Site').IsExpanded 'a folder that was open is folded'
+            }
+            finally { $next.Dispose() }
+        }
+        finally {
+            $settings = Import-PSTermSettings -Root $sandbox
+            $settings.collapsedFolders = @()
+            Save-PSTermSettings -Root $sandbox -Settings $settings
+            Reset-Store
+            Save-PSTermProfiles -Root $sandbox -Store $state.Store
+        }
     }
 
     function Add-LongList {
@@ -1108,6 +1209,309 @@ try {
         Assert-Equal 'netops/folder-secret' "$($login.User)/$($login.Password)"
     }
 
+    Test-Case 'the boxes of the editor have their tooltip too, not only the labels beside them' {
+        Reset-Store
+        $p = Add-TestProfile 'sw1'
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
+            param($f)
+            Pump 200
+            $attached = @([TipTools]::Windows())
+            foreach ($name in 'Host', 'Username', 'Password', 'Port', 'Key file', 'Type', 'Folder', $script:AcceptText) {
+                $box = Find-Field $f $name
+                if ($box.Tag -is [System.Windows.Forms.TextBox]) { $box = $box.Tag }
+                Assert-True ($attached -contains $box.Handle) "no tooltip on the '$name' box"
+            }
+        }
+    }
+
+    Test-Case '"First available port": chosen in the editor, the tab waits for an adapter, takes it, and the saved connection stays' {
+        Reset-Store
+        $made = @{}
+        Use-Editor { $made.Profile = Invoke-PSTermEditProfile -State $state } {
+            param($f)
+            (Find-Field $f 'Type').SelectedItem = 'Serial'
+            (Find-Field $f 'COM port').SelectedItem = 'First available port'
+        }
+        $p = $made.Profile
+        Assert-Equal 'auto' $p.serial.portName
+        Assert-Equal 'Serial console' $p.name
+        # Never the real ports of this computer: what is "plugged in" is what the test says.
+        $plugged = @{ Port = '' }
+        function Resolve-PSTermSerialPort { param($Busy) $plugged.Port }
+        $tab = New-PSTermSessionTab -State $state -Profile $p
+        try {
+            Assert-True ($tab.WaitingForPort -and $null -eq $tab.Session) 'it did not wait'
+            $plugged.Port = 'COM250'
+            Resume-PSTermWaitingTabs -State $state
+            Assert-True (-not $tab.WaitingForPort) 'still waiting'
+            Assert-Equal 'COM250' $tab.Profile.serial.portName
+            Assert-Equal 'auto' $p.serial.portName 'the saved connection was changed'
+        }
+        finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Pump 200 }
+    }
+
+    function Get-LoginCombo { param($Dialog) $row = Find-Field $Dialog 'Saved login'; if ($row -is [PSTerm.Render.ThemedComboBox]) { $row } else { $row.Tag } }
+    function Test-FieldShown { param($Dialog, [string]$Name) try { [void](Find-Field $Dialog $Name); $true } catch { $false } }
+
+    Test-Case 'the editor offers the saved credentials: picking one replaces the typed user and password' {
+        Reset-Store
+        $c = Set-PSTermCredential -Store $state.Store -Root $state.Root -Name 'Core' -Username 'netadmin' -Secret 'core-secret'
+        $p = Add-TestProfile 'sw1' '' '10.0.0.1'
+        $p.ssh.user = 'typed'; $p.credentialKey = "profile:$($p.id)"
+        [void](Set-PSTermSecret -Root $state.Root -Key $p.credentialKey -Value 'typed-secret')
+        $got = @{}
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
+            param($f)
+            $got.Before = (Test-FieldShown $f 'Username') -and (Test-FieldShown $f 'Password')
+            (Get-LoginCombo $f).SelectedItem = 'Core'
+            $got.After = (Test-FieldShown $f 'Username') -or (Test-FieldShown $f 'Password')
+        }
+        Assert-True $got.Before 'the typed fields were not there to begin with'
+        Assert-True (-not $got.After) 'the typed fields stayed beside the saved login'
+        $saved = Get-PSTermProfileById -Store $state.Store -Id $p.id
+        Assert-Equal $c.id $saved.loginCredentialId
+        Assert-Equal '' $saved.ssh.user
+        Assert-Equal '' $saved.credentialKey 'the connection kept a password of its own'
+        $login = Resolve-PSTermLogin -Store $state.Store -Root $state.Root -Profile $saved
+        Assert-Equal 'netadmin/core-secret' "$($login.User)/$($login.Password)"
+        # Back to "(none)": the fields return, and nothing points at the credential.
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $saved) } {
+            param($f)
+            $combo = Get-LoginCombo $f
+            $got.Shown = [string]$combo.SelectedItem
+            $combo.SelectedItem = '(none)'
+            (Find-Field $f 'Username').Text = 'again'
+        }
+        Assert-Equal 'Core' $got.Shown
+        $saved = Get-PSTermProfileById -Store $state.Store -Id $p.id
+        Assert-Equal '' $saved.loginCredentialId
+        Assert-Equal 'again' $saved.ssh.user
+    }
+
+    Test-Case 'a folder can pick a saved credential, and the connections in it say where their login comes from' {
+        Reset-Store
+        $c = Set-PSTermCredential -Store $state.Store -Root $state.Root -Name 'Core' -Username 'netadmin' -Secret 'core-secret'
+        $p = Add-TestProfile 'sw1' 'Lab' '10.0.0.1'
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -FolderMode -FolderPath 'Lab') } {
+            param($f)
+            (Get-LoginCombo $f).SelectedItem = 'Core'
+        }
+        $record = @($state.Store.folders) | Where-Object { $_.path -eq 'Lab' } | Select-Object -First 1
+        Assert-Equal $c.id $record.defaults.loginCredentialId
+        $got = @{}
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
+            param($f)
+            $got.Mark = Get-Mark (Find-Field $f 'Username')
+            $got.Combo = [string](Get-LoginCombo $f).SelectedItem
+        }
+        Assert-Equal '(none)' $got.Combo
+        Assert-Equal 'from folder' $got.Mark 'the user name is not marked as the folder''s'
+        $login = Resolve-PSTermLogin -Store $state.Store -Root $state.Root -Profile (Get-PSTermProfileById -Store $state.Store -Id $p.id)
+        Assert-Equal 'netadmin/core-secret' "$($login.User)/$($login.Password)"
+    }
+
+    Test-Case '"Connect as" lists the saved credentials and opens the connection with the one picked' {
+        Reset-Store
+        [void](Set-PSTermCredential -Store $state.Store -Root $state.Root -Name 'Core' -Username 'netadmin' -Secret 'core-secret')
+        $c = Set-PSTermCredential -Store $state.Store -Root $state.Root -Name 'R&D' -Username 'lab' -Secret 'lab-secret'
+        $p = Add-TestProfile 'sw1' '' '127.0.0.1'; $p.ssh.port = 9; $p.ssh.autoAcceptHostKey = $true
+        $menu = New-PSTermMenu -Theme $state.Theme
+        try {
+            Add-PSTermConnectAsMenu -Menu $menu -State $state -Profile $p
+            $as = $menu.Items[0]
+            Assert-Equal 'Connect as' $as.Text
+            $names = @($as.DropDownItems | ForEach-Object { [string]$_.Text }) -join '|'
+            Assert-Equal 'Core  (netadmin)|R&&D  (lab)||Other user...|Manage credentials...' $names
+            $before = $state.Tabs.Count
+            $as.DropDownItems[1].PerformClick()
+            Pump 300
+            Assert-Equal ($before + 1) $state.Tabs.Count 'no tab was opened'
+            $tab = $state.Tabs[$state.Tabs.Count - 1]
+            try {
+                Assert-Equal $c.id $tab.Profile.loginCredentialId
+                Assert-Equal 'lab' (Resolve-PSTermLogin -Store $state.Store -Root $state.Root -Profile $tab.Profile).User
+                Assert-Equal '' ([string](Get-PSTermProfileById -Store $state.Store -Id $p.id).loginCredentialId) 'the saved connection was changed'
+            }
+            finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Pump 200 }
+        }
+        finally { $menu.Dispose() }
+    }
+
+    function Get-PasswordBox {
+        param($Dialog, [string]$Name)
+        $field = Find-Field $Dialog $Name
+        if ($field -is [System.Windows.Forms.TextBox]) { $field } else { $field.Tag }
+    }
+
+    Test-Case 'the master password window sets it, another PC is asked once, and saving there keeps what it cannot read' {
+        Reset-Store
+        $keys = $env:PSTERM_KEY_FOLDER
+        try {
+            $p = Add-TestProfile 'sw1' '' '10.0.0.1'
+            $p.credentialKey = "profile:$($p.id)"
+            [void](Set-PSTermSecret -Root $state.Root -Key $p.credentialKey -Value 'switch password')
+
+            # two entries that differ only in case are not the same: the window stays open and nothing is set
+            $got = @{ Refused = ''; Ticks = 0; Typed = $false }
+            $t = New-Object System.Windows.Forms.Timer; $t.Interval = 300
+            $t.Add_Tick({
+                $got.Ticks++
+                $open = @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form -and $_.Visible })
+                if ($open.Count -eq 1 -and -not $got.Typed) {
+                    $got.Typed = $true
+                    (Get-PasswordBox $open[0] 'New password').Text = 'correct horse'
+                    (Get-PasswordBox $open[0] 'Repeat').Text = 'Correct horse'
+                    $open[0].AcceptButton.PerformClick()
+                }
+                elseif ($open.Count -eq 2 -and -not $got.Refused) {
+                    $got.Refused = [string]$open[1].Text
+                    $open[1].Close()
+                }
+                elseif (($got.Refused -and $open.Count -eq 1) -or $got.Ticks -gt 40) {
+                    $t.Stop()
+                    foreach ($other in $open) { $other.Close() }
+                }
+            })
+            try { $t.Start(); Show-PSTermMasterPassword -State $state } finally { $t.Stop(); $t.Dispose() }
+            Assert-Equal 'Master password' $got.Refused 'no warning for differing entries'
+            Assert-Equal 'None' (Get-PSTermVaultState -Root $state.Root)
+
+            Use-Editor { Show-PSTermMasterPassword -State $state } {
+                param($f)
+                (Get-PasswordBox $f 'New password').Text = 'correct horse'
+                (Get-PasswordBox $f 'Repeat').Text = 'correct horse'
+            }
+            Assert-Equal 'Unlocked' (Get-PSTermVaultState -Root $state.Root)
+
+            $env:PSTERM_KEY_FOLDER = Join-Path $sandbox 'keys-other-pc'
+            Assert-Equal 'Locked' (Get-PSTermVaultState -Root $state.Root)
+            Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } { param($f) }
+            $saved = Get-PSTermProfileById -Store $state.Store -Id $p.id
+            Assert-Equal "profile:$($p.id)" ([string]$saved.credentialKey) 'saving on a locked PC dropped the password'
+            Assert-True (Test-PSTermSecretUnreadable -Root $state.Root -Key $saved.credentialKey) 'the saved password is gone'
+
+            Use-Editor { Request-PSTermUnlock -State $state } {
+                param($f)
+                (Get-PasswordBox $f 'Master password').Text = 'correct horse'
+            }
+            Assert-Equal 'switch password' (Get-PSTermSecret -Root $state.Root -Key $saved.credentialKey)
+            # nothing is asked the next time
+            Request-PSTermUnlock -State $state
+            Assert-Equal 0 @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form -and $_.Visible }).Count
+        }
+        finally {
+            [void](Remove-PSTermVault -Root $state.Root)
+            $env:PSTERM_KEY_FOLDER = $keys
+        }
+    }
+
+    Test-Case 'the key options of the editor are saved, and the key file has a Browse button' {
+        Reset-Store
+        $c = Set-PSTermCredential -Store $state.Store -Root $state.Root -Name 'Key phrase' -Secret 'open sesame'
+        $p = Add-TestProfile 'sw1' '' '10.0.0.1'
+        $got = @{}
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
+            param($f)
+            $row = (Find-Field $f 'Key file')
+            if ($row -isnot [System.Windows.Forms.TableLayoutPanel]) { $row = $row.Parent }
+            $got.Button = [string]$row.Controls[1].Text
+            $row.Tag.Text = 'C:\keys\id_rsa'
+            $strip = @($f.Controls | ForEach-Object { $_.Controls } | Where-Object { $_ -is [PSTerm.Render.TabStrip] })
+            $stack = New-Object System.Collections.Stack; $stack.Push($f)
+            while ($stack.Count) {
+                $x = $stack.Pop()
+                if ($x.AccessibleName -eq 'Key passphrase') { $x.SelectedItem = 'Key phrase' }
+                if ($x.AccessibleName -eq 'Certificate file' -and $x -is [System.Windows.Forms.TextBox]) { $x.Text = 'C:\keys\id_rsa-cert.pub' }
+                if ($x -is [System.Windows.Forms.CheckBox] -and $x.Text -eq 'Offer only this key') { $x.Checked = $true }
+                if ($x -is [System.Windows.Forms.CheckBox] -and $x.Text -like 'Allow RSA with SHA-1*') { $x.Checked = $true }
+                foreach ($k in $x.Controls) { $stack.Push($k) }
+            }
+        }
+        Assert-Equal 'Browse...' $got.Button
+        $saved = Get-PSTermProfileById -Store $state.Store -Id $p.id
+        Assert-Equal 'C:\keys\id_rsa|C:\keys\id_rsa-cert.pub|True|True' "$($saved.ssh.identityFile)|$($saved.ssh.certificateFile)|$($saved.ssh.identitiesOnly)|$($saved.ssh.rsaSha1)"
+        Assert-Equal $c.id $saved.ssh.passphraseCredentialId
+    }
+
+    Test-Case 'an open terminal takes the colours of its folder, and a change of the folder reaches it' {
+        Reset-Store
+        $record = Add-PSTermFolder -Store $state.Store -Path 'Prod'
+        $record.defaults = New-PSTermProfile; $record.defaults.terminal.background = '#3B0D0D'
+        $p = Add-TestProfile 'sw1' 'Prod' '127.0.0.1'; $p.ssh.port = 9; $p.ssh.autoAcceptHostKey = $true; $p.ssh.user = 'ops'
+        $tab = New-PSTermSessionTab -State $state -Profile $p
+        try {
+            $got = @{}
+            $got.Before = [PSTerm.Render.TerminalPalette]::ColorToHex($tab.Control.Palette.Background)
+            Use-Editor { [void](Invoke-PSTermEditProfile -State $state -FolderMode -FolderPath 'Prod') } {
+                param($f)
+                $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                while ($stack.Count) {
+                    $x = $stack.Pop()
+                    if ($x.AccessibleName -eq 'Colour scheme') { $x.SelectedItem = 'Blue' }
+                    if ($x.AccessibleName -eq 'Background colour' -and $x -is [System.Windows.Forms.TextBox]) { $x.Text = '' }
+                    if ($x.AccessibleName -eq 'Text colour' -and $x -is [System.Windows.Forms.TextBox]) { $x.Text = 'fc0' }
+                    foreach ($k in $x.Controls) { $stack.Push($k) }
+                }
+            }
+            Assert-Equal '#3B0D0D' $got.Before
+            Assert-Equal '#012456' ([PSTerm.Render.TerminalPalette]::ColorToHex($tab.Control.Palette.Background))
+            Assert-Equal '#FFCC00' ([PSTerm.Render.TerminalPalette]::ColorToHex($tab.Control.Palette.Foreground))
+            Assert-Equal '#FFCC00' ((@($state.Store.folders) | Where-Object { $_.path -eq 'Prod' }).defaults.terminal.foreground)
+        }
+        finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Pump 200 }
+    }
+
+    Test-Case 'the Colours window changes the window colours, and emptying them brings PSTerm''s back' {
+        $mode = [string]$state.Theme.Mode
+        $original = $state.Theme.Surface
+        $settingsBefore = Import-PSTermSettings -Root $state.Root
+        try {
+            Use-Editor { Show-PSTermColorSettings -State $state } {
+                param($f)
+                $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                while ($stack.Count) {
+                    $x = $stack.Pop()
+                    if ($x.AccessibleName -eq 'Panels' -and $x -is [System.Windows.Forms.TextBox]) { $x.Text = '#203040' }
+                    foreach ($k in $x.Controls) { $stack.Push($k) }
+                }
+            }
+            Assert-Equal '#203040' ([PSTerm.Render.TerminalPalette]::ColorToHex($state.Theme.Surface))
+            Assert-Equal '#203040' (Import-PSTermSettings -Root $state.Root)."ui${mode}Surface"
+            Use-Editor { Show-PSTermColorSettings -State $state } {
+                param($f)
+                $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                while ($stack.Count) {
+                    $x = $stack.Pop()
+                    if ($x.AccessibleName -eq 'Panels' -and $x -is [System.Windows.Forms.TextBox]) { $x.Text = '' }
+                    foreach ($k in $x.Controls) { $stack.Push($k) }
+                }
+            }
+            Assert-Equal ($original.ToArgb()) ($state.Theme.Surface.ToArgb())
+        }
+        finally {
+            Save-PSTermSettings -Root $state.Root -Settings $settingsBefore
+            $state.Theme = New-PSTermChromeTheme -Mode $settingsBefore.theme -Settings $settingsBefore
+            Apply-PSTermTheme -State $state
+        }
+    }
+
+    Test-Case 'switching the profile folder while running takes the list along, and switching back finds the old one' {
+        Reset-Store
+        [void](Add-TestProfile 'stays' '' '10.0.0.1')
+        Save-PSTermProfiles -Root $state.Root -Store $state.Store
+        $elsewhere = Join-Path $state.Root 'moved'
+        try {
+            Switch-PSTermProfileFolder -State $state -Folder $elsewhere -Copy
+            Assert-Equal $elsewhere (Get-PSTermProfileFolder -Root $state.Root)
+            Assert-Equal 'stays' (@($state.Store.profiles | ForEach-Object { $_.name }) -join ',')
+            [void](Add-TestProfile 'only-there' '' '10.0.0.2')
+            Save-PSTermProfiles -Root $state.Root -Store $state.Store
+            Switch-PSTermProfileFolder -State $state -Folder ''
+            Assert-Equal 'stays' (@($state.Store.profiles | ForEach-Object { $_.name }) -join ',')
+        }
+        finally { Set-PSTermProfileFolder -Root $state.Root }
+    }
+
     Test-Case 'a connection in a trusting folder is opened without the host key check' {
         Add-TrustingFolder
         $p = Add-TestProfile 'sw1' 'Lab' '127.0.0.1'; $p.ssh.port = 9
@@ -1174,7 +1578,7 @@ try {
         $t = New-Object System.Windows.Forms.Timer; $t.Interval = 250
         $t.Add_Tick({
             $seen.Ticks++
-            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Quick credentials' } | Select-Object -First 1
+            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Credentials' } | Select-Object -First 1
             try {
                 if ($f) {
                     $seen.Found = $true
@@ -1300,8 +1704,8 @@ try {
             Assert-True ($dlg.PluginList.Items.Count -ge 5) "only $($dlg.PluginList.Items.Count) plugins"
             Select-Plugin $dlg 'Interface health'
             Assert-True ($dlg.State.Fields.ContainsKey('MinErrors') -and $dlg.State.Fields.ContainsKey('OnlyProblems')) "fields: $($dlg.State.Fields.Keys -join ', ')"
-            Assert-Equal 2 $dlg.TargetList.Items.Count
-            Assert-Equal 'Lab / lab-core' ([string]$dlg.TargetList.Items[0])
+            Assert-Equal 'Lab|lab-core|lab-edge' (@($dlg.TargetList.Items | ForEach-Object { "$_" }) -join '|')
+            Assert-True ($dlg.TargetList.Items[0].IsHeader -and -not $dlg.TargetList.Items[1].IsHeader) 'the folder is not a heading'
         }
         finally { Close-PluginDialog $dlg }
     }
@@ -1322,6 +1726,88 @@ try {
         }
         finally { Close-PluginDialog $dlg }
     }
+    function Get-DeviceRows { param($Dlg) @($Dlg.TargetList.Items | ForEach-Object { $(if ($_.IsHeader) { "[$_]" } else { "$_" }) }) -join '|' }
+    function Click-DeviceRow { param($Dlg, [int]$Index)
+        $r = $Dlg.TargetList.GetItemRectangle($Index)
+        $at = (($r.Top + [int]($r.Height / 2)) -shl 16) -bor ($r.Left + 20)
+        [void][T.W]::SendMessage($Dlg.TargetList.Handle, 0x201, [IntPtr]1, [IntPtr]$at)
+        Pump 100
+    }
+
+    Test-Case 'devices are listed by name under folder headings; the filter reads names and addresses, a heading picks its devices' {
+        $dlg = New-PluginDialog
+        try {
+            Reset-Store
+            [void](Add-TestProfile -Name 'lonely' -HostName '10.9.9.9')
+            [void](Add-TestProfile -Name 'D-KLM-1' -Folder 'Cloud/Acme-KLM/Site A' -HostName '10.1.0.1')
+            [void](Add-TestProfile -Name 'X-QR-2' -Folder 'Cloud/Acme-KLM/Site A' -HostName '10.1.0.2')
+            [void](Add-TestProfile -Name 'Y-klm-3' -Folder 'Cloud/Acme-KLM/Site B' -HostName '10.2.0.3')
+            $dlg.Filter.Focus() | Out-Null
+            $dlg.Filter.Text = 'x'; $dlg.Filter.Text = ''; Pump 100
+            $all = 'lonely|[Cloud/Acme-KLM/Site A]|D-KLM-1|X-QR-2|[Cloud/Acme-KLM/Site B]|Y-klm-3'
+            Assert-Equal $all (Get-DeviceRows $dlg)
+            $dlg.Filter.Text = 'klm'; Pump 100
+            Assert-Equal '[Cloud/Acme-KLM/Site A]|D-KLM-1|[Cloud/Acme-KLM/Site B]|Y-klm-3' (Get-DeviceRows $dlg) 'a word in a folder name showed the whole folder'
+            $dlg.Filter.Text = '10.2.'; Pump 100
+            Assert-Equal '[Cloud/Acme-KLM/Site B]|Y-klm-3' (Get-DeviceRows $dlg) 'by address'
+            $dlg.Filter.Text = ''; Pump 100
+
+            Click-DeviceRow $dlg 1
+            Assert-Equal 2 $dlg.State.Selected.Count 'the heading did not pick its two devices'
+            Assert-True ($dlg.TargetList.GetSelected(2) -and $dlg.TargetList.GetSelected(3) -and -not $dlg.TargetList.GetSelected(5)) 'the wrong rows are marked'
+            Click-DeviceRow $dlg 4
+            Assert-Equal 3 $dlg.State.Selected.Count 'a second folder'
+            Click-DeviceRow $dlg 1
+            Assert-Equal 1 $dlg.State.Selected.Count 'the heading did not unpick its devices'
+            # what is picked stays picked while the filter hides it
+            $dlg.Filter.Text = 'lonely'; Pump 100
+            $dlg.TargetList.SetSelected(0, $true); Pump 100
+            $dlg.Filter.Text = ''; Pump 100
+            Assert-Equal 2 $dlg.State.Selected.Count
+            Assert-True ($dlg.TargetList.GetSelected(0) -and $dlg.TargetList.GetSelected(5)) 'the marks were lost'
+
+            # the arrow keys pass over the headings
+            $dlg.PickNone.PerformClick(); Pump 100
+            $key = { param($code) [void][T.W]::SendMessage($dlg.TargetList.Handle, 0x100, [IntPtr]$code, [IntPtr]::Zero); Pump 80 }
+            Click-DeviceRow $dlg 3
+            [void][T.W]::SendMessage($dlg.TargetList.Handle, 0x202, [IntPtr]::Zero, [IntPtr]::Zero)
+            & $key 40
+            Assert-True $dlg.TargetList.GetSelected(5) "down from the last of a folder did not reach the next folder's first (picked: $($dlg.State.Selected.Count))"
+            & $key 38
+            Assert-True $dlg.TargetList.GetSelected(3) 'up did not come back'
+            Assert-Equal 1 $dlg.State.Selected.Count
+        }
+        finally { Close-PluginDialog $dlg }
+    }
+
+    Test-Case 'the device list can be dragged wider and opens that wide the next time' {
+        $dlg = New-PluginDialog
+        try {
+            $before = $dlg.DevicePanel.Width
+            $dlg.Splitter.SplitPosition = $before + 60; Pump 100
+            $wider = $dlg.DevicePanel.Width
+            Assert-True ($wider -gt $before) "width $before -> $wider"
+            # a window made small takes the room back from the list, not all of the output
+            $size = $dlg.Form.Size
+            $dlg.Splitter.SplitPosition = 5000; Pump 100
+            $dlg.Form.Size = $dlg.Form.MinimumSize; Pump 150
+            $room = $dlg.DevicePanel.Parent.ClientSize.Width - $dlg.DevicePanel.Right - $dlg.Splitter.Width
+            Assert-True ($room -ge 250) "only $room pixels left for the output"
+            $dlg.Form.Size = $size; Pump 100
+            $dlg.Splitter.SplitPosition = $wider; Pump 100
+            $wider = $dlg.DevicePanel.Width
+        }
+        finally { Close-PluginDialog $dlg }
+        $dlg = New-PluginDialog
+        try { Assert-True ([Math]::Abs($dlg.DevicePanel.Width - $wider) -le 2) "reopened $($dlg.DevicePanel.Width) wide instead of $wider" }
+        finally {
+            Close-PluginDialog $dlg
+            $settings = Import-PSTermSettings -Root $sandbox
+            $settings.pluginDeviceWidth = 236
+            Save-PSTermSettings -Root $sandbox -Settings $settings
+        }
+    }
+
     Test-Case 'detected serial ports are in the device list, and a port that a tab holds is refused clearly' {
         $dlg = New-PluginDialog
         try {
@@ -1331,7 +1817,7 @@ try {
             $entries = @(Get-PSTermPluginTargetEntries -State $state)
             Assert-Equal 3 $entries.Count 'two saved connections and one detected port'
             $port = $entries | Where-Object { $_.Id -eq 'port:COM77' }
-            Assert-True ($port.Label -match 'Detected serial ports / COM77' -and $port.Label -match 'Test adapter') $port.Label
+            Assert-True ($port.Folder -eq 'Detected serial ports' -and $port.Name -match 'COM77' -and $port.Name -match 'Test adapter') "$($port.Folder): $($port.Name)"
             Assert-Equal 'Serial' $port.Profile.type; Assert-Equal 'COM77' $port.Profile.serial.portName
 
             # a tab holds that port
@@ -1395,7 +1881,7 @@ try {
         $dlg = New-PluginDialog -FailFor 'lab-core'
         try {
             Select-Plugin $dlg 'Inventory'
-            $dlg.TargetList.SetSelected(0, $true); Pump 100
+            $dlg.TargetList.SetSelected(1, $true); Pump 100    # row 0 is the folder's heading
             $dlg.RunButton.PerformClick()
             Wait-PluginRun $dlg
             Assert-Equal 'Devices' ([string]$dlg.ViewBox.SelectedItem) "status: $($dlg.Status.Text)"

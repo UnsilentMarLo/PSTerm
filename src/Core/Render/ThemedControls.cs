@@ -479,6 +479,162 @@ namespace PSTerm.Render
     }
 
     // =========================================================================
+    // List
+    // =========================================================================
+
+    /// <summary>A row of a ThemedListBox: an entry, or the heading its entries sit under.</summary>
+    public sealed class ThemedListRow
+    {
+        public string Text = "";
+        public bool IsHeader;
+        /// <summary>An entry under a heading is set in from the left.</summary>
+        public bool Indented;
+        public override string ToString() { return Text; }
+    }
+
+    public sealed class ThemedListRowEventArgs : EventArgs
+    {
+        public readonly int Index;
+        public ThemedListRowEventArgs(int index) { Index = index; }
+    }
+
+    /// <summary>
+    /// A list drawn in theme colours that does not flicker while it scrolls.
+    /// </summary>
+    /// <remarks>
+    /// An owner-drawn ListBox erases a row and then draws it, on screen, which flickers all the
+    /// way down a long list. Here everything is painted in OnPaint, into a back buffer. A click
+    /// on a heading row selects nothing: it raises HeaderClick.
+    /// </remarks>
+    public class ThemedListBox : ListBox
+    {
+        private const int WM_LBUTTONDOWN = 0x0201;
+        private const int WM_LBUTTONDBLCLK = 0x0203;
+        private const int WM_KEYDOWN = 0x0100;
+        private const int LB_GETCARETINDEX = 0x019F;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        private const TextFormatFlags Flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+
+        private ControlTheme _theme = new ControlTheme();
+
+        public int TextPadding = 8;
+        public int EntryIndent = 14;
+
+        public event EventHandler<ThemedListRowEventArgs> HeaderClick;
+
+        public ThemedListBox()
+        {
+            DrawMode = DrawMode.OwnerDrawFixed;
+            BorderStyle = BorderStyle.None;
+            IntegralHeight = false;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        }
+
+        public void ApplyTheme(ControlTheme theme)
+        {
+            if (theme == null) return;
+            _theme = theme;
+            BackColor = theme.Surface;
+            ForeColor = theme.Text;
+            Invalidate();
+        }
+
+        private bool IsHeaderRow(int index)
+        {
+            if (index < 0 || index >= Items.Count) return false;
+            ThemedListRow row = Items[index] as ThemedListRow;
+            return row != null && row.IsHeader;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_LBUTTONDOWN || m.Msg == WM_LBUTTONDBLCLK)
+            {
+                long at = m.LParam.ToInt64();
+                Point p = new Point(unchecked((short)at), unchecked((short)(at >> 16)));
+                int index = IndexFromPoint(p);
+                // Below the last row the list still names the nearest one.
+                if (IsHeaderRow(index) && GetItemRectangle(index).Contains(p))
+                {
+                    Focus();
+                    EventHandler<ThemedListRowEventArgs> h = HeaderClick;
+                    if (h != null) h(this, new ThemedListRowEventArgs(index));
+                    return;
+                }
+            }
+            base.WndProc(ref m);
+            if (m.Msg == WM_KEYDOWN) StepOffHeader((Keys)m.WParam.ToInt32(), m.LParam);
+        }
+
+        // A key that lands on a heading goes one row further: a heading shows no selection, so the
+        // operator would seem to have lost their place.
+        private void StepOffHeader(Keys key, IntPtr details)
+        {
+            if (key != Keys.Up && key != Keys.Down && key != Keys.PageUp && key != Keys.PageDown && key != Keys.Home) return;
+            int caret = SendMessage(Handle, LB_GETCARETINDEX, IntPtr.Zero, IntPtr.Zero).ToInt32();
+            if (!IsHeaderRow(caret)) return;
+            Keys step = (key == Keys.Up || key == Keys.PageUp) && caret > 0 ? Keys.Up : Keys.Down;
+            Message again = Message.Create(Handle, WM_KEYDOWN, (IntPtr)(int)step, details);
+            base.WndProc(ref again);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            using (SolidBrush back = new SolidBrush(_theme.Surface))
+                e.Graphics.FillRectangle(back, e.ClipRectangle);
+            for (int i = Math.Max(0, TopIndex); i < Items.Count; i++)
+            {
+                Rectangle r = GetItemRectangle(i);
+                if (r.Top >= ClientSize.Height) break;
+                if (r.IntersectsWith(e.ClipRectangle)) DrawRow(e.Graphics, r, i);
+            }
+        }
+
+        // The list asks for single rows to be drawn when the selection changes. Painting them with
+        // the rest keeps everything in the back buffer.
+        protected override void OnDrawItem(DrawItemEventArgs e)
+        {
+            if (e.Index >= 0) Invalidate(e.Bounds);
+        }
+
+        private void DrawRow(Graphics g, Rectangle r, int index)
+        {
+            ThemedListRow row = Items[index] as ThemedListRow;
+            bool header = row != null && row.IsHeader;
+            bool selected = !header && SelectionMode != SelectionMode.None && GetSelected(index);
+
+            using (SolidBrush brush = new SolidBrush(selected ? _theme.Selection : _theme.Surface))
+                g.FillRectangle(brush, r);
+
+            int left = r.Left + TextPadding + (row != null && row.Indented ? EntryIndent : 0);
+            int width = Math.Max(1, r.Right - TextPadding - left);
+            string text = row != null ? row.Text : GetItemText(Items[index]);
+            if (header) text = FitPath(text, width);
+
+            TextRenderer.DrawText(g, text, Font, new Rectangle(left, r.Top, width, r.Height),
+                header ? _theme.TextMuted : _theme.Text, Flags | TextFormatFlags.EndEllipsis);
+        }
+
+        // A folder path that does not fit loses its first parts, not its last: those say which folder it is.
+        private string FitPath(string path, int width)
+        {
+            string shown = path;
+            int cut = 0;
+            while (TextRenderer.MeasureText(shown, Font, new Size(int.MaxValue, ItemHeight), Flags).Width > width)
+            {
+                cut = path.IndexOf('/', cut + 1);
+                if (cut < 0) break;
+                shown = "..." + path.Substring(cut);
+            }
+            return shown;
+        }
+    }
+
+    // =========================================================================
     // Scroll bar
     // =========================================================================
 

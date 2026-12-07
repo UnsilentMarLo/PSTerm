@@ -43,6 +43,35 @@ function Connect-PSTermProfileById {
     if ($profile) { New-PSTermSessionTab -State $State -Profile $profile }
 }
 
+function Connect-PSTermProfileAs {
+    <#
+    .SYNOPSIS
+        Open a saved connection with another login, this once: a saved credential, or a user name whose
+        password is typed at the prompt. The saved connection is not changed.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Id, $Credential, [string]$User = '')
+
+    $saved = Get-PSTermProfileById -Store $State.Store -Id $Id
+    if (-not $saved) { return }
+    $copy = Copy-PSTermObject -Value $saved
+    $copy.credentialKey = ''
+    if ($Credential) {
+        $copy.loginCredentialId = [string]$Credential.id
+        if ($Credential.username) { $copy.ssh.user = '' }
+    }
+    else {
+        if (-not $User) {
+            $answer = Show-PSTermInputDialog -State $State -Title 'Connect as' -Prompt "User name to log in to $($copy.ssh.host) with:" -Tip 'The password is asked for by the device, in the terminal. No saved password is used.'
+            if (-not $answer -or -not $answer.Value.Trim()) { return }
+            $User = $answer.Value.Trim()
+        }
+        $copy.loginCredentialId = ''
+        $copy.ssh.user = $User
+        $copy | Add-Member -NotePropertyName askPassword -NotePropertyValue $true -Force
+    }
+    New-PSTermSessionTab -State $State -Profile $copy
+}
+
 function New-PSTermSessionTab {
     <#
     .SYNOPSIS
@@ -57,11 +86,12 @@ function New-PSTermSessionTab {
 
     $terminal = New-Object PSTerm.Render.TerminalControl
     $terminal.Dock = 'Fill'
-    $terminal.Palette = New-PSTermTerminalPalette -Name ([string]$Profile.terminal.theme)
+    $look = Get-PSTermTerminalLook -Store $State.Store -Profile $Profile -Settings (Import-PSTermSettings -Root $State.Root)
+    $terminal.Palette = Get-PSTermLookPalette -Look $look
     $terminal.KeyMap = New-PSTermKeyEncoder -Profile $Profile
     $terminal.CtrlCAbort = $(if ($Profile.terminal.PSObject.Properties['ctrlCAbort']) { [bool]$Profile.terminal.ctrlCAbort } else { $true })
     $terminal.SetFont((New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)))
-    Set-PSTermTerminalHighlights -State $State -Terminal $terminal
+    Set-PSTermTerminalHighlights -State $State -Terminal $terminal -On $look.Highlight
 
     $State.TabHost.Controls.Add($terminal)
     $terminal.BringToFront()
@@ -101,6 +131,10 @@ function New-PSTermSessionTab {
         User        = ''
         Password    = $null
         Probe       = $null
+        # "First available port": the tab holds a copy of the connection with the port it took.
+        AutoPort    = $false
+        WaitingForPort = $false
+        Backend     = $null
         # How often the "no matching algorithm" help was said yes to for this tab: the device can lack a key exchange,
         # then a host key type, a cipher and a MAC one after the other, and ssh reports only the first. At most four.
         NegotiationHelps = 0
@@ -223,9 +257,17 @@ function Start-PSTermConnection {
     $Tab.User = ''
     $Tab.Password = $null
 
+    if ($profile.type -eq 'Serial' -and ($Tab.AutoPort -or (Test-PSTermAutoPort -Name $profile.serial.portName))) {
+        if (-not (Set-PSTermTabSerialPort -State $State -Tab $Tab)) { return }
+        $profile = $Tab.Profile
+    }
+
     if ($profile.type -ne 'SSH') {
         if ($profile.type -eq 'Telnet') {
-            $Tab.Password = (Resolve-PSTermLogin -Store $State.Store -Root $State.Root -Profile $profile).Password
+            $login = Resolve-PSTermLogin -Store $State.Store -Root $State.Root -Profile $profile
+            $Tab.Password = $login.Password
+            # A saved credential also answers the user name prompt.
+            if ($login.Credential) { $Tab.User = [string]$login.User }
         }
         Complete-PSTermConnection -State $State -Tab $Tab
         return
@@ -254,6 +296,7 @@ function Start-PSTermConnection {
     }
     $Tab.User = $user
     $Tab.Password = $login.Password
+    $Tab.Item.Tooltip = "$user@$(Get-PSTermProfileTarget -Profile $profile)" -replace '@[^@]*@', '@'
 
     # An unknown host key is asked about in a dialog, before the session exists, so
     # the question never lands in the middle of a login in the terminal.
@@ -297,6 +340,40 @@ function Start-PSTermConnection {
     Complete-PSTermConnection -State $State -Tab $Tab
 }
 
+function Set-PSTermTabSerialPort {
+    <#
+    .SYNOPSIS
+        Give a "first available port" tab a port. Without one the tab waits for an adapter to be plugged in.
+    .OUTPUTS
+        True when the tab has a port and can connect.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    if (-not $Tab.AutoPort) {
+        # The saved connection keeps saying "first available"; only this tab learns which port that was.
+        $Tab.Profile = Copy-PSTermObject -Value $Tab.Profile
+        $Tab.AutoPort = $true
+    }
+    $busy = @($State.Tabs | Where-Object { $_ -ne $Tab -and -not $_.Closed -and $_.Profile.type -eq 'Serial' } | ForEach-Object { [string]$_.Profile.serial.portName })
+    $port = Resolve-PSTermSerialPort -Busy $busy
+
+    if (-not $port) {
+        $Tab.Profile.serial.portName = $script:PSTermAutoPort
+        if (-not $Tab.WaitingForPort) {
+            $Tab.WaitingForPort = $true
+            $Tab.Item.State = [PSTerm.Render.TabState]::Connecting
+            try { $Tab.Control.Feed("`r`n  Waiting for a serial port. Plug in the adapter, or close the tab to give up.`r`n") } catch { }
+            Set-PSTermStatusMessage -State $State -Message 'Waiting for a serial port to be plugged in.'
+        }
+        return $false
+    }
+
+    $Tab.WaitingForPort = $false
+    $Tab.Profile.serial.portName = $port
+    $Tab.Item.Tooltip = Get-PSTermProfileTarget -Profile $Tab.Profile
+    $true
+}
+
 function Complete-PSTermConnection {
     <#
     .SYNOPSIS
@@ -310,6 +387,8 @@ function Complete-PSTermConnection {
 
     try {
         $backend = New-PSTermBackend -Profile (Get-PSTermConnectProfile -Store $State.Store -Profile $Profile) -Cols $terminal.Cols -Rows $terminal.Rows -User $Tab.User
+        if ($Tab.AutoPort) { $backend.Settings.FollowNewPort = $true }
+        $Tab.Backend = $backend
 
         $encoding = ConvertTo-PSTermEnum ([PSTerm.Vt.TerminalEncoding]) $Profile.terminal.encoding ([PSTerm.Vt.TerminalEncoding]::Utf8)
         $decoder = New-Object PSTerm.Vt.StreamDecoder($encoding)
@@ -319,7 +398,10 @@ function Complete-PSTermConnection {
         $Tab.Session = $session
 
         $loggerFailure = ''
-        $logger = New-PSTermLogger -Profile $Profile -Root $State.Root -Failure ([ref]$loggerFailure)
+        # {user} in the log file name is whoever actually logs in.
+        $logProfile = $Profile
+        if ($Tab.User -and $Tab.User -ne [string]$Profile.ssh.user) { $logProfile = Copy-PSTermObject -Value $Profile; $logProfile.ssh.user = $Tab.User }
+        $logger = New-PSTermLogger -Profile $logProfile -Root $State.Root -Failure ([ref]$loggerFailure)
         if ($logger) {
             $session.Logger = $logger
             $Tab.Logger = $logger
@@ -366,6 +448,12 @@ function Complete-PSTermConnection {
             param($sender, $e)
             if ($Tab.Closed) { return }
             $Tab.ConnectedAt = [DateTime]::UtcNow
+            # The adapter may have come back under another port number.
+            if ($Tab.AutoPort -and $Tab.Backend.Settings.PortName -ne $Tab.Profile.serial.portName) {
+                $Tab.Profile.serial.portName = $Tab.Backend.Settings.PortName
+                $Tab.Item.Tooltip = Get-PSTermProfileTarget -Profile $Tab.Profile
+                Update-PSTermPortMarks -State $State
+            }
             $Tab.Item.State = [PSTerm.Render.TabState]::Connected
             $State.TabStrip.Invalidate()
             Update-PSTermStatus -State $State
@@ -458,6 +546,9 @@ function Invoke-PSTermSshNegotiationHelp {
     $Tab.NegotiationHelps++
 
     if (Add-PSTermSshOption -Profile $Tab.Profile -Option $fix.Option) {
+        # A "connect as" tab holds a copy: the saved connection learns it too.
+        $stored = Get-PSTermProfileById -Store $State.Store -Id ([string]$Tab.Profile.id)
+        if ($stored -and -not [object]::ReferenceEquals($stored, $Tab.Profile)) { [void](Add-PSTermSshOption -Profile $stored -Option $fix.Option) }
         if (-not $Tab.Temp) { try { Save-PSTermProfiles -Root $State.Root -Store $State.Store } catch { Set-PSTermStatusMessage -State $State -Message "The setting could not be saved: $($_.Exception.Message)" -Level Warning } }
     }
     $true
@@ -530,9 +621,22 @@ function Add-PSTermAutomation {
         $Session.AddRule('auth-failed', '(permission denied|authentication failed|access denied|login invalid|login incorrect|bad passwords|too many authentication failures|no more authentication methods)', $null, 0, $false, $true, 0, $null, $true)
     }
 
+    # Telnet has no way to hand over a user name, so it is typed at the prompt for it.
+    if ($profile.type -eq 'Telnet' -and $Tab.User) {
+        $Session.AddRule('login-user', '(user ?name|login)[^:\r\n]*:\s*$', ($Tab.User + "`r"), 150, $true, $true, 90000, $null, $false)
+    }
+
+    # The saved passphrase of the key file, at ssh's question for it. The login password is then
+    # only for the password prompt.
+    $passphrase = Get-PSTermKeyPassphrase -Store $State.Store -Root $State.Root -Profile $profile
+    if ($passphrase) {
+        $Session.AddRule('key-passphrase', "Enter passphrase for key '[^']*':\s*$", ($passphrase + "`r"), 200, $true, $true, 90000, $null, $false)
+    }
+
     # The login password, once, at the first password prompt.
     if ($Tab.Password -and $profile.type -in @('SSH', 'Telnet')) {
-        $Session.AddRule('login-password', '(password|passphrase)[^:\r\n]*:\s*$', ($Tab.Password + "`r"), 200, $true, $true, 90000, $null, $false)
+        $prompt = if ($passphrase) { 'password[^:\r\n]*:\s*$' } else { '(password|passphrase)[^:\r\n]*:\s*$' }
+        $Session.AddRule('login-password', $prompt, ($Tab.Password + "`r"), 200, $true, $true, 90000, $null, $false)
     }
 
     # ssh asking about a key it does not know. The pre-flight check normally settles

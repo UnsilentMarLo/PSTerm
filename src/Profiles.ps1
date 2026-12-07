@@ -64,6 +64,13 @@ function New-PSTermProfile {
             user                  = ''
             port                  = 22
             identityFile          = ''
+            certificateFile       = ''
+            # A saved credential whose password is the passphrase of the key file.
+            passphraseCredentialId = ''
+            # Offer the server this key only.
+            identitiesOnly        = $false
+            # RSA with SHA-1 signatures (ssh-rsa), for devices that know nothing newer.
+            rsaSha1               = $false
             proxyJump             = ''
             forwardAgent          = $false
             compression           = $false
@@ -102,6 +109,14 @@ function New-PSTermProfile {
         }
 
         terminal = [pscustomobject]@{
+            # How it looks. '' = not set here: the folder's, else the one from the settings. These follow
+            # the folder (they are not copied into new connections). Colours are #RRGGBB.
+            scheme         = ''
+            foreground     = ''
+            background     = ''
+            cursor         = ''
+            # Highlight keywords: '' (folder, else settings), 'On' or 'Off'.
+            highlight      = ''
             encoding      = 'Utf8'
             scrollback    = 10000
             backspace     = 'Delete'
@@ -126,11 +141,11 @@ function New-PSTermProfile {
         }
 
         # Lines sent after connecting, as plain text in profiles.json. Never put a
-        # password here: use the password field or a quick credential.
+        # password here: use the password field or a saved credential.
         autoInput = @()
 
         # Entering privileged mode after login (Cisco "enable"). The secret comes
-        # from a quick credential, so it is stored encrypted like any other.
+        # from a saved credential, so it is stored encrypted like any other.
         autoEnable = [pscustomobject]@{
             enabled      = $false
             command      = 'enable'
@@ -143,12 +158,16 @@ function New-PSTermProfile {
         # Key into the DPAPI store holding this connection's login password. The
         # password itself is never written to profiles.json.
         credentialKey = ''
+
+        # A saved credential (Credentials on the toolbar) to log in with, by id. It
+        # then supplies the user name and password instead of the two above.
+        loginCredentialId = ''
     }
 }
 
 function Get-PSTermProfilePath {
     param([Parameter(Mandatory)][string]$Root)
-    Join-Path $Root 'Profiles\profiles.json'
+    [System.IO.Path]::Combine((Get-PSTermProfileFolder -Root $Root), 'profiles.json')
 }
 
 function Import-PSTermProfiles {

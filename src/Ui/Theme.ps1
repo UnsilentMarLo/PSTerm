@@ -25,9 +25,13 @@ function New-PSTermChromeTheme {
     .SYNOPSIS
         The palette for the window chrome (not the terminal grid, which has its own).
     #>
-    param([ValidateSet('Dark', 'Light')][string]$Mode = 'Dark')
+    param(
+        [ValidateSet('Dark', 'Light')][string]$Mode = 'Dark',
+        # The settings, for the colours the user chose instead of these.
+        $Settings
+    )
 
-    if ($Mode -eq 'Light') {
+    $theme = if ($Mode -eq 'Light') {
         [pscustomobject]@{
             Mode          = 'Light'
             Background    = [System.Drawing.Color]::FromArgb(243, 244, 247)
@@ -69,7 +73,71 @@ function New-PSTermChromeTheme {
             Danger        = [System.Drawing.Color]::FromArgb(255, 99, 99)
         }
     }
+
+    if ($Settings) { Set-PSTermOwnColours -Theme $theme -Settings $Settings }
+    $theme
 }
+
+function Set-PSTermOwnColours {
+    <#
+    .SYNOPSIS
+        Put the user's own window colours into a theme, and derive the shades that go with them so
+        text stays readable on fields, borders and selections.
+    #>
+    param([Parameter(Mandatory)]$Theme, [Parameter(Mandatory)]$Settings)
+
+    $own = @{}
+    foreach ($name in 'Background', 'Surface', 'Text', 'Accent') {
+        $property = $Settings.PSObject.Properties["ui$($Theme.Mode)$name"]
+        if ($property -and (Test-PSTermColorText -Text ([string]$property.Value))) { $own[$name] = [PSTerm.Render.TerminalPalette]::ColorFromHex((Format-PSTermColorText -Text ([string]$property.Value))) }
+    }
+    if ($own.Count -eq 0) { return }
+    foreach ($name in @($own.Keys)) { $Theme.$name = $own[$name] }
+
+    $mix = { param($a, $b, $weight) [PSTerm.Render.TerminalPalette]::Blend($a, $b, $weight) }
+    if ($own.Surface -or $own.Text) {
+        $text = $Theme.Text; $surface = $Theme.Surface
+        $Theme.SurfaceAlt   = & $mix $text $surface 0.03
+        $Theme.Field        = & $mix $text $surface $(if ($Theme.Mode -eq 'Dark') { 0.06 } else { 0.0 })
+        $Theme.FieldHover   = & $mix $text $surface 0.10
+        $Theme.Border       = & $mix $text $surface 0.17
+        $Theme.BorderStrong = & $mix $text $surface 0.34
+        $Theme.TextMuted    = & $mix $text $surface 0.66
+        $Theme.TextDisabled = & $mix $text $surface 0.46
+    }
+    $Theme.Selection = & $mix $Theme.Accent $Theme.Surface $(if ($Theme.Mode -eq 'Dark') { 0.38 } else { 0.22 })
+    $Theme.AccentText = if ([PSTerm.Render.TerminalPalette]::Luminance($Theme.Accent) -gt 0.55) { [System.Drawing.Color]::FromArgb(14, 16, 20) } else { [System.Drawing.Color]::White }
+}
+
+function Test-PSTermColorText {
+    <# Is it a colour as #RRGGBB or #RGB (the # may be left off)? #>
+    param([AllowNull()][AllowEmptyString()][string]$Text)
+    [bool]($Text -match '^\s*#?([0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})\s*$')
+}
+
+function Format-PSTermColorText {
+    <# A colour written one way (#RRGGBB), or '' for what is not one. #>
+    param([AllowNull()][AllowEmptyString()][string]$Text)
+    if (-not (Test-PSTermColorText -Text $Text)) { return '' }
+    $hex = $Text.Trim().TrimStart('#').ToUpperInvariant()
+    if ($hex.Length -eq 3) { $hex = -join ($hex.ToCharArray() | ForEach-Object { "$_$_" }) }
+    "#$hex"
+}
+
+# Terminal colour schemes beside Dark and Light: which of the two its 16 colours come from, and the three
+# colours of its own.
+$script:PSTermTerminalSchemes = [ordered]@{
+    'Dark'            = $null
+    'Light'           = $null
+    'Black'           = @('Dark', '#000000', '#E5E5E5', '#E5E5E5')
+    'Green on black'  = @('Dark', '#07100A', '#4AF272', '#4AF272')
+    'Amber on black'  = @('Dark', '#120D03', '#FFB52E', '#FFB52E')
+    'Blue'            = @('Dark', '#012456', '#EEEDF0', '#FFFFFF')
+    'Solarized dark'  = @('Dark', '#002B36', '#93A1A1', '#93A1A1')
+    'Solarized light' = @('Light', '#FDF6E3', '#586E75', '#586E75')
+}
+
+function Get-PSTermTerminalSchemeNames { @($script:PSTermTerminalSchemes.Keys) }
 
 function New-PSTermControlTheme {
     <#
@@ -101,11 +169,27 @@ function New-PSTermTerminalPalette {
     .SYNOPSIS
         The terminal grid palette matching a theme name.
     #>
-    param([string]$Name = 'Dark')
+    param([string]$Name = 'Dark', [string]$Foreground = '', [string]$Background = '', [string]$Cursor = '')
 
     $palette = New-Object PSTerm.Render.TerminalPalette
-    if ($Name -eq 'Light') { $palette.LoadDefaultLight() } else { $palette.LoadDefaultDark() }
+    $scheme = $script:PSTermTerminalSchemes[$Name]
+    $base = if ($scheme) { $scheme[0] } else { $Name }
+    if ($base -eq 'Light') { $palette.LoadDefaultLight() } else { $palette.LoadDefaultDark() }
+
+    $back = $(if ($scheme) { $scheme[1] } else { '' }); $fore = $(if ($scheme) { $scheme[2] } else { '' }); $caret = $(if ($scheme) { $scheme[3] } else { '' })
+    if (Test-PSTermColorText -Text $Background) { $back = Format-PSTermColorText -Text $Background }
+    if (Test-PSTermColorText -Text $Foreground) { $fore = Format-PSTermColorText -Text $Foreground }
+    if (Test-PSTermColorText -Text $Cursor) { $caret = Format-PSTermColorText -Text $Cursor }
+    if ($back) { $palette.Background = [PSTerm.Render.TerminalPalette]::ColorFromHex($back); $palette.CursorTextColor = $palette.Background }
+    if ($fore) { $palette.Foreground = [PSTerm.Render.TerminalPalette]::ColorFromHex($fore) }
+    if ($caret) { $palette.CursorColor = [PSTerm.Render.TerminalPalette]::ColorFromHex($caret) }
     $palette
+}
+
+function Get-PSTermLookPalette {
+    <# The palette of a look as Get-PSTermTerminalLook describes it. #>
+    param([Parameter(Mandatory)]$Look)
+    New-PSTermTerminalPalette -Name $Look.Scheme -Foreground $Look.Foreground -Background $Look.Background -Cursor $Look.Cursor
 }
 
 function New-PSTermFont {
@@ -251,6 +335,11 @@ function Set-PSTermFormTheme {
         }
         ($Control -is [PSTerm.Render.ThinScrollBar]) {
             $Control.ApplyTheme($ControlTheme)
+        }
+        ($Control -is [PSTerm.Render.ThemedListBox]) {
+            $Control.ApplyTheme($ControlTheme)
+            Use-PSTermDarkScrollBars -Control $Control -Theme $Theme
+            return
         }
         ($Control -is [System.Windows.Forms.TextBox]) {
             $Control.BackColor = $Theme.Field

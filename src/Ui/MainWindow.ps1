@@ -83,7 +83,7 @@ function New-PSTermMainWindow {
     }
 
     $settings = Import-PSTermSettings -Root $Root
-    $state.Theme = New-PSTermChromeTheme -Mode $settings.theme
+    $state.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
     Set-PSTermAppChrome -Theme $state.Theme -Root $Root
 
     # ---------------------------------------------------------------- form ---
@@ -226,7 +226,7 @@ function New-PSTermMainWindow {
     $transferItem = $ribbon.Add('Terminal', 'transfer', 'Transfer', ([string][char]0xE8AB), 'U', 'Send or receive a file with XMODEM or YMODEM over a serial or Telnet connection - firmware or a configuration for a device with no address yet.')
     $transferItem.DropDown = $true
     [void]$ribbon.Add('Terminal',   'break',     'Break',     ([string][char]0xE7BA), 'B', 'Send a serial break (serial connections only). Used to interrupt a boot or reach a ROM monitor.')
-    $credItem = $ribbon.Add('Automation', 'creds', 'Credentials', ([string][char]0xE192), 'K', 'Quick credentials: send a saved user name or password to the terminal, for example an enable password.')
+    $credItem = $ribbon.Add('Automation', 'creds', 'Credentials', ([string][char]0xE192), 'K', 'Saved credentials: send a user name or password to the terminal (an enable password, say), or manage them.')
     $credItem.DropDown = $true
     [void]$ribbon.Add('Automation', 'broadcast', 'Broadcast', ([string][char]0xE724), 'M', 'Send one line to several tabs at once - for a stack or a rack of consoles. You tick the tabs; nothing is sent to the others.')
     $snippetItem = $ribbon.Add('Automation', 'snippets', 'Snippets', ([string][char]0xE943), 'N', 'Snippets: send a saved block of commands, with {{variables}} you are asked for, to the current connection.')
@@ -395,6 +395,8 @@ function New-PSTermMainWindow {
 
     Apply-PSTermTheme -State $state
 
+    foreach ($tag in @($settings.collapsedFolders)) { if ($tag) { $state.Collapsed[[string]$tag] = $true } }
+
     $split.SplitterDistance = [int]([Math]::Max(180, [double]$settings.sidebarWidth) * $scale)
     Set-PSTermSidebar -State $state -Visible ([bool]$settings.sidebarVisible) -NoSave
 
@@ -559,11 +561,7 @@ function New-PSTermMainWindow {
         Stop-PSTermUpdateCheck -State $state
         if ($state.MainTimer) { $state.MainTimer.Stop() }
         if ($state.Ports) { $state.Ports.Dispose() }
-        if ($state.PendingSidebarWidth -gt 0) {
-            $current = Import-PSTermSettings -Root $state.Root
-            $current.sidebarWidth = $state.PendingSidebarWidth
-            Save-PSTermSettings -Root $state.Root -Settings $current
-        }
+        Save-PSTermWindowLayout -State $state
     }.GetNewClosure())
 
     $form.Add_Shown({
@@ -608,20 +606,29 @@ function Set-PSTermTerminalHighlights {
     .SYNOPSIS
         Give one terminal the highlight rules that suit its own colours (or none, when highlighting is off).
     #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal)
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, $On = $null)
     $dark = $Terminal.Palette.Background.GetBrightness() -lt 0.5
-    $rules = [PSTerm.Render.HighlightRule[]]@(Get-PSTermHighlightRules -Root $State.Root -Settings (Import-PSTermSettings -Root $State.Root) -Dark $dark)
+    $rules = [PSTerm.Render.HighlightRule[]]@(Get-PSTermHighlightRules -Root $State.Root -Settings (Import-PSTermSettings -Root $State.Root) -Dark $dark -On $On)
     $Terminal.SetHighlights($rules)
 }
 
 function Update-PSTermHighlights {
     <#
     .SYNOPSIS
-        Apply the highlighting setting to every open tab (after the setting or highlights.json changed).
+        Give every open tab the colours and highlighting its connection has now (after a setting, a
+        connection, a folder or highlights.json changed).
     #>
     param([Parameter(Mandatory)]$State)
+    $settings = Import-PSTermSettings -Root $State.Root
     foreach ($tab in @($State.Tabs)) {
-        if ($tab -and $tab.Control) { Set-PSTermTerminalHighlights -State $State -Terminal $tab.Control }
+        if (-not $tab -or -not $tab.Control) { continue }
+        # The saved connection, which may have been edited since the tab was opened.
+        $profile = Get-PSTermProfileById -Store $State.Store -Id ([string]$tab.Profile.id)
+        if (-not $profile) { $profile = $tab.Profile }
+        $look = Get-PSTermTerminalLook -Store $State.Store -Profile $profile -Settings $settings
+        $tab.Control.Palette = Get-PSTermLookPalette -Look $look
+        $tab.Control.Invalidate()
+        Set-PSTermTerminalHighlights -State $State -Terminal $tab.Control -On $look.Highlight
     }
 }
 
@@ -648,6 +655,21 @@ function Apply-PSTermTheme {
 # =============================================================================
 # Sidebar
 # =============================================================================
+
+function Save-PSTermWindowLayout {
+    <#
+    .SYNOPSIS
+        Remember what was arranged by hand: the width of the session list and the folded folders.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $current = Import-PSTermSettings -Root $State.Root
+    $folded = @(Get-PSTermFoldedTags -State $State)
+    $changed = (($folded -join "`n") -ne ((@($current.collapsedFolders) | Sort-Object) -join "`n"))
+    if ($changed) { $current.collapsedFolders = $folded }
+    if ($State.PendingSidebarWidth -gt 0 -and $State.PendingSidebarWidth -ne $current.sidebarWidth) { $current.sidebarWidth = $State.PendingSidebarWidth; $changed = $true }
+    if ($changed) { Save-PSTermSettings -Root $State.Root -Settings $current }
+}
 
 function Set-PSTermSidebar {
     <#

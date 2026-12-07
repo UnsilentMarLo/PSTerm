@@ -16,7 +16,7 @@
     and a variable with no value is an error rather than an empty string. {{name}} and {{host}} are
     filled in from the connection of the tab the snippet is sent to.
 
-    Snippets are kept in Profiles\snippets.json.
+    Snippets are kept in snippets.json in the profile folder (Profiles).
 #>
 
 Set-StrictMode -Version Latest
@@ -80,7 +80,7 @@ function ConvertTo-PSTermSnippetLines {
 
 function Get-PSTermSnippetPath {
     param([Parameter(Mandatory)][string]$Root)
-    Join-Path (Join-Path $Root 'Profiles') 'snippets.json'
+    [System.IO.Path]::Combine((Get-PSTermProfileFolder -Root $Root), 'snippets.json')
 }
 
 function New-PSTermSampleSnippets {

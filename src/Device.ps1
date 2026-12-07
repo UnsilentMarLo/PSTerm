@@ -87,10 +87,10 @@ function Connect-PSTermDevice {
     .PARAMETER Profile
         A connection profile (SSH, Telnet or Serial).
     .PARAMETER Credential
-        The name of a quick credential to log in with: its user name and secret are used.
+        The name of a saved credential to log in with: its user name and password are used.
         Without it the profile's own user and password (or its folder's) are used.
     .PARAMETER EnableCredential
-        The name of a quick credential holding the enable password.
+        The name of a saved credential holding the enable password.
     .PARAMETER Enter
         Enter privileged mode after login.
     #>
@@ -118,7 +118,7 @@ function Resolve-PSTermDeviceLogin {
     <#
     .SYNOPSIS
         Work out the user name, password and enable password for a device from the
-        profile, its folder and the named quick credentials. Nothing is typed anywhere
+        profile, its folder and the named saved credentials. Nothing is typed anywhere
         yet; the result goes to Open-PSTermDeviceSession.
     #>
     [CmdletBinding()]
@@ -136,22 +136,23 @@ function Resolve-PSTermDeviceLogin {
 
     if ($Credential) {
         $cred = @($Store.credentials) | Where-Object { $_.name -eq $Credential } | Select-Object -First 1
-        if (-not $cred) { throw "There is no quick credential called '$Credential'." }
+        if (-not $cred) { throw "There is no saved credential called '$Credential'." }
         if ($cred.username) { $user = [string]$cred.username }
         $password = Get-PSTermSecret -Root $Root -Key ([string]$cred.secretKey)
         # A credential whose secret cannot be read (another Windows account, a damaged store) must say so;
         # quietly using the connection's own password instead would try the wrong one on every device.
-        if ($null -eq $password -and [string]$cred.secretKey) { throw "The secret of the quick credential '$Credential' could not be read." }
+        if ($null -eq $password -and [string]$cred.secretKey) { throw "The password of the credential '$Credential' could not be read." }
     }
 
     $enablePassword = $null
     if ($EnableCredential) {
         $e = @($Store.credentials) | Where-Object { $_.name -eq $EnableCredential } | Select-Object -First 1
-        if (-not $e) { throw "There is no quick credential called '$EnableCredential'." }
+        if (-not $e) { throw "There is no saved credential called '$EnableCredential'." }
         $enablePassword = Get-PSTermSecret -Root $Root -Key ([string]$e.secretKey)
     }
     # Looked up here, where the store is: the session may be opened in a worker thread that has none.
-    [pscustomobject]@{ User = $user; Password = $password; EnablePassword = $enablePassword; TrustHostKey = (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile) }
+    $passphrase = Get-PSTermKeyPassphrase -Store $Store -Root $Root -Profile $Profile
+    [pscustomobject]@{ User = $user; Password = $password; EnablePassword = $enablePassword; KeyPassphrase = $passphrase; TrustHostKey = (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile) }
 }
 
 function Open-PSTermDeviceSession {
@@ -191,6 +192,7 @@ function Open-PSTermDeviceSession {
     try {
         $session = New-Object PSTerm.Automation.DeviceSession($backend, $Driver, $encoding)
         if ($ReadOnly) { $session.MakeReadOnly() }
+        if ($Login.PSObject.Properties['KeyPassphrase']) { $session.KeyPassphrase = [string]$Login.KeyPassphrase }
         # Only a serial console is woken after a fraction of a second of silence. A network device that is
         # slow to show its login prompt would take that Enter for an empty user name.
         if ($Profile.type -ne 'Serial') { $session.WakeAfterMs = 4000; $session.WakeEveryMs = 4000 }

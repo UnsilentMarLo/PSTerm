@@ -98,6 +98,28 @@ Test-Case 'logs in, enters privileged mode and knows the mode from the prompt' {
     $t.Session.Dispose()
 }
 
+Test-Case 'the saved key passphrase answers ssh''s question, also for a Windows path, and only once' {
+    $device = New-Object FakeIosDevice
+    $device.KeyPassphrase = 'open sesame'
+    $session = New-Object PSTerm.Automation.DeviceSession($device, (Get-PSTermDriver -Name 'cisco-ios'), [PSTerm.Vt.TerminalEncoding]::Utf8)
+    $session.Connect()
+    $session.KeyPassphrase = 'open sesame'
+    $problem = $session.Open($null, $null, 'enablepw', $true, 10000)
+    Assert-Equal '' $problem
+    Assert-Equal 'open sesame|enable|enablepw' ($device.Sent -join '|')
+    $session.Dispose()
+
+    $device = New-Object FakeIosDevice
+    $device.KeyPassphrase = 'open sesame'
+    $session = New-Object PSTerm.Automation.DeviceSession($device, (Get-PSTermDriver -Name 'cisco-ios'), [PSTerm.Vt.TerminalEncoding]::Utf8)
+    $session.Connect()
+    $session.KeyPassphrase = 'wrong'
+    $problem = $session.Open($null, $null, '', $false, 8000)
+    Assert-True ($problem -match 'passphrase was refused') "problem: '$problem'"
+    Assert-Equal 1 @($device.Sent).Count 'the passphrase was sent more than once'
+    $session.Dispose()
+}
+
 Test-Case 'a refused password is reported and is not tried again' {
     $t = New-Device -Login
     $problem = $t.Session.Open($null, 'wrong', 'enablepw', $true, 8000)

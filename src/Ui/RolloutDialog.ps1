@@ -79,8 +79,8 @@ function New-PSTermRolloutDialog {
     $optionsHeader.Height += $gap
     $grid1 = New-PSTermFieldGrid
     $grid1.Padding = New-Object System.Windows.Forms.Padding(0, [int](4 * $scale), 0, 0)
-    $loginBox = Add-PSTermField $grid1 'Log in with' (New-PSTermComboField -Items @('(each connection''s own login)')) $theme -Tip 'A quick credential for the user name and password.' -Tips $tips
-    $enableBox = Add-PSTermField $grid1 'Enable with' (New-PSTermComboField -Items @('(none)')) $theme -Tip 'A quick credential holding the enable password.' -Tips $tips
+    $loginBox = Add-PSTermField $grid1 'Log in with' (New-PSTermComboField -Items @('(each connection''s own login)')) $theme -Tip 'A saved credential for the user name and password.' -Tips $tips
+    $enableBox = Add-PSTermField $grid1 'Enable with' (New-PSTermComboField -Items @('(none)')) $theme -Tip 'A saved credential holding the enable password.' -Tips $tips
     $atOnce = Add-PSTermField $grid1 'Devices at once' (New-PSTermTextField '5') $theme -Tip 'How many devices are changed at the same time, after the canary devices.' -Tips $tips
     $canaryBox = Add-PSTermField $grid1 'Canary devices' (New-PSTermTextField '1') $theme -Tip 'The first devices of the table go alone. The others are only touched when every canary device came out clean. 0 = no canary.' -Tips $tips
     $minutesBox = Add-PSTermField $grid1 'Rollback after (min)' (New-PSTermTextField '5') $theme -Tip 'The device is told to reload in this many minutes before the first line. Every 20 lines of a device add a minute, so the timer outlasts the change itself. It is cancelled only when the change is confirmed good.' -Tips $tips

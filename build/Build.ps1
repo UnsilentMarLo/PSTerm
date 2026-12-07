@@ -87,6 +87,7 @@ $include = @(
     'PSTerm.cmd'
     'PSTerm.psd1'
     'PSTerm.psm1'
+    'Unblock-PSTerm.ps1'
     'LICENSE'
     'README.md'
 )

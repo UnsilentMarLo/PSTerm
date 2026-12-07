@@ -135,6 +135,7 @@ function Restart-PSTermTab {
     if (-not $tab) { return }
 
     $profile = $tab.Profile
+    if ($tab.AutoPort) { $profile = Copy-PSTermObject -Value $profile; $profile.serial.portName = $script:PSTermAutoPort }
     $temporary = [bool]$tab.Temp
     $position = $State.TabStrip.IndexOf($tab.Item)
     Close-PSTermTab -State $State -Index $position -Force

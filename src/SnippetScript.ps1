@@ -9,7 +9,7 @@
         @wait <regular expression>     wait until the screen shows it (the last lines, new output only)
         @timeout <seconds>             how long a later @wait may take (default 30)
         @sleep <seconds>               wait a fixed time
-        @secret <quick credential>     type the secret of a quick credential and press Enter
+        @secret <credential name>      type the password of a saved credential and press Enter
         @type <text>                   type text without pressing Enter
 
     Everything else is typed and run as before. A snippet without a directive behaves exactly as it always
@@ -86,7 +86,7 @@ function ConvertTo-PSTermSnippetSteps {
                 $steps.Add([pscustomobject]@{ Kind = 'sleep'; Seconds = $d })
             }
             'secret' {
-                if (-not $arg) { throw "Line ${number}: @secret needs the name of a quick credential." }
+                if (-not $arg) { throw "Line ${number}: @secret needs the name of a saved credential." }
                 & $flush
                 $steps.Add([pscustomobject]@{ Kind = 'secret'; Name = $arg })
             }
@@ -139,7 +139,7 @@ function Step-PSTermSnippetRun {
     .PARAMETER Send
         Script block taking the text to type.
     .PARAMETER GetSecret
-        Script block taking a quick credential name and returning its secret, or $null.
+        Script block taking a saved credential's name and returning its secret, or $null.
     #>
     [CmdletBinding()]
     param(
@@ -167,7 +167,7 @@ function Step-PSTermSnippetRun {
             'secret' {
                 $secret = $null
                 if ($GetSecret) { $secret = & $GetSecret $step.Name }
-                if ($null -eq $secret -or "$secret" -eq '') { $Run.Status = 'Failed'; $Run.Message = "The quick credential '$($step.Name)' has no secret that can be read."; break }
+                if ($null -eq $secret -or "$secret" -eq '') { $Run.Status = 'Failed'; $Run.Message = "The credential '$($step.Name)' has no password that can be read."; break }
                 & $Send ([string]$secret + "`r")
                 $Run.SentSinceWait = $true; $Run.ChunksAtSend = $Chunks; $Run.Index++
             }
