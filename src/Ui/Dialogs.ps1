@@ -104,6 +104,15 @@ function Select-PSTermKeyFile {
     finally { $dialog.Dispose() }
 }
 
+function Select-PSTermFolder {
+    <# The "pick a folder" window, in the style of "open a file". Returns the path, or '' when cancelled. #>
+    param($Owner, [string]$Title = '', [string]$Current = '')
+
+    $handle = $(if ($Owner) { $Owner.Handle } else { [IntPtr]::Zero })
+    $start = $(if ($Current -and [System.IO.Path]::IsPathRooted($Current)) { $Current } else { '' })
+    [string][PSTerm.Interop.FolderPicker]::Show($handle, $Title, $start)
+}
+
 function Hide-PSTermField {
     <#
     .SYNOPSIS
@@ -474,7 +483,7 @@ function Invoke-PSTermEditProfile {
     $secretKey = if ($FolderMode) { "folder:$FolderPath" } else { "profile:$($Profile.id)" }
     $existingSecret = if ($Profile.credentialKey) { Get-PSTermSecret -Root $State.Root -Key ([string]$Profile.credentialKey) } else { $null }
     $unreadableTip = if ($Profile.credentialKey -and (Test-PSTermSecretUnreadable -Root $State.Root -Key ([string]$Profile.credentialKey))) {
-        ' A password is saved, but this PC cannot read it (see Menu > Master password). Left empty, it is kept.'
+        ' A password is saved, but this PC cannot read it (see Menu > Settings). Left empty, it is kept.'
     } else { '' }
 
     $tips = New-Object PSTerm.Render.ThemedToolTip
@@ -613,7 +622,7 @@ function Invoke-PSTermEditProfile {
     $termBackspace = Add-PSTermField $termGrid 'Backspace sends' (New-PSTermComboField -Items @('Delete','Backspace') -Value ([string]$Profile.terminal.backspace)) $theme -Tip 'The code the Backspace key sends. If it prints ^H or ~ on a device, switch it.'
     $termFunctionKeys = Add-PSTermField $termGrid 'Function keys' (New-PSTermComboField -Items @('Xterm','Vt220','LinuxConsole') -Value ([string]$Profile.terminal.functionKeys)) $theme -Tip 'Which escape sequences F1-F12 send.'
     $ownValues = Get-PSTermEditorValues -Profile $Profile -Store $State.Store -DriverList $driverList
-    $termScheme = Add-PSTermField $termGrid 'Colour scheme' (New-PSTermComboField -Items (@('(default)') + @(Get-PSTermTerminalSchemeNames)) -Value $ownValues.termScheme) $theme -Tip 'The colours of the terminal. (default): the folder''s, else the one in Menu > Colours (Dark when nothing is set). A folder''s colours apply to every connection in it that picks none.'
+    $termScheme = Add-PSTermField $termGrid 'Colour scheme' (New-PSTermComboField -Items (@('(default)') + @(Get-PSTermTerminalSchemeNames)) -Value $ownValues.termScheme) $theme -Tip 'The colours of the terminal. (default): the folder''s, else the one in Menu > Settings (Dark when nothing is set). A folder''s colours apply to every connection in it that picks none.'
     $colourRows = @{}
     foreach ($entry in @(
             @('termFore', 'Text colour', $ownValues.termFore, 'The colour of ordinary text, as #RRGGBB. Empty: the scheme''s.'),
@@ -625,15 +634,7 @@ function Invoke-PSTermEditProfile {
         $colourRows[$entry[0]] = $row
     }
     $termFore = $colourRows.termFore.Tag; $termBack = $colourRows.termBack.Tag; $termCursor = $colourRows.termCursor.Tag
-    $termPreview = New-Object System.Windows.Forms.Label
-    $termPreview.AutoSize = $false
-    $termPreview.Dock = 'Fill'
-    $termPreview.TextAlign = 'MiddleLeft'
-    $termPreview.Height = [int](52 * $scale)
-    $termPreview.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 4)
-    $termPreview.Padding = New-Object System.Windows.Forms.Padding([int](8 * $scale), 0, 0, 0)
-    $termPreview.Text = "sw1# show ip interface brief`r`nGigabitEthernet0/1   up   up   _"
-    $termPreview.Font = New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)
+    $termPreview = New-PSTermTerminalPreview -Font (New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)) -Scale $scale
     [void](Add-PSTermField $termGrid 'Preview' $termPreview $theme)
     $termHighlight = Add-PSTermField $termGrid 'Highlight keywords' (New-PSTermComboField -Items @('(default)', 'On', 'Off') -Value $ownValues.termHighlight) $theme -Tip 'Paint words such as down, err-disabled and % Invalid input in colour. (default): the folder''s choice, else the one in Settings.'
     $termFont = Add-PSTermField $termGrid 'Font' (New-PSTermComboField -Items (Get-PSTermAvailableMonospaceFonts) -Value ([string]$Profile.terminal.fontFamily) -Editable) $theme -Tip 'A fixed-width font for the terminal.'
@@ -883,9 +884,8 @@ function Invoke-PSTermEditProfile {
                 foreground = (Format-PSTermColorText $termFore.Text); background = (Format-PSTermColorText $termBack.Text)
                 cursor = (Format-PSTermColorText $termCursor.Text); highlight = '' }
         }
-        $palette = Get-PSTermLookPalette -Look (Get-PSTermTerminalLook -Store $State.Store -Profile $typed -Settings $settings)
-        $termPreview.BackColor = $palette.Background
-        $termPreview.ForeColor = $palette.Foreground
+        $termPreview.Tag.Palette = Get-PSTermLookPalette -Look (Get-PSTermTerminalLook -Store $State.Store -Profile $typed -Settings $settings)
+        $termPreview.Invalidate()
     }.GetNewClosure()
     $termScheme.Add_SelectedIndexChanged($showLook)
     $folderBox.Add_TextChanged($showLook)
@@ -1172,9 +1172,9 @@ function Show-PSTermCommandPalette {
     Add-Command 'Import PSTerm session file...' '.psterm'             { Invoke-PSTermImportSessions -State $State }.GetNewClosure()
     Add-Command 'Export all connections...' '.psterm'                 { Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure()
     Add-Command 'Toggle session list'    'Ctrl+B'                      { Set-PSTermSidebar -State $State -Toggle }.GetNewClosure()
-    Add-Command 'Settings...'            'Default user, ports'         { Show-PSTermSettings -State $State }.GetNewClosure()
-    Add-Command 'Colours...'             'Window and terminal colours' { Show-PSTermColorSettings -State $State }.GetNewClosure()
-    Add-Command 'Profile folder...'      'Where your files are kept'   { Show-PSTermProfileFolder -State $State }.GetNewClosure()
+    Add-Command 'Settings...'            'Default user, profile folder' { Show-PSTermSettings -State $State }.GetNewClosure()
+    Add-Command 'Terminal settings...'   'Colours, paste, highlighting' { Show-PSTermSettings -State $State -Page Terminal }.GetNewClosure()
+    Add-Command 'Window colours...'      'Theme and its colours'        { Show-PSTermSettings -State $State -Page Window }.GetNewClosure()
     Add-Command 'Master password...'     'Share passwords between PCs' { Show-PSTermMasterPassword -State $State }.GetNewClosure()
     Add-Command 'Close tab'              'Ctrl+Shift+W' { Close-PSTermTab -State $State }.GetNewClosure()
     Add-Command 'Reconnect tab'          'Ctrl+Shift+R' { Restart-PSTermTab -State $State }.GetNewClosure()
@@ -1516,7 +1516,6 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure())
     [void](Add-MenuItem 'New folder...' { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure())
     [void](Add-MenuItem 'Credentials...' { Show-PSTermCredentialManager -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Master password...' { Show-PSTermMasterPassword -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Plugins...' { Show-PSTermPluginDialog -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Compare backups...' { Show-PSTermBackupCompare -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
@@ -1531,11 +1530,8 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'Export all connections...' { Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'Settings...' { Show-PSTermSettings -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Colours...' { Show-PSTermColorSettings -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Profile folder...' { Show-PSTermProfileFolder -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Toggle theme' { Invoke-PSTermToggleTheme -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Open the PSTerm folder' { Start-Process explorer.exe $State.Root }.GetNewClosure())
-    [void](Add-MenuItem 'Create shortcuts...' { Show-PSTermShortcutDialog -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Check for updates...' { Invoke-PSTermUpdate -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'About PSTerm' { Show-PSTermAbout -State $State }.GetNewClosure())

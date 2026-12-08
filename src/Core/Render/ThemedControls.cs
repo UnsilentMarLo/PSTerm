@@ -180,6 +180,15 @@ namespace PSTerm.Render
         protected override void OnDropDown(EventArgs e) { base.OnDropDown(e); _dropped = true; Invalidate(); }
         protected override void OnDropDownClosed(EventArgs e) { base.OnDropDownClosed(e); _dropped = false; Invalidate(); }
 
+        // The system selects the text of a box that can be typed in whenever it is resized,
+        // so it is marked blue in a window that has only just opened.
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (DropDownStyle == ComboBoxStyle.DropDownList || !IsHandleCreated || Focused) return;
+            BeginInvoke(new MethodInvoker(delegate { if (!IsDisposed && !Focused) SelectionLength = 0; }));
+        }
+
         protected override void OnDrawItem(DrawItemEventArgs e)
         {
             if (e.Bounds.Width <= 0 || e.Bounds.Height <= 0) return;
@@ -192,51 +201,106 @@ namespace PSTerm.Render
             Color back = isSelected ? _theme.Selection : _theme.Field;
             Color fore = Enabled ? _theme.Text : _theme.TextDisabled;
 
+            // Windows redraws the closed box by itself when the choice or the focus changes, with an area
+            // that follows its own button width: it must not paint into ours.
+            Rectangle area = e.Bounds;
+            if (isEditArea) area.Width = Math.Max(0, Math.Min(area.Width, Width - ButtonWidth - 1 - area.Left));
+
             using (SolidBrush brush = new SolidBrush(back))
-                e.Graphics.FillRectangle(brush, e.Bounds);
+                e.Graphics.FillRectangle(brush, area);
 
             if (e.Index >= 0 && e.Index < Items.Count)
-            {
-                string text = GetItemText(Items[e.Index]);
-                Rectangle textBounds = new Rectangle(
-                    e.Bounds.Left + 4, e.Bounds.Top, e.Bounds.Width - 8, e.Bounds.Height);
-                TextRenderer.DrawText(e.Graphics, text, Font, textBounds, fore,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
-                    TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
-            }
+                DrawText(e.Graphics, GetItemText(Items[e.Index]), new Rectangle(
+                    area.Left + 4, area.Top, area.Width - 8, area.Height), fore);
         }
+
+        private void DrawText(Graphics g, string text, Rectangle bounds, Color colour)
+        {
+            TextRenderer.DrawText(g, text, Font, bounds, colour,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        }
+
+        protected override void OnSelectedIndexChanged(EventArgs e) { base.OnSelectedIndexChanged(e); Invalidate(); }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+
+        private const int WM_ERASEBKGND = 0x0014;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PAINTSTRUCT
+        {
+            public IntPtr hdc;
+            public int fErase;
+            public int left, top, right, bottom;
+            public int fRestore;
+            public int fIncUpdate;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+            public byte[] reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+
+        [DllImport("user32.dll")] private static extern IntPtr BeginPaint(IntPtr hwnd, out PAINTSTRUCT paint);
+        [DllImport("user32.dll")] private static extern bool EndPaint(IntPtr hwnd, ref PAINTSTRUCT paint);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
 
         protected override void WndProc(ref Message m)
         {
-            base.WndProc(ref m);
-
-            // The drop-down button and the control border are drawn by the system
-            // visual style regardless of BackColor, so they are painted over once
-            // the framework has finished.
+            // The closed control is painted here from start to finish and Windows does not get to paint
+            // it first. Painting over what it drew showed its white button for a moment on every hover,
+            // and left parts of its borders standing where its button was wider than ours.
             //
-            // WM_PRINTCLIENT is handled as well as WM_PAINT: that is the path
-            // DrawToBitmap and printing take, and without it the control renders
-            // correctly on screen but with a white button everywhere else.
-            if (Width <= 0 || Height <= 0) return;
-
-            if (m.Msg == NativeTheme.WM_PAINT)
+            // WM_PRINTCLIENT is handled as well as WM_PAINT: that is the path DrawToBitmap and printing take.
+            if (DropDownStyle != ComboBoxStyle.Simple)
             {
-                using (Graphics g = Graphics.FromHwnd(Handle)) { DrawChrome(g); }
-            }
-            else if (m.Msg == NativeTheme.WM_PRINTCLIENT || m.Msg == NativeTheme.WM_PRINT)
-            {
-                if (m.WParam != IntPtr.Zero)
+                if (m.Msg == WM_ERASEBKGND) { m.Result = (IntPtr)1; return; }
+                if (m.Msg == NativeTheme.WM_PAINT && m.WParam == IntPtr.Zero)
                 {
-                    using (Graphics g = Graphics.FromHdc(m.WParam)) { DrawChrome(g); }
+                    PAINTSTRUCT paint;
+                    IntPtr hdc = BeginPaint(Handle, out paint);
+                    try
+                    {
+                        if (hdc != IntPtr.Zero && Width > 0 && Height > 0)
+                            using (Graphics g = Graphics.FromHdc(hdc)) PaintClosed(g);
+                    }
+                    finally { EndPaint(Handle, ref paint); }
+                    return;
+                }
+                if (m.Msg == NativeTheme.WM_PAINT || m.Msg == NativeTheme.WM_PRINTCLIENT || m.Msg == NativeTheme.WM_PRINT)
+                {
+                    if (m.WParam != IntPtr.Zero && Width > 0 && Height > 0)
+                        using (Graphics g = Graphics.FromHdc(m.WParam)) PaintClosed(g);
+                    return;
                 }
             }
+            base.WndProc(ref m);
         }
 
-        private void DrawChrome(Graphics g)
+        private int ButtonWidth { get { return Math.Max(16, (int)(Height * 0.9)); } }
+
+        private void PaintClosed(Graphics g)
         {
+            int buttonWidth = ButtonWidth;
+
+            // The typing area of an editable box is a window of its own and keeps painting itself.
+            if (DropDownStyle == ComboBoxStyle.DropDown)
+            {
+                IntPtr edit = FindWindowEx(Handle, IntPtr.Zero, "Edit", null);
+                RECT r;
+                if (edit != IntPtr.Zero && GetWindowRect(edit, out r))
+                    g.ExcludeClip(RectangleToClient(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom)));
+            }
+            using (SolidBrush brush = new SolidBrush(_theme.Field))
+                g.FillRectangle(brush, ClientRectangle);
+            if (DropDownStyle == ComboBoxStyle.DropDownList && SelectedIndex >= 0)
+                DrawText(g, GetItemText(Items[SelectedIndex]), new Rectangle(7, 0, Width - buttonWidth - 12, Height),
+                    Enabled ? _theme.Text : _theme.TextDisabled);
+            g.ResetClip();
+
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            int buttonWidth = Math.Max(16, (int)(Height * 0.9));
             Rectangle button = new Rectangle(Width - buttonWidth - 1, 1, buttonWidth, Height - 2);
 
             Color buttonBack = (_hover || _dropped) ? _theme.FieldHover : _theme.Field;

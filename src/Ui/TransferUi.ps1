@@ -91,9 +91,8 @@ function Start-PSTermTransfer {
             try { if ($dlg.ShowDialog($State.Form) -ne 'OK') { return $null }; $Path = $dlg.FileName; $overwrite = $true } finally { $dlg.Dispose() }
         }
         else {
-            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-            $dlg.Description = 'Folder for the received files (an existing file is never overwritten; the new one gets a number)'
-            try { if ($dlg.ShowDialog($State.Form) -ne 'OK') { return $null }; $Path = $dlg.SelectedPath } finally { $dlg.Dispose() }
+            $Path = Select-PSTermFolder -Owner $State.Form -Title 'Folder for the received files (an existing file is never overwritten)'
+            if (-not $Path) { return $null }
         }
     }
     elseif ($Direction -eq 'Receive' -and $Protocol -eq 'xmodem') { $overwrite = $true }

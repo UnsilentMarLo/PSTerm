@@ -1461,12 +1461,12 @@ try {
         finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Pump 200 }
     }
 
-    Test-Case 'the Colours window changes the window colours, and emptying them brings PSTerm''s back' {
+    Test-Case 'the Window page of Settings changes the window colours, and emptying them brings PSTerm''s back' {
         $mode = [string]$state.Theme.Mode
         $original = $state.Theme.Surface
         $settingsBefore = Import-PSTermSettings -Root $state.Root
         try {
-            Use-Editor { Show-PSTermColorSettings -State $state } {
+            Use-Editor { Show-PSTermSettings -State $state -Page Window } {
                 param($f)
                 $stack = New-Object System.Collections.Stack; $stack.Push($f)
                 while ($stack.Count) {
@@ -1477,7 +1477,7 @@ try {
             }
             Assert-Equal '#203040' ([PSTerm.Render.TerminalPalette]::ColorToHex($state.Theme.Surface))
             Assert-Equal '#203040' (Import-PSTermSettings -Root $state.Root)."ui${mode}Surface"
-            Use-Editor { Show-PSTermColorSettings -State $state } {
+            Use-Editor { Show-PSTermSettings -State $state -Page Window } {
                 param($f)
                 $stack = New-Object System.Collections.Stack; $stack.Push($f)
                 while ($stack.Count) {
@@ -1493,6 +1493,140 @@ try {
             $state.Theme = New-PSTermChromeTheme -Mode $settingsBefore.theme -Settings $settingsBefore
             Apply-PSTermTheme -State $state
         }
+    }
+
+    Test-Case 'one window colour of your own is enough (each of the four, in both themes)' {
+        foreach ($mode in 'Dark', 'Light') {
+            foreach ($part in 'Background', 'Surface', 'Text', 'Accent') {
+                $own = [pscustomobject]@{}
+                $own | Add-Member -NotePropertyName "ui$mode$part" -NotePropertyValue '#7A1F1F'
+                $made = New-PSTermChromeTheme -Mode $mode -Settings $own
+                Assert-Equal '#7A1F1F' ([PSTerm.Render.TerminalPalette]::ColorToHex($made.$part)) "$mode $part"
+            }
+        }
+    }
+
+    Test-Case 'the Settings window keeps what is typed for both themes, and its previews follow the boxes' {
+        $settingsBefore = Import-PSTermSettings -Root $state.Root
+        $got = @{}
+        try {
+            $start = Import-PSTermSettings -Root $state.Root; $start.theme = 'Dark'; Save-PSTermSettings -Root $state.Root -Settings $start
+            Use-Editor { Show-PSTermSettings -State $state -Page Window } {
+                param($f)
+                $all = New-Object System.Collections.ArrayList
+                $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                while ($stack.Count) { $x = $stack.Pop(); [void]$all.Add($x); foreach ($k in $x.Controls) { $stack.Push($k) } }
+                $box = { param($name) $all | Where-Object { $_.AccessibleName -eq $name -and $_ -is [System.Windows.Forms.TextBox] } | Select-Object -First 1 }
+                $themeBox = $all | Where-Object { $_.AccessibleName -eq 'Theme' -and $_ -is [PSTerm.Render.ThemedComboBox] } | Select-Object -First 1
+                (& $box 'Highlight').Text = '#C42B1C'
+                $themeBox.SelectedItem = 'Light'
+                $got.LightBox = (& $box 'Highlight').Text
+                (& $box 'Highlight').Text = '#107C10'
+                $themeBox.SelectedItem = 'Dark'
+                $got.DarkBox = (& $box 'Highlight').Text
+                $window = $all | Where-Object { $_.Tag -is [hashtable] -and $_.Tag.ContainsKey('Theme') } | Select-Object -First 1
+                $got.WindowAccent = [PSTerm.Render.TerminalPalette]::ColorToHex($window.Tag.Theme.Accent)
+                (& $box 'Cursor colour').Text = '#FF00FF'
+                $strip = $all | Where-Object { $_ -is [PSTerm.Render.TabStrip] } | Select-Object -First 1
+                $strip.SelectedIndex = 1; Pump 200
+                $terminal = $all | Where-Object { $_.Tag -is [hashtable] -and $_.Tag.ContainsKey('Palette') } | Select-Object -First 1
+                $picture = New-Object System.Drawing.Bitmap($terminal.Width, $terminal.Height)
+                $terminal.DrawToBitmap($picture, (New-Object System.Drawing.Rectangle(0, 0, $terminal.Width, $terminal.Height)))
+                $c = $terminal.Tag.Cursor
+                $got.CursorPixel = [PSTerm.Render.TerminalPalette]::ColorToHex($picture.GetPixel($c.X + [int]($c.Width / 2), $c.Y + [int]($c.Height / 2)))
+                $picture.Dispose()
+            }
+            Assert-Equal '' $got.LightBox 'the dark colour followed into the light theme'
+            Assert-Equal '#C42B1C' $got.DarkBox 'the dark colour was lost on the way back'
+            Assert-Equal '#C42B1C' $got.WindowAccent 'window preview'
+            Assert-Equal '#FF00FF' $got.CursorPixel 'the cursor in the terminal preview'
+            $saved = Import-PSTermSettings -Root $state.Root
+            Assert-Equal '#C42B1C' $saved.uiDarkAccent
+            Assert-Equal '#107C10' $saved.uiLightAccent
+            Assert-Equal '#FF00FF' $saved.terminalCursor
+            Assert-Equal 'Dark' $saved.theme
+        }
+        finally {
+            Save-PSTermSettings -Root $state.Root -Settings $settingsBefore
+            $state.Theme = New-PSTermChromeTheme -Mode $settingsBefore.theme -Settings $settingsBefore
+            Apply-PSTermTheme -State $state
+        }
+    }
+
+    Test-Case 'the colour picker keeps the wheel, the numbers and the box in step' {
+        $got = @{}
+        $t = New-Object System.Windows.Forms.Timer; $t.Interval = 400
+        $t.Add_Tick({
+            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Probe colour' } | Select-Object -First 1
+            if (-not $f) { return }
+            $t.Stop()
+            try {
+                $all = New-Object System.Collections.ArrayList
+                $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                while ($stack.Count) { $x = $stack.Pop(); [void]$all.Add($x); foreach ($k in $x.Controls) { $stack.Push($k) } }
+                $box = { param($name) $all | Where-Object { $_.AccessibleName -eq $name -and $_ -is [System.Windows.Forms.TextBox] } | Select-Object -First 1 }
+                $wheel = $all | Where-Object { $_ -is [PSTerm.Render.ColorWheel] } | Select-Object -First 1
+                $got.Red = (& $box 'Red').Text; $got.Blue = (& $box 'Blue').Text
+                $got.Wheel = [PSTerm.Render.TerminalPalette]::ColorToHex($wheel.Color)
+                (& $box 'Green').Text = '128'
+                $got.Hex = (& $box 'Colour as #RRGGBB').Text
+                # a click on the wheel: right of the middle is red, at the rim fully saturated
+                $point = $wheel.PointOf(0, 0.99)
+                $l = [IntPtr](($point.Y -shl 16) -bor $point.X)
+                [void][System.Windows.Forms.Control].GetMethod('OnMouseDown', [System.Reflection.BindingFlags]'NonPublic,Instance').Invoke($wheel, [object[]]@([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 1, $point.X, $point.Y, 0)))
+                $got.Clicked = (& $box 'Colour as #RRGGBB').Text
+                $f.DialogResult = 'OK'
+            }
+            catch { $got.Error = $_.ToString(); $f.DialogResult = 'Cancel' }
+        }.GetNewClosure())
+        $t.Start()
+        $got.Result = Show-PSTermColorPicker -State $state -Title 'Probe colour' -Value '#204060'
+        $t.Dispose()
+        Assert-True (-not $got.ContainsKey('Error')) "$($got['Error'])"
+        Assert-Equal '32' $got.Red; Assert-Equal '96' $got.Blue
+        Assert-Equal '#204060' $got.Wheel
+        Assert-Equal '#208060' $got.Hex
+        Assert-True ($got.Clicked -match '^#8[0-9A-F]0[0-9A-F]0[0-9A-F]$') "clicked: $($got.Clicked)"
+        Assert-Equal $got.Clicked $got.Result
+    }
+
+    Test-Case 'the More menu can be closed and opened again, and the toolbar survives a window narrower than itself' {
+        $oldWidth = $form.Width
+        $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+        try {
+            $form.Width = 520; Pump 250
+            Assert-True ($state.Ribbon.HiddenCount -gt 0) 'nothing in More'
+            foreach ($i in 1..3) {
+                [void][PSTerm.Render.RibbonBar].GetMethod('ShowMoreMenu', $flags).Invoke($state.Ribbon, @())
+                Pump 150
+                $menu = [PSTerm.Render.RibbonBar].GetField('_moreMenu', $flags).GetValue($state.Ribbon)
+                Assert-True $menu.Visible "the menu did not open ($i)"
+                $menu.Close()          # disposing the menu while it closed threw "disposed object" here
+                Pump 150
+            }
+        }
+        finally { $form.Width = $oldWidth; Pump 200 }
+    }
+
+    Test-Case 'dragging the bar beside the session list moves it once, and remembers the width' {
+        $split = $state.Split
+        $before = $split.SplitterDistance
+        $pendingBefore = $state.PendingSidebarWidth
+        $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+        $mouse = { param($method, $x) [void][System.Windows.Forms.Control].GetMethod($method, $flags).Invoke($split, [object[]]@([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 1, $x, 50, 0))) }
+        try {
+            $from = $split.SplitterDistance + 1
+            & $mouse 'OnMouseDown' $from
+            Assert-True $split.Dragging 'the drag did not start'
+            & $mouse 'OnMouseMove' ($from + 60)
+            Assert-Equal $before $split.SplitterDistance 'the panels moved before the button was let go'
+            & $mouse 'OnMouseUp' ($from + 60)
+            Pump 100
+            Assert-True (-not $split.Dragging) 'still dragging'
+            Assert-Equal ($before + 60) $split.SplitterDistance
+            Assert-True ($state.PendingSidebarWidth -ne $pendingBefore) 'the new width was not noted'
+        }
+        finally { $split.SplitterDistance = $before; Pump 100 }
     }
 
     Test-Case 'switching the profile folder while running takes the list along, and switching back finds the old one' {
