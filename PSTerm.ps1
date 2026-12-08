@@ -65,6 +65,26 @@ if ([string]::IsNullOrWhiteSpace($Root)) {
 if ([string]::IsNullOrWhiteSpace($Root)) { $Root = (Get-Location).Path }
 
 # -----------------------------------------------------------------------------
+# Start in the right scope
+# -----------------------------------------------------------------------------
+# The window's handlers find PSTerm's functions only when this script runs in the global scope, as it does
+# with "powershell -File PSTerm.ps1" (the shortcut, PSTerm.cmd). Started any other way - typed at a prompt,
+# "Run with PowerShell", & '\\server\share\PSTerm\PSTerm.ps1' - every handler would end in "is not
+# recognized as the name of a cmdlet". So start again that way, and leave this one.
+function Test-PSTermStartScope { }
+if (-not $NoWindow -and -not (& { Get-Command -Name Test-PSTermStartScope -CommandType Function -ErrorAction SilentlyContinue }.GetNewClosure())) {
+    $shellPath = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' })
+    $hidden = $(if ($env:PSTERM_KEEP_CONSOLE) { '' } else { ' -WindowStyle Hidden' })
+    $arguments = '-NoProfile -NoLogo -ExecutionPolicy Bypass -STA{0} -File "{1}"' -f $hidden, (Join-Path $Root 'PSTerm.ps1')
+    if ($Connect) { $arguments += ' -Connect "{0}"' -f $Connect.Replace('"', '') }
+    if ($Rebuild) { $arguments += ' -Rebuild' }
+    $start = @{ FilePath = $shellPath; ArgumentList = $arguments }
+    if ($env:PSTERM_KEEP_CONSOLE) { $start.NoNewWindow = $true; $start.Wait = $true } else { $start.WindowStyle = 'Minimized' }
+    Start-Process @start
+    return
+}
+
+# -----------------------------------------------------------------------------
 # Load assemblies and the native core
 # -----------------------------------------------------------------------------
 

@@ -95,7 +95,8 @@ function Set-PSTermOwnColours {
     foreach ($name in @($own.Keys)) { $Theme.$name = $own[$name] }
 
     $mix = { param($a, $b, $weight) [PSTerm.Render.TerminalPalette]::Blend($a, $b, $weight) }
-    if ($own.Surface -or $own.Text) {
+    # ContainsKey, not $own.Surface: with strict mode a key that is not there is an error.
+    if ($own.ContainsKey('Surface') -or $own.ContainsKey('Text')) {
         $text = $Theme.Text; $surface = $Theme.Surface
         $Theme.SurfaceAlt   = & $mix $text $surface 0.03
         $Theme.Field        = & $mix $text $surface $(if ($Theme.Mode -eq 'Dark') { 0.06 } else { 0.0 })
@@ -433,6 +434,159 @@ function Set-PSTermTabStripTheme {
     $Strip.DisconnectedColor   = $Theme.TextMuted
     $Strip.FailedColor         = $Theme.Danger
     $Strip.Invalidate()
+}
+
+function New-PSTermTerminalPreview {
+    <#
+    .SYNOPSIS
+        A sample of a terminal, cursor included. Set .Tag.Palette and call Invalidate() to change it.
+    #>
+    param([Parameter(Mandatory)][System.Drawing.Font]$Font, [double]$Scale = 1.0)
+
+    $panel = New-Object PSTerm.Render.ThemedPanel
+    $pad = [int](8 * $Scale)
+    $height = $Font.Height * 5 + 2 * $pad
+    $panel.Height = $height
+    $panel.MinimumSize = New-Object System.Drawing.Size(0, $height)
+    $panel.Tag = @{ Palette = $null; Font = $Font; Pad = $pad; Cursor = [System.Drawing.Rectangle]::Empty }
+    $panel.Add_Paint({
+        param($sender, $e)
+        $look = $sender.Tag
+        $palette = $look.Palette
+        if (-not $palette) { return }
+        $g = $e.Graphics
+        $brush = New-Object System.Drawing.SolidBrush($palette.Background)
+        try { $g.FillRectangle($brush, $sender.ClientRectangle) } finally { $brush.Dispose() }
+        $flags = [System.Windows.Forms.TextFormatFlags]'NoPadding, NoPrefix, SingleLine'
+        $room = New-Object System.Drawing.Size(4000, 200)
+        $line = $look.Font.Height
+        $y = $look.Pad
+        foreach ($text in 'sw1# show ip interface brief', 'Interface              Status   Protocol', 'GigabitEthernet0/1     up       up', 'GigabitEthernet0/2     down     down', 'sw1# ') {
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $text, $look.Font, (New-Object System.Drawing.Point($look.Pad, $y)), $palette.Foreground, $flags)
+            $y += $line
+        }
+        # A block cursor after the last prompt, as in an active terminal.
+        $at = $look.Pad + [System.Windows.Forms.TextRenderer]::MeasureText($g, 'sw1# ', $look.Font, $room, $flags).Width
+        $width = [System.Windows.Forms.TextRenderer]::MeasureText($g, 'W', $look.Font, $room, $flags).Width
+        $look.Cursor = New-Object System.Drawing.Rectangle($at, ($y - $line), $width, $line)
+        $brush = New-Object System.Drawing.SolidBrush($palette.CursorColor)
+        try { $g.FillRectangle($brush, $look.Cursor) } finally { $brush.Dispose() }
+    })
+    $panel
+}
+
+function New-PSTermWindowPreview {
+    <#
+    .SYNOPSIS
+        A small drawing of the main window. Set .Tag.Theme (from New-PSTermChromeTheme) and call Invalidate().
+    #>
+    param([double]$Scale = 1.0)
+
+    $panel = New-Object PSTerm.Render.ThemedPanel
+    $height = [int](190 * $Scale)
+    $panel.Height = $height
+    $panel.MinimumSize = New-Object System.Drawing.Size(0, $height)
+    $panel.Tag = @{ Theme = $null; Scale = $Scale; Font = (New-PSTermFont) }
+    $panel.Add_Paint({
+        param($sender, $e)
+        $t = $sender.Tag.Theme
+        if (-not $t) { return }
+        $g = $e.Graphics
+        $s = $sender.Tag.Scale
+        $font = $sender.Tag.Font
+        $w = $sender.ClientSize.Width
+        $h = $sender.ClientSize.Height
+        $fill = {
+            param($colour, $x, $y, $width, $high)
+            $brush = New-Object System.Drawing.SolidBrush($colour)
+            try { $g.FillRectangle($brush, [int]$x, [int]$y, [int]$width, [int]$high) } finally { $brush.Dispose() }
+        }
+        $frame = {
+            param($colour, $x, $y, $width, $high)
+            $pen = New-Object System.Drawing.Pen($colour)
+            try { $g.DrawRectangle($pen, [int]$x, [int]$y, [int]$width - 1, [int]$high - 1) } finally { $pen.Dispose() }
+        }
+        $write = {
+            param([string]$text, $colour, $x, $y, $width, $high, [string]$align = 'Left')
+            $rect = New-Object System.Drawing.Rectangle([int]$x, [int]$y, [int]$width, [int]$high)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $text, $font, $rect, $colour, [System.Windows.Forms.TextFormatFlags]"$align, VerticalCenter, NoPrefix, EndEllipsis")
+        }
+        $row = $font.Height + [int](8 * $s)
+        $gap = [int](6 * $s)
+
+        & $fill $t.Background 0 0 $w $h
+        # connect bar
+        $buttonWidth = [int](84 * $s)
+        & $fill $t.Field $gap $gap ($w - $buttonWidth - 3 * $gap) $row
+        & $frame $t.Border $gap $gap ($w - $buttonWidth - 3 * $gap) $row
+        & $write 'Connect to  user@host' $t.TextMuted (2 * $gap) $gap ($w - $buttonWidth - 4 * $gap) $row
+        & $fill $t.Field ($w - $buttonWidth - $gap) $gap $buttonWidth $row
+        & $frame $t.Border ($w - $buttonWidth - $gap) $gap $buttonWidth $row
+        & $write 'Connect' $t.Text ($w - $buttonWidth - $gap) $gap $buttonWidth $row 'HorizontalCenter'
+        # toolbar
+        $top = $row + 2 * $gap
+        $bar = [int](48 * $s)
+        & $fill $t.Surface 0 $top $w $bar
+        $x = $gap
+        $item = [int](74 * $s)
+        foreach ($entry in @(@(0xE710, '+', 'New', $true), @(0xE72C, 'R', 'Reconnect', $false), @(0xE721, 'F', 'Find', $true), @(0xE790, 'T', 'Theme', $true))) {
+            $ink = $(if ($entry[3]) { $t.Text } else { $t.TextDisabled })
+            $accent = $(if ($entry[3]) { $t.Accent } else { $t.TextDisabled })
+            [PSTerm.Render.IconFont]::Draw($g, [string][char]$entry[0], $entry[1], (New-Object System.Drawing.Rectangle($x, ($top + [int](4 * $s)), $item, [int](20 * $s))), $accent, [float](16 * $s))
+            & $write $entry[2] $ink $x ($top + [int](26 * $s)) $item ($bar - [int](28 * $s)) 'HorizontalCenter'
+            $x += $item
+        }
+        # session list
+        $below = $top + $bar
+        $side = [int](150 * $s)
+        & $fill $t.Surface 0 ($below + 1) $side ($h - $below - 1)
+        & $write 'Sessions' $t.TextMuted $gap ($below + $gap) ($side - $gap) $row
+        & $fill $t.Selection 0 ($below + $gap + $row) $side $row
+        & $write 'core-sw1' $t.Text (3 * $gap) ($below + $gap + $row) ($side - 3 * $gap) $row
+        & $write 'access-sw2' $t.Text (3 * $gap) ($below + $gap + 2 * $row) ($side - 3 * $gap) $row
+        # tab and terminal area
+        $tab = [int](110 * $s)
+        & $fill $t.Surface ($side + 1) ($below + 1) $tab $row
+        & $fill $t.Accent ($side + 1) ($below + 1) $tab ([Math]::Max(2, [int](2 * $s)))
+        & $write 'core-sw1' $t.Text ($side + 1) ($below + 1) $tab $row 'HorizontalCenter'
+        & $frame $t.Border 0 0 $w $h
+    })
+    $panel
+}
+
+function New-PSTermPage {
+    <# One page of a tabbed dialog: the controls stacked from the top, scrolling when they do not fit. #>
+    param([Parameter(Mandatory)][System.Windows.Forms.Control[]]$Contents, [double]$Scale = 1.0)
+
+    $page = New-Object PSTerm.Render.ThemedPanel
+    $page.Dock = 'Fill'
+    $page.AutoScroll = $true
+    $page.Padding = New-Object System.Windows.Forms.Padding([int](4 * $Scale))
+    $page.Visible = $false
+    # Added in reverse: Dock=Top stacks in the opposite order to insertion.
+    for ($i = $Contents.Count - 1; $i -ge 0; $i--) {
+        $Contents[$i].Dock = 'Top'
+        $page.Controls.Add($Contents[$i])
+    }
+    $page
+}
+
+function New-PSTermPageStrip {
+    <# The tabs above the pages of a dialog, drawn like those of the connection editor. #>
+    param([Parameter(Mandatory)][string[]]$Titles, [double]$Scale = 1.0, [Parameter(Mandatory)][System.Drawing.Font]$Font)
+
+    $strip = New-Object PSTerm.Render.TabStrip
+    $strip.Dock = 'Top'
+    $strip.Height = [int]($Font.Height * 2.0)
+    $strip.Font = New-PSTermFont
+    $strip.ShowCloseButtons = $false
+    $strip.ShowNewTabButton = $false
+    $strip.ShowStateDots = $false
+    $strip.SizeToContent = $true
+    $strip.MinTabWidth = [int](84 * $Scale)
+    $strip.MaxTabWidth = [int](190 * $Scale)
+    foreach ($title in $Titles) { [void]$strip.Add($title, $null) }
+    $strip
 }
 
 function New-PSTermMenu {

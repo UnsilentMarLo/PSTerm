@@ -181,7 +181,7 @@ function Show-PSTermShortcutDialog {
     .SYNOPSIS
         Put shortcuts to PSTerm on the desktop and in the Start menu.
     #>
-    param([Parameter(Mandatory)]$State, [string]$Desktop = '', [string]$StartMenu = '')
+    param([Parameter(Mandatory)]$State, [string]$Desktop = '', [string]$StartMenu = '', $Owner)
 
     $theme = $State.Theme
     if (-not $Desktop) { $Desktop = [Environment]::GetFolderPath('Desktop') }
@@ -198,7 +198,7 @@ function Show-PSTermShortcutDialog {
     $hint.Text = 'The shortcuts start PSTerm through PowerShell, without a command prompt. PSTerm.lnk in its own folder does the same.'
     $shell.Body.Controls.Add($hint)
     $shell.Body.Controls.Add($grid)
-    if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    if ((Show-PSTermDialogShell -Shell $shell -State $State -Owner $Owner) -ne [System.Windows.Forms.DialogResult]::OK) { return }
 
     $places = @()
     if ($onDesktop.Checked) { $places += $Desktop }

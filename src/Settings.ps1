@@ -69,7 +69,7 @@ function Set-PSTermProfileFolder {
         if ([System.IO.File]::Exists($pointer)) { [System.IO.File]::Delete($pointer) }
         return
     }
-    $text = "# Where PSTerm keeps connections, credentials, settings and snippets (Menu > Profile folder).`r`n" +
+    $text = "# Where PSTerm keeps connections, credentials, settings and snippets (Menu > Settings).`r`n" +
         "# Delete this file to use the Profiles folder beside PSTerm again.`r`n$($Folder.Trim())`r`n"
     [System.IO.File]::WriteAllText($pointer, $text, (New-Object System.Text.UTF8Encoding($true)))
 }

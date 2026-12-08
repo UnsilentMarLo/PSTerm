@@ -246,7 +246,8 @@ function New-PSTermMainWindow {
 
     # -------------------------------------------------------------- splitter -
 
-    $split = New-Object System.Windows.Forms.SplitContainer
+    # Not a plain SplitContainer: its drag preview flickers and lags.
+    $split = New-Object PSTerm.Render.ThemedSplitContainer
     $split.Dock = 'Fill'
     $split.SplitterWidth = [Math]::Max(4, [int](4 * $scale))
     $split.FixedPanel = 'Panel1'
@@ -646,6 +647,7 @@ function Apply-PSTermTheme {
     $State.Tree.ApplyTheme($controlTheme)
     $State.TreeScroll.ApplyTheme($controlTheme)
     $State.Ribbon.ApplyTheme($controlTheme)
+    $State.Split.DragColor = $theme.Accent
     $State.Tips.Apply($controlTheme)
     Set-PSTermTabStripTheme -Strip $State.TabStrip -Theme $theme
     Set-PSTermAppChrome -Theme $theme -Root $State.Root

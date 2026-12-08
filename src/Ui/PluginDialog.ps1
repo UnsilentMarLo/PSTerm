@@ -296,21 +296,14 @@ function New-PSTermPluginDialog {
     try { $savedWidth = [int](Import-PSTermSettings -Root $State.Root).pluginDeviceWidth } catch { }
     $mid.Width = [Math]::Max($midMinimum, [int]($savedWidth * $scale))
 
-    $splitter = New-Object System.Windows.Forms.Splitter
-    $splitter.Dock = 'Left'
+    $splitter = New-Object PSTerm.Render.ThemedDivider
+    $splitter.Target = $mid
     $splitter.Width = [int](14 * $scale)
     $splitter.MinSize = $midMinimum
     $splitter.MinExtra = [int](340 * $scale)
-    $splitter.Cursor = [System.Windows.Forms.Cursors]::VSplit
+    $splitter.LineColor = $theme.Border
+    $splitter.DragColor = $theme.Accent
     $splitter.AccessibleName = 'Width of the device list'
-    $splitter.Add_Paint({
-        param($sender, $e)
-        $pen = New-Object System.Drawing.Pen($theme.Border)
-        $x = [int]($sender.Width / 2)
-        $e.Graphics.DrawLine($pen, $x, 0, $x, $sender.Height)
-        $pen.Dispose()
-    }.GetNewClosure())
-    $splitter.Add_SplitterMoved({ param($sender, $e) $sender.Invalidate() })
     $tips.SetTip($splitter, 'Drag to make the device list wider or narrower.')
 
     $filter = New-Object System.Windows.Forms.TextBox

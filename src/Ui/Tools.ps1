@@ -87,9 +87,10 @@ function New-PSTermDialogShell {
 }
 
 function Show-PSTermDialogShell {
-    param([Parameter(Mandatory)]$Shell, [Parameter(Mandatory)]$State)
+    # -Owner: for a window opened from another dialog, which it has to stay in front of.
+    param([Parameter(Mandatory)]$Shell, [Parameter(Mandatory)]$State, $Owner)
     Set-PSTermFormTheme -Control $Shell.Form -Theme $State.Theme
-    try { $Shell.Form.ShowDialog($State.Form) }
+    try { $Shell.Form.ShowDialog($(if ($Owner) { $Owner } else { $State.Form })) }
     finally {
         $Shell.Tips.Dispose()
         $Shell.Form.Dispose()
@@ -1009,12 +1010,8 @@ function Invoke-PSTermImportSecureCrt {
     param([Parameter(Mandatory)]$State, [string]$Path = '')
 
     if (-not $Path) {
-        $picker = New-Object System.Windows.Forms.FolderBrowserDialog
-        $picker.Description = 'Choose SecureCRT''s Sessions folder (usually %APPDATA%\VanDyke\Config\Sessions).'
-        $default = Join-Path $env:APPDATA 'VanDyke\Config\Sessions'
-        if (Test-Path -LiteralPath $default) { $picker.SelectedPath = $default }
-        if ($picker.ShowDialog($State.Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
-        $Path = $picker.SelectedPath
+        $Path = Select-PSTermFolder -Owner $State.Form -Title 'SecureCRT''s Sessions folder (usually %APPDATA%\VanDyke\Config\Sessions)' -Current (Join-Path $env:APPDATA 'VanDyke\Config\Sessions')
+        if (-not $Path) { return }
     }
     try { $result = Import-PSTermSecureCrt -Path $Path }
     catch { [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Import from SecureCRT' -Level Danger -Message $_.Exception.Message); return }
@@ -1225,10 +1222,8 @@ function Show-PSTermBackupCompare {
     $folderBox.Add_Leave({ & $loadDevices }.GetNewClosure())
     $folderBox.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; & $loadDevices } }.GetNewClosure())
     $browse.Add_Click({
-        $picker = New-Object System.Windows.Forms.FolderBrowserDialog
-        $picker.Description = 'The folder with the saved configurations (a sub-folder per device).'
-        if (Test-Path -LiteralPath $folderBox.Text.Trim()) { $picker.SelectedPath = $folderBox.Text.Trim() }
-        if ($picker.ShowDialog($shell.Form) -eq [System.Windows.Forms.DialogResult]::OK) { $folderBox.Text = $picker.SelectedPath; & $loadDevices }
+        $path = Select-PSTermFolder -Owner $shell.Form -Title 'The folder with the saved configurations (a sub-folder per device)' -Current $folderBox.Text.Trim()
+        if ($path) { $folderBox.Text = $path; & $loadDevices }
     }.GetNewClosure())
     $copy.Add_Click({ if ($view.Text) { try { [System.Windows.Forms.Clipboard]::SetText($view.Text) } catch { } } }.GetNewClosure())
     $shell.Form.Add_Shown({ & $loadDevices }.GetNewClosure())
@@ -1322,13 +1317,13 @@ function Show-PSTermMasterPassword {
     .SYNOPSIS
         Set, enter, change or remove the master password that lets other PCs read the saved passwords.
     #>
-    param([Parameter(Mandatory)]$State)
+    param([Parameter(Mandatory)]$State, $Owner)
 
     $theme = $State.Theme
     $title = 'Master password'
     $mode = Get-PSTermVaultState -Root $State.Root
     $text = @{
-        None     = "Saved passwords can only be read on this PC. With a master password, every PC that uses the same profile folder (Menu > Profile folder) can read them, and asks for it once.`r`n`r`nChoose a long one that you use nowhere else. It cannot be recovered."
+        None     = "Saved passwords can only be read on this PC. With a master password, every PC that uses the same profile folder (Menu > Settings) can read them, and asks for it once.`r`n`r`nChoose a long one that you use nowhere else. It cannot be recovered."
         Locked   = 'The passwords in this profile folder are protected by a master password. Enter it to use them on this PC. You are asked only once.'
         Unlocked = 'The master password is on and this PC is unlocked. To change it, enter a new one; the other PCs then ask for the new one once.'
     }[$mode]
@@ -1437,9 +1432,9 @@ function Show-PSTermMasterPassword {
         }
     }.GetNewClosure())
 
-    [void](Show-PSTermDialogShell -Shell $shell -State $State)
+    [void](Show-PSTermDialogShell -Shell $shell -State $State -Owner $Owner)
     if ($done.Message) { Set-PSTermStatusMessage -State $State -Message $done.Message }
-    if ($done.Warning) { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Level Warning -Message $done.Warning) }
+    if ($done.Warning) { [void](Show-PSTermMessage -Theme $theme -Owner $(if ($Owner) { $Owner } else { $State.Form }) -Title $title -Level Warning -Message $done.Warning) }
 }
 
 function Request-PSTermUnlock {
@@ -1494,48 +1489,16 @@ function Switch-PSTermProfileFolder {
     Set-PSTermStatusMessage -State $State -Message "Profile folder: $new"
 }
 
-function Show-PSTermProfileFolder {
+function Set-PSTermNewProfileFolder {
     <#
     .SYNOPSIS
-        Choose where PSTerm keeps the user's files.
+        Move to the profile folder typed into Settings, asking whether the files go along.
     #>
-    param([Parameter(Mandatory)]$State)
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '')
 
     $theme = $State.Theme
     $current = Get-PSTermProfileFolder -Root $State.Root
-    $shell = New-PSTermDialogShell -State $State -Title 'Profile folder' -Width 620 -Height 250 -OkText 'Use this folder'
-
-    $grid = New-PSTermFieldGrid
-    $grid.Dock = 'Top'
-    $row = New-PSTermPickRow -Control (New-PSTermTextField $current) -Button 'Browse...'
-    [void](Add-PSTermField $grid 'Folder' $row $theme -Tips $shell.Tips -Tip 'Where connections, saved credentials, settings, snippets and your highlight rules are kept. Empty: the Profiles folder beside PSTerm. %USERPROFILE% and the like work.')
-    $box = $row.Tag
-    $box.AccessibleName = 'Folder'
-    $shell.Tips.SetTip($row.Controls[1], 'Pick a folder.')
-    $row.Controls[1].Add_Click({
-        $picker = New-Object System.Windows.Forms.FolderBrowserDialog
-        try {
-            $picker.Description = 'The folder for connections, credentials, settings and snippets'
-            if (Test-Path -LiteralPath $box.Text) { $picker.SelectedPath = $box.Text }
-            if ($picker.ShowDialog($shell.Form) -eq 'OK') { $box.Text = $picker.SelectedPath }
-        }
-        finally { $picker.Dispose() }
-    }.GetNewClosure())
-
-    $about = if ((Get-PSTermVaultState -Root $State.Root) -eq 'None') { 'Saved passwords can only be read on this PC. To use them from a shared or synced folder on other PCs, set a master password (Menu > Master password).' }
-        else { 'Saved passwords are protected by your master password: another PC that uses this folder asks for it once.' }
-    $note = New-PSTermLabel -Text $about -Theme $theme
-    $note.ForeColor = $theme.TextMuted
-    $note.Tag = 'muted'
-    $note.Dock = 'Top'
-    $note.MaximumSize = New-Object System.Drawing.Size([int](580 * $shell.Scale), 0)
-    $note.Padding = New-Object System.Windows.Forms.Padding(0, [int](10 * $shell.Scale), 0, 0)
-    $shell.Body.Controls.Add($note)
-    $shell.Body.Controls.Add($grid)
-
-    if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
-
-    $text = $box.Text.Trim().Trim('"')
+    $text = $Folder.Trim().Trim('"')
     $new = if ($text) { [System.IO.Path]::Combine($State.Root, [System.Environment]::ExpandEnvironmentVariables($text)) } else { Join-Path $State.Root 'Profiles' }
     if ($new.TrimEnd('\') -eq $current.TrimEnd('\')) { return }
 
@@ -1557,13 +1520,13 @@ function Show-PSTermProfileFolder {
 function Show-PSTermColorPicker {
     <#
     .SYNOPSIS
-        Pick a colour: a field of ready ones, or its #RRGGBB.
+        Pick a colour: on the wheel, by its numbers, or from the ready ones.
     .OUTPUTS
         '#RRGGBB', '' for "none of my own", or $null when cancelled.
     #>
     param([Parameter(Mandatory)]$State, $Owner, [string]$Title = 'Colour', [AllowEmptyString()][string]$Value = '')
 
-    $shell = New-PSTermDialogShell -State $State -Title $Title -Width 420 -Height 300 -OkText 'Use it'
+    $shell = New-PSTermDialogShell -State $State -Title $Title -Width 460 -Height 440 -OkText 'Use it'
     $scale = $shell.Scale
     $theme = $State.Theme
 
@@ -1574,21 +1537,61 @@ function Show-PSTermColorPicker {
         '#012456', '#0B2A4A', '#005FB8', '#3B8EEA', '#60B0FF', '#B5D5FF', '#2A0E3B', '#6B2D8F', '#B267C9', '#FDF6E3'
     )
 
-    $box = New-Object System.Windows.Forms.TextBox
-    $box.Text = $Value
+    $top = New-Object PSTerm.Render.ThemedPanel
+    $top.Dock = 'Top'
+    $top.Height = [int](200 * $scale)
+
+    $wheel = New-Object PSTerm.Render.ColorWheel
+    $wheel.Dock = 'Left'
+    $wheel.Width = [int](236 * $scale)
+    $wheel.AccessibleName = 'Colour wheel and brightness'
+    $shell.Tips.SetTip($wheel, 'Click or drag in the wheel for the colour, and on the bar beside it for how bright it is. Keys: the arrows, Page Up and Page Down.')
+
+    $side = New-Object PSTerm.Render.ThemedPanel
+    $side.Dock = 'Fill'
+
+    $box = New-PSTermTextField $Value
     $box.AccessibleName = 'Colour as #RRGGBB'
-    $row = New-PSTermFieldGrid
-    $row.Dock = 'Bottom'
-    [void](Add-PSTermField $row '#RRGGBB' $box $theme -Tips $shell.Tips -Tip 'The colour as red, green and blue in hexadecimal, for example #1E2A3C. Empty: no colour of your own.')
+    $fields = New-PSTermFieldGrid
+    $fields.Dock = 'Top'
+    $fields.Padding = New-Object System.Windows.Forms.Padding(0)
+    [void](Add-PSTermField $fields '#RRGGBB' $box $theme -Tips $shell.Tips -Tip 'The colour as red, green and blue in hexadecimal, for example #1E2A3C. Empty: no colour of your own.')
+    $channels = @(foreach ($name in 'Red', 'Green', 'Blue') {
+        $channel = New-PSTermTextField ''
+        [void](Add-PSTermField $fields $name $channel $theme -Tips $shell.Tips -Tip "How much $($name.ToLowerInvariant()), 0 to 255.")
+        $channel
+    })
+
+    # The colour there was, beside the one being picked.
+    $compare = New-Object System.Windows.Forms.TableLayoutPanel
+    $compare.Dock = 'Bottom'
+    $compare.Height = [int](38 * $scale)
+    $compare.ColumnCount = 2; $compare.RowCount = 1
+    foreach ($i in 0, 1) { [void]$compare.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 50))) }
+    [void]$compare.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
+    $was = New-Object System.Windows.Forms.Label
+    $now = New-Object System.Windows.Forms.Label
+    foreach ($label in $was, $now) { $label.Dock = 'Fill'; $label.Margin = New-Object System.Windows.Forms.Padding(0); $label.TextAlign = 'MiddleCenter'; $label.AutoSize = $false }
+    $was.AccessibleName = 'Colour before'; $now.AccessibleName = 'New colour'
+    $compare.Controls.Add($was, 0, 0); $compare.Controls.Add($now, 1, 0)
+    $shell.Tips.SetTip($was, 'The colour as it was. Click to go back to it.')
+    $shell.Tips.SetTip($now, 'The colour you are picking.')
+    $was.Add_Click({ $box.Text = $Value }.GetNewClosure())
+
+    $side.Controls.Add($fields)
+    $side.Controls.Add($compare)
+    $top.Controls.Add($side)
+    $top.Controls.Add($wheel)
 
     $swatches = New-Object System.Windows.Forms.FlowLayoutPanel
     $swatches.Dock = 'Fill'
+    $swatches.Padding = New-Object System.Windows.Forms.Padding(0, [int](10 * $scale), 0, 0)
     $cell = [int](30 * $scale)
     $buttons = @()
     foreach ($hex in $colours) {
         $button = New-Object System.Windows.Forms.Button
         $button.Size = New-Object System.Drawing.Size($cell, $cell)
-        $button.Margin = New-Object System.Windows.Forms.Padding([int](3 * $scale))
+        $button.Margin = New-Object System.Windows.Forms.Padding([int](3 * $scale), [int](2 * $scale), [int](3 * $scale), [int](2 * $scale))
         $button.Tag = $hex
         $button.AccessibleName = $hex
         $button.Add_Click({ $box.Text = $hex }.GetNewClosure())
@@ -1598,7 +1601,7 @@ function Show-PSTermColorPicker {
         $buttons += $button
     }
     $shell.Body.Controls.Add($swatches)
-    $shell.Body.Controls.Add($row)
+    $shell.Body.Controls.Add($top)
 
     $shell.Form.Add_FormClosing({
         param($sender, $e)
@@ -1610,6 +1613,7 @@ function Show-PSTermColorPicker {
     }.GetNewClosure())
 
     Set-PSTermFormTheme -Control $shell.Form -Theme $theme
+    $wheel.RingColor = $theme.BorderStrong
     # After theming, which would give the swatches the colour of an ordinary button.
     foreach ($button in $buttons) {
         $button.FlatStyle = 'Flat'
@@ -1618,6 +1622,44 @@ function Show-PSTermColorPicker {
         $button.FlatAppearance.BorderColor = $theme.BorderStrong
         $button.FlatAppearance.MouseOverBackColor = $button.BackColor
     }
+
+    # The box holds the value; the wheel, the numbers and the sample follow it.
+    $sync = @{ Busy = $false }
+    $paint = {
+        param($label, [string]$Text)
+        if (Test-PSTermColorText -Text $Text) {
+            $label.BackColor = [PSTerm.Render.TerminalPalette]::ColorFromHex((Format-PSTermColorText -Text $Text))
+            $label.Text = ''
+        }
+        else { $label.BackColor = $theme.Field; $label.ForeColor = $theme.TextMuted; $label.Text = 'none' }
+    }.GetNewClosure()
+    $follow = {
+        $valid = Test-PSTermColorText -Text $box.Text
+        & $paint $now $box.Text
+        $color = $(if ($valid) { [PSTerm.Render.TerminalPalette]::ColorFromHex((Format-PSTermColorText -Text $box.Text)) } else { $null })
+        if ($valid) { $wheel.Color = $color }
+        if ($sync.Busy) { return }
+        $sync.Busy = $true
+        try {
+            $parts = $(if ($valid) { @([string]$color.R, [string]$color.G, [string]$color.B) } else { @('', '', '') })
+            for ($i = 0; $i -lt 3; $i++) { if ($channels[$i].Text -ne $parts[$i]) { $channels[$i].Text = $parts[$i] } }
+        }
+        finally { $sync.Busy = $false }
+    }.GetNewClosure()
+    $box.Add_TextChanged($follow)
+    $fromNumbers = {
+        if ($sync.Busy) { return }
+        $numbers = @(foreach ($channel in $channels) { $n = ConvertTo-PSTermInt $channel.Text -1; if ($n -ge 0 -and $n -le 255) { $n } })
+        if ($numbers.Count -ne 3) { return }
+        $sync.Busy = $true
+        try { $box.Text = '#{0:X2}{1:X2}{2:X2}' -f $numbers[0], $numbers[1], $numbers[2] }
+        finally { $sync.Busy = $false }
+    }.GetNewClosure()
+    foreach ($channel in $channels) { $channel.Add_TextChanged($fromNumbers) }
+    $wheel.Add_Picked({ $box.Text = [PSTerm.Render.TerminalPalette]::ColorToHex($wheel.Color) }.GetNewClosure())
+    & $paint $was $Value
+    & $follow
+
     try {
         $parent = if ($Owner) { $Owner } else { $State.Form }
         if ($shell.Form.ShowDialog($parent) -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
@@ -1626,25 +1668,25 @@ function Show-PSTermColorPicker {
     finally { $shell.Tips.Dispose(); $shell.Form.Dispose() }
 }
 
-function Show-PSTermColorSettings {
+function Show-PSTermSettings {
     <#
     .SYNOPSIS
-        The colours of the window (for the dark and the light theme) and of terminals that set none.
+        Everything that applies to PSTerm as a whole, on three pages.
     #>
-    param([Parameter(Mandatory)]$State)
+    param([Parameter(Mandatory)]$State, [ValidateSet('General', 'Terminal', 'Window')][string]$Page = 'General')
 
     $settings = Import-PSTermSettings -Root $State.Root
     $theme = $State.Theme
-    $mode = [string]$theme.Mode
+    $folderNow = Get-PSTermProfileFolder -Root $State.Root
 
-    $shell = New-PSTermDialogShell -State $State -Title 'Colours' -Width 560 -Height 520 -OkText 'Save'
-    $grid = New-PSTermFieldGrid
-    $grid.Dock = 'Top'
+    $shell = New-PSTermDialogShell -State $State -Title 'Settings' -Width 600 -Height 500 -OkText 'Save'
+    $scale = $shell.Scale
+    $shell.Body.Padding = New-Object System.Windows.Forms.Padding(0)
 
-    $heading = {
-        param([string]$Text)
+    $addHeading = {
+        param($grid, [string]$Text)
         $label = New-PSTermLabel -Text $Text -Theme $theme
-        $label.Margin = New-Object System.Windows.Forms.Padding(0, [int](8 * $shell.Scale), 0, 2)
+        $label.Margin = New-Object System.Windows.Forms.Padding(3, [int](10 * $scale), 0, 2)
         $label.Font = New-PSTermFont -Style Bold
         $at = $grid.RowCount
         $grid.RowCount = $at + 1
@@ -1652,116 +1694,221 @@ function Show-PSTermColorSettings {
         $grid.Controls.Add($label, 0, $at)
         $grid.SetColumnSpan($label, 2)
     }
+    $newNote = {
+        param([string]$Text)
+        $note = New-PSTermLabel -Text $Text -Theme $theme
+        $note.ForeColor = $theme.TextMuted
+        $note.Tag = 'muted'
+        $note.MaximumSize = New-Object System.Drawing.Size([int](560 * $scale), 0)
+        $note.Padding = New-Object System.Windows.Forms.Padding([int](8 * $scale), 0, 0, 0)
+        $note
+    }
+    $addButton = {
+        param($grid, [string]$Label, [string]$Caption, [string]$Tip)
+        $button = New-Object System.Windows.Forms.Button
+        $button.Text = $Caption
+        $probe = New-PSTermTextField
+        $probe.Font = $shell.Form.Font
+        $button.Height = $probe.PreferredHeight    # as tall as the fields above it
+        $probe.Dispose()
+        $button.Width = [int](170 * $scale)
+        $button.AccessibleName = $Caption
+        [void](Add-PSTermField $grid $Label $button $theme -Tips $shell.Tips -Tip $Tip)
+        $button.Dock = 'None'
+        $button.Anchor = 'Left'
+        $button
+    }
+
+    # ---- general ---------------------------------------------------------------------
+    $general = New-PSTermFieldGrid
+    $user = Add-PSTermField $general 'Default SSH user' (New-PSTermTextField ([string]$settings.defaultSshUser)) $theme -Tips $shell.Tips `
+        -Tip 'Used when neither the connection nor its folder names an SSH user. Leave empty to be asked each time - PSTerm never guesses your Windows user name.'
+    $detect = Add-PSTermField $general '' (New-PSTermCheckField 'Offer serial ports as soon as they are plugged in' ([bool]$settings.detectSerialPorts)) $theme -Tips $shell.Tips `
+        -Tip 'Shows each COM port that appears under Detected serial ports so a console cable can be opened with a double-click. Nothing is saved.'
+    $baud = Add-PSTermField $general 'Detected port speed' (New-PSTermComboField -Items @('1200','2400','4800','9600','19200','38400','57600','115200') -Value ([string]$settings.detectedPortBaud) -Editable) $theme -Tips $shell.Tips `
+        -Tip 'The baud rate used when a detected port is opened. Cisco consoles use 9600.'
+    $updates = Add-PSTermField $general '' (New-PSTermCheckField 'Check for a new version once a day' ([bool]$settings.checkForUpdates)) $theme -Tips $shell.Tips `
+        -Tip 'Asks GitHub whether there is a newer release of PSTerm and shows an Update button beside Menu when there is. Nothing but the question is sent. Menu > Check for updates asks at any time.'
+
+    & $addHeading $general 'Your files'
+    $folderRow = New-PSTermPickRow -Control (New-PSTermTextField $folderNow) -Button 'Browse...'
+    [void](Add-PSTermField $general 'Profile folder' $folderRow $theme -Tips $shell.Tips -Tip 'Where connections, saved credentials, settings, snippets and your highlight rules are kept. Empty: the Profiles folder beside PSTerm. %USERPROFILE% and the like work. Takes effect when you press Save.')
+    $folderBox = $folderRow.Tag
+    $folderBox.AccessibleName = 'Profile folder'
+    $shell.Tips.SetTip($folderRow.Controls[1], 'Pick a folder.')
+    $folderRow.Controls[1].Add_Click({
+        $path = Select-PSTermFolder -Owner $shell.Form -Title 'The folder for connections, credentials, settings and snippets' -Current $folderBox.Text.Trim()
+        if ($path) { $folderBox.Text = $path }
+    }.GetNewClosure())
+    $master = & $addButton $general 'Master password' 'Set up...' 'Lets every PC that uses the same profile folder read the saved passwords. Applies at once, to the profile folder in use now.'
+    $shortcuts = & $addButton $general 'Shortcuts' 'Create shortcuts...' 'Put PSTerm on the desktop and in the Start menu.'
+    $shortcuts.Add_Click({ Show-PSTermShortcutDialog -State $State -Owner $shell.Form }.GetNewClosure())
+    $filesNote = & $newNote ''
+    $showVault = {
+        $vault = Get-PSTermVaultState -Root $State.Root
+        $master.Text = @{ None = 'Set up...'; Locked = 'Unlock...'; Unlocked = 'Change...' }[$vault]
+        $master.AccessibleName = 'Master password'
+        $filesNote.Text = if ($vault -eq 'None') { 'Saved passwords can only be read on this PC. To use them from a shared or synced folder on other PCs, set a master password.' }
+            else { 'Saved passwords are protected by your master password: another PC that uses this folder asks for it once.' }
+    }.GetNewClosure()
+    & $showVault
+    $master.Add_Click({ Show-PSTermMasterPassword -State $State -Owner $shell.Form; & $showVault }.GetNewClosure())
+
+    # ---- terminal --------------------------------------------------------------------
+    $terminal = New-PSTermFieldGrid
+    $highlight = Add-PSTermField $terminal '' (New-PSTermCheckField 'Highlight keywords (down, errors, warnings, ...)' ([bool]$settings.highlightKeywords)) $theme -Tips $shell.Tips `
+        -Tip 'Paints words such as down, err-disabled, % Invalid input and non-zero error counters in colour as they are drawn. The text itself is not changed, so copying and logs are the same. Your own rules go in Profiles\highlights.json (see the README).'
+    $paste = Add-PSTermField $terminal '' (New-PSTermCheckField 'Ask before pasting several lines' ([bool]$settings.confirmMultilinePaste)) $theme -Tips $shell.Tips `
+        -Tip 'A pasted line break is an Enter keypress, so every line runs at once. This gives you the chance to say no.'
+    $pace = Add-PSTermField $terminal 'Paced paste' (New-PSTermComboField -Items @('Auto', 'Off', 'Serial', 'All') -Value ([string]$settings.pacePaste)) $theme -Tips $shell.Tips `
+        -Tip 'Feed a pasted block to the device a few lines at a time, waiting for it to answer each time, instead of all at once. It is slower, but a console that drops characters when a block arrives at full speed gets every line, and a switch that prints log messages cannot break a line in two. Auto = serial connections and sessions at a switch or router prompt. Serial = serial connections only.'
+    $blockChoices = @('Line by line', '5 lines at a time', '10 lines at a time', '20 lines at a time', '50 lines at a time')
+    $blockCurrent = switch ([int]$settings.pacePasteLines) { 5 { $blockChoices[1] } 10 { $blockChoices[2] } 20 { $blockChoices[3] } 50 { $blockChoices[4] } default { $blockChoices[0] } }
+    $paceLines = Add-PSTermField $terminal 'Paste in blocks of' (New-PSTermComboField -Items $blockChoices -Value $blockCurrent) $theme -Tips $shell.Tips `
+        -Tip 'How many lines go out together before PSTerm waits for the device. Line by line is the safest and slowest; larger blocks are quicker. Only used when paced paste is on.'
+
+    # Every colour box on both colour pages, by its settings key.
     $rows = [ordered]@{}
-    $colourRow = {
-        param([string]$Key, [string]$Label, [string]$Tip)
-        $row = New-PSTermPickRow -Control (New-PSTermTextField ([string]$settings.$Key)) -Button 'Pick...'
+    $addColour = {
+        param($grid, [string]$Key, [string]$Label, [string]$Value, [string]$Tip)
+        $row = New-PSTermPickRow -Control (New-PSTermTextField $Value) -Button 'Pick...'
         [void](Add-PSTermField $grid $Label $row $theme -Tips $shell.Tips -Tip $Tip)
         $row.Tag.AccessibleName = $Label
         $rows[$Key] = $row
-    }
-
-    & $heading "Window, $($mode.ToLowerInvariant()) theme"
-    & $colourRow "ui${mode}Background" 'Background' 'Behind the panels. Empty: PSTerm''s own.'
-    & $colourRow "ui${mode}Surface" 'Panels' 'The session list, the toolbar and the dialogs. Fields and borders are shaded from this.'
-    & $colourRow "ui${mode}Text" 'Text' 'The text of the window. Pick one that stands out against the panel colour.'
-    & $colourRow "ui${mode}Accent" 'Highlight' 'Selections, the active tab and other marks.'
-
-    & $heading 'Terminals (unless a folder or connection sets its own)'
-    $scheme = Add-PSTermField $grid 'Colour scheme' (New-PSTermComboField -Items (@('(default)') + @(Get-PSTermTerminalSchemeNames)) -Value $(if ($settings.terminalScheme) { [string]$settings.terminalScheme } else { '(default)' })) $theme -Tips $shell.Tips `
-        -Tip 'For connections that pick none, and whose folders pick none. (default): Dark.'
-    & $colourRow 'terminalForeground' 'Text colour' 'Empty: the scheme''s.'
-    & $colourRow 'terminalBackground' 'Background colour' 'Empty: the scheme''s.'
-    & $colourRow 'terminalCursor' 'Cursor colour' 'Empty: the scheme''s.'
-
-    foreach ($key in @($rows.Keys)) {
-        $row = $rows[$key]
         $box = $row.Tag
-        $title = [string]$box.AccessibleName
+        $shell.Tips.SetTip($row.Controls[1], 'Choose the colour.')
+        # A closure keeps only the variables of this block, so the ones of the function are taken in.
+        $ownerState = $State
+        $ownerForm = $shell.Form
         $row.Controls[1].Add_Click({
-            $picked = Show-PSTermColorPicker -State $State -Owner $shell.Form -Title $title -Value $box.Text
+            $picked = Show-PSTermColorPicker -State $ownerState -Owner $ownerForm -Title $Label -Value $box.Text
             if ($null -ne $picked) { $box.Text = $picked }
         }.GetNewClosure())
-        $shell.Tips.SetTip($row.Controls[1], 'Choose the colour.')
     }
 
-    $reset = New-Object System.Windows.Forms.Button
-    $reset.Text = 'Reset all'
-    $reset.Width = [int](110 * $shell.Scale); $reset.Height = $shell.RowHeight
-    $reset.Add_Click({
-        foreach ($row in $rows.Values) { $row.Tag.Text = '' }
-        $scheme.SelectedIndex = 0
-    }.GetNewClosure())
-    $shell.Tips.SetTip($reset, 'Empty every field here, for PSTerm''s own colours. Applied when you press Save.')
-    $shell.Flow.Controls.Add($reset)
+    & $addHeading $terminal 'Colours (unless a folder or connection sets its own)'
+    $scheme = Add-PSTermField $terminal 'Colour scheme' (New-PSTermComboField -Items (@('(default)') + @(Get-PSTermTerminalSchemeNames)) -Value $(if ($settings.terminalScheme) { [string]$settings.terminalScheme } else { '(default)' })) $theme -Tips $shell.Tips `
+        -Tip 'For connections that pick none, and whose folders pick none. (default): Dark.'
+    & $addColour $terminal 'terminalForeground' 'Text colour' ([string]$settings.terminalForeground) 'Empty: the scheme''s.'
+    & $addColour $terminal 'terminalBackground' 'Background colour' ([string]$settings.terminalBackground) 'Empty: the scheme''s.'
+    & $addColour $terminal 'terminalCursor' 'Cursor colour' ([string]$settings.terminalCursor) 'Empty: the scheme''s.'
+    $terminalPreview = New-PSTermTerminalPreview -Font (New-PSTermMonospaceFont -Family ([string]$settings.fontFamily) -Size ([float]$settings.fontSize)) -Scale $scale
+    [void](Add-PSTermField $terminal 'Preview' $terminalPreview $theme -Tips $shell.Tips -Tip 'How a terminal looks with these colours, with the cursor on the last line.')
 
-    $page = New-Object PSTerm.Render.ThemedPanel
-    $page.Dock = 'Fill'
-    $page.AutoScroll = $true
-    $page.Controls.Add($grid)
-    $shell.Body.Controls.Add($page)
+    # ---- window ----------------------------------------------------------------------
+    $window = New-PSTermFieldGrid
+    $themeBox = Add-PSTermField $window 'Theme' (New-PSTermComboField -Items @('Dark', 'Light') -Value ([string]$settings.theme)) $theme -Tips $shell.Tips `
+        -Tip 'The theme PSTerm uses. Each has colours of its own, edited below.'
+    # Both themes' own colours are held here while the window is open; the four boxes show one of them.
+    $own = @{}
+    foreach ($mode in 'Dark', 'Light') { foreach ($part in 'Background', 'Surface', 'Text', 'Accent') { $own["ui$mode$part"] = [string]$settings."ui$mode$part" } }
+    $shown = @{ Mode = [string]$themeBox.SelectedItem; Loading = $false }
+    & $addColour $window 'Background' 'Background' $own["ui$($shown.Mode)Background"] 'Behind the panels. Empty: PSTerm''s own.'
+    & $addColour $window 'Surface' 'Panels' $own["ui$($shown.Mode)Surface"] 'The session list, the toolbar and the dialogs. Fields and borders are shaded from this.'
+    & $addColour $window 'Text' 'Text' $own["ui$($shown.Mode)Text"] 'The text of the window. Pick one that stands out against the panel colour.'
+    & $addColour $window 'Accent' 'Highlight' $own["ui$($shown.Mode)Accent"] 'The toolbar icons, selections, the active tab and other marks.'
+    $windowPreview = New-PSTermWindowPreview -Scale $scale
+    [void](Add-PSTermField $window 'Preview' $windowPreview $theme -Tips $shell.Tips -Tip 'The main window with these colours.')
+
+    $showWindow = {
+        $look = [pscustomobject]@{}
+        foreach ($part in 'Background', 'Surface', 'Text', 'Accent') { $look | Add-Member -NotePropertyName "ui$($shown.Mode)$part" -NotePropertyValue ([string]$rows[$part].Tag.Text) }
+        $windowPreview.Tag.Theme = New-PSTermChromeTheme -Mode $shown.Mode -Settings $look
+        $windowPreview.Invalidate()
+    }.GetNewClosure()
+    $showTerminal = {
+        $name = $(if ($scheme.SelectedIndex -gt 0) { [string]$scheme.SelectedItem } else { 'Dark' })
+        $terminalPreview.Tag.Palette = New-PSTermTerminalPalette -Name $name -Foreground $rows.terminalForeground.Tag.Text -Background $rows.terminalBackground.Tag.Text -Cursor $rows.terminalCursor.Tag.Text
+        $terminalPreview.Invalidate()
+    }.GetNewClosure()
+    foreach ($part in 'Background', 'Surface', 'Text', 'Accent') {
+        $rows[$part].Tag.Add_TextChanged({
+            if ($shown.Loading) { return }
+            $own["ui$($shown.Mode)$part"] = $rows[$part].Tag.Text
+            & $showWindow
+        }.GetNewClosure())
+    }
+    $themeBox.Add_SelectedIndexChanged({
+        $shown.Mode = [string]$themeBox.SelectedItem
+        $shown.Loading = $true
+        try { foreach ($part in 'Background', 'Surface', 'Text', 'Accent') { $rows[$part].Tag.Text = $own["ui$($shown.Mode)$part"] } }
+        finally { $shown.Loading = $false }
+        & $showWindow
+    }.GetNewClosure())
+    $scheme.Add_SelectedIndexChanged($showTerminal)
+    foreach ($key in 'terminalForeground', 'terminalBackground', 'terminalCursor') { $rows[$key].Tag.Add_TextChanged($showTerminal) }
+    & $showWindow
+    & $showTerminal
+
+    # ---- pages -----------------------------------------------------------------------
+    $pageNames = @('General', 'Terminal', 'Window')
+    $pages = @(
+        (New-PSTermPage -Scale $scale -Contents @($general, $filesNote))
+        (New-PSTermPage -Scale $scale -Contents @($terminal))
+        (New-PSTermPage -Scale $scale -Contents @($window))
+    )
+    $strip = New-PSTermPageStrip -Titles $pageNames -Scale $scale -Font $shell.Form.Font
+    $pageHost = New-Object PSTerm.Render.ThemedPanel
+    $pageHost.Dock = 'Fill'
+    foreach ($content in $pages) { $pageHost.Controls.Add($content) }
+    $pageHost.Controls.Add($strip)
+    $shell.Body.Controls.Add($pageHost)
+
+    $reset = New-Object System.Windows.Forms.Button
+    $reset.Text = 'Reset colours'
+    $reset.Width = [int](130 * $scale); $reset.Height = $shell.RowHeight
+    $shell.Tips.SetTip($reset, 'Empty the colour boxes on this page, for PSTerm''s own colours. Applied when you press Save.')
+    $shell.Flow.Controls.Add($reset)
+    $reset.Add_Click({
+        if ($strip.SelectedIndex -eq 1) {
+            $scheme.SelectedIndex = 0
+            foreach ($key in 'terminalForeground', 'terminalBackground', 'terminalCursor') { $rows[$key].Tag.Text = '' }
+        }
+        else { foreach ($part in 'Background', 'Surface', 'Text', 'Accent') { $rows[$part].Tag.Text = '' } }
+    }.GetNewClosure())
+
+    $showPage = {
+        param($index)
+        for ($i = 0; $i -lt $pages.Count; $i++) { $pages[$i].Visible = ($i -eq $index) }
+        if ($index -ge 0) { $pages[$index].BringToFront() }
+        $reset.Visible = ($index -gt 0)
+    }.GetNewClosure()
+    $strip.Add_SelectedChanged({ param($sender, $e) & $showPage $e.Index }.GetNewClosure())
+    $strip.SelectedIndex = [array]::IndexOf($pageNames, $Page)
+    & $showPage $strip.SelectedIndex
 
     $shell.Form.Add_FormClosing({
         param($sender, $e)
         if ($sender.DialogResult -ne 'OK') { return }
-        foreach ($row in $rows.Values) {
-            if ($row.Tag.Text.Trim() -and -not (Test-PSTermColorText -Text $row.Tag.Text)) {
-                $e.Cancel = $true
-                $sender.DialogResult = 'None'
-                [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Colours' -Level Warning -Message "$($row.Tag.AccessibleName): write the colour as #RRGGBB, for example #1E2A3C, or leave it empty.")
-                return
+        # What is wrong, as page, name and the theme it belongs to.
+        $wrong = $null
+        foreach ($key in 'terminalForeground', 'terminalBackground', 'terminalCursor') {
+            $text = $rows[$key].Tag.Text.Trim()
+            if ($text -and -not (Test-PSTermColorText -Text $text)) { $wrong = @(1, [string]$rows[$key].Tag.AccessibleName, ''); break }
+        }
+        if (-not $wrong) {
+            foreach ($key in @($own.Keys)) {
+                $text = $own[$key].Trim()
+                if ($text -and -not (Test-PSTermColorText -Text $text)) {
+                    $mode = $(if ($key.StartsWith('uiDark')) { 'Dark' } else { 'Light' })
+                    $part = $key.Substring("ui$mode".Length)
+                    $wrong = @(2, [string]$rows[$part].Tag.AccessibleName, $mode); break
+                }
             }
+        }
+        if ($wrong) {
+            $e.Cancel = $true
+            $sender.DialogResult = 'None'
+            $strip.SelectedIndex = $wrong[0]
+            if ($wrong[2]) { $themeBox.SelectedItem = $wrong[2] }
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Settings' -Level Warning -Message "$($wrong[1]): write the colour as #RRGGBB, for example #1E2A3C, or leave it empty.")
         }
     }.GetNewClosure())
 
     if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
 
+    # Read again: the master password window or a theme switch may have saved something meanwhile.
     $settings = Import-PSTermSettings -Root $State.Root
-    foreach ($key in @($rows.Keys)) { $settings.$key = Format-PSTermColorText -Text $rows[$key].Tag.Text }
-    $settings.terminalScheme = $(if ($scheme.SelectedIndex -gt 0) { [string]$scheme.SelectedItem } else { '' })
-    Save-PSTermSettings -Root $State.Root -Settings $settings
-    $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
-    Apply-PSTermTheme -State $State
-    Update-PSTermHighlights -State $State
-    Set-PSTermStatusMessage -State $State -Message 'Colours saved.'
-}
-
-function Show-PSTermSettings {
-    <#
-    .SYNOPSIS
-        The few application-wide settings.
-    #>
-    param([Parameter(Mandatory)]$State)
-
-    $settings = Import-PSTermSettings -Root $State.Root
-    $theme = $State.Theme
-
-    $shell = New-PSTermDialogShell -State $State -Title 'Settings' -Width 560 -Height 420 -OkText 'Save'
-    $grid = New-PSTermFieldGrid
-    $grid.Dock = 'Top'
-
-    $user = Add-PSTermField $grid 'Default SSH user' (New-PSTermTextField ([string]$settings.defaultSshUser)) $theme -Tips $shell.Tips `
-        -Tip 'Used when neither the connection nor its folder names an SSH user. Leave empty to be asked each time - PSTerm never guesses your Windows user name.'
-    $detect = Add-PSTermField $grid '' (New-PSTermCheckField 'Offer serial ports as soon as they are plugged in' ([bool]$settings.detectSerialPorts)) $theme -Tips $shell.Tips `
-        -Tip 'Shows each COM port that appears under Detected serial ports so a console cable can be opened with a double-click. Nothing is saved.'
-    $baud = Add-PSTermField $grid 'Detected port speed' (New-PSTermComboField -Items @('1200','2400','4800','9600','19200','38400','57600','115200') -Value ([string]$settings.detectedPortBaud) -Editable) $theme -Tips $shell.Tips `
-        -Tip 'The baud rate used when a detected port is opened. Cisco consoles use 9600.'
-    $pace = Add-PSTermField $grid 'Paced paste' (New-PSTermComboField -Items @('Auto', 'Off', 'Serial', 'All') -Value ([string]$settings.pacePaste)) $theme -Tips $shell.Tips `
-        -Tip 'Feed a pasted block to the device a few lines at a time, waiting for it to answer each time, instead of all at once. It is slower, but a console that drops characters when a block arrives at full speed gets every line, and a switch that prints log messages cannot break a line in two. Auto = serial connections and sessions at a switch or router prompt. Serial = serial connections only.'
-    $blockChoices = @('Line by line', '5 lines at a time', '10 lines at a time', '20 lines at a time', '50 lines at a time')
-    $blockCurrent = switch ([int]$settings.pacePasteLines) { 5 { $blockChoices[1] } 10 { $blockChoices[2] } 20 { $blockChoices[3] } 50 { $blockChoices[4] } default { $blockChoices[0] } }
-    $paceLines = Add-PSTermField $grid 'Paste in blocks of' (New-PSTermComboField -Items $blockChoices -Value $blockCurrent) $theme -Tips $shell.Tips `
-        -Tip 'How many lines go out together before PSTerm waits for the device. Line by line is the safest and slowest; larger blocks are quicker. Only used when paced paste is on.'
-    $highlight = Add-PSTermField $grid '' (New-PSTermCheckField 'Highlight keywords (down, errors, warnings, ...)' ([bool]$settings.highlightKeywords)) $theme -Tips $shell.Tips `
-        -Tip 'Paints words such as down, err-disabled, % Invalid input and non-zero error counters in colour as they are drawn. The text itself is not changed, so copying and logs are the same. Your own rules go in Profiles\highlights.json (see the README).'
-    $paste = Add-PSTermField $grid '' (New-PSTermCheckField 'Ask before pasting several lines' ([bool]$settings.confirmMultilinePaste)) $theme -Tips $shell.Tips `
-        -Tip 'A pasted line break is an Enter keypress, so every line runs at once. This gives you the chance to say no.'
-    $updates = Add-PSTermField $grid '' (New-PSTermCheckField 'Check for a new version once a day' ([bool]$settings.checkForUpdates)) $theme -Tips $shell.Tips `
-        -Tip 'Asks GitHub whether there is a newer release of PSTerm and shows an Update button beside Menu when there is. Nothing but the question is sent. Menu > Check for updates asks at any time.'
-    $shell.Body.Controls.Add($grid)
-
-    if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
-
     $settings.defaultSshUser = $user.Text.Trim()
     $settings.detectSerialPorts = $detect.Checked
     $settings.detectedPortBaud = ConvertTo-PSTermInt $baud.Text 9600
@@ -1771,7 +1918,17 @@ function Show-PSTermSettings {
     if (-not $updates.Checked) { Show-PSTermUpdateNotice -State $State }
     $settings.pacePaste = [string]$pace.SelectedItem
     $settings.pacePasteLines = switch ([int]$paceLines.SelectedIndex) { 1 { 5 } 2 { 10 } 3 { 20 } 4 { 50 } default { 1 } }
+    $settings.terminalScheme = $(if ($scheme.SelectedIndex -gt 0) { [string]$scheme.SelectedItem } else { '' })
+    foreach ($key in 'terminalForeground', 'terminalBackground', 'terminalCursor') { $settings.$key = Format-PSTermColorText -Text $rows[$key].Tag.Text }
+    foreach ($key in @($own.Keys)) { $settings.$key = Format-PSTermColorText -Text $own[$key] }
+    $settings.theme = [string]$themeBox.SelectedItem
     Save-PSTermSettings -Root $State.Root -Settings $settings
+
+    $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
+    Apply-PSTermTheme -State $State
     Update-PSTermHighlights -State $State
     Set-PSTermStatusMessage -State $State -Message 'Settings saved. The serial port setting applies the next time PSTerm starts.'
+
+    # Last, because it reads everything again from the folder it moves to.
+    Set-PSTermNewProfileFolder -State $State -Folder $folderBox.Text
 }

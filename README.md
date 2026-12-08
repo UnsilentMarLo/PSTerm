@@ -28,7 +28,7 @@ powershell -ExecutionPolicy Bypass -File .\Unblock-PSTerm.ps1
 
 (*Run with PowerShell* in the right-click menu of `PSTerm.ps1` does the same where
 your execution policy allows it.) PSTerm then keeps a **`PSTerm.lnk`** next to
-itself: double-click that from now on. *Menu > Create shortcuts* puts one on the
+itself: double-click that from now on. *Menu > Settings > Create shortcuts* puts one on the
 desktop and in the Start menu. If you move the folder, start it once from
 PowerShell again and the shortcut is corrected.
 
@@ -85,7 +85,7 @@ put on a share or a USB stick.
   returns to the size it was opened with. Nothing is saved.
 - **Colours per connection or folder** (editor, *Terminal*): a scheme (Dark, Light, Black, Green or Amber on
   black, Blue, Solarized) and your own text, background and cursor colour - a red-tinted background for
-  production devices, say. What is not set follows the folder, then *Menu > Colours*.
+  production devices, say. What is not set follows the folder, then *Menu > Settings > Terminal*.
 - **Keyword highlighting** (Settings, and *On* / *Off* per connection or folder): `down`, `err-disabled`, `% Invalid input`,
   syslog warnings and errors, non-zero error counters and half duplex are painted in
   colour as they are drawn. The text is not changed, so copying, searching and logs are
@@ -165,8 +165,8 @@ put on a share or a USB stick.
   ```powershell
   .\tests\Run-LmcCheck.ps1
   ```
-- Dark and light themes, with matching title bars; DPI-aware at any display scaling. *Menu > Colours* changes
-  the background, panel, text and highlight colour of each theme.
+- Dark and light themes, with matching title bars; DPI-aware at any display scaling. *Menu > Settings > Window*
+  changes the background, panel, text and highlight colour of each theme, with a preview and a colour wheel.
 
 **Logging in**
 
@@ -471,7 +471,7 @@ Everything lives in the install folder, so the whole thing is portable. Saved pa
 are not, unless you say so: Windows (DPAPI) ties them to the account that saved them, so
 copying the folder to another machine carries the connections but not the passwords.
 
-**Passwords on several PCs**: set a *Menu > Master password* and every PC that uses the same
+**Passwords on several PCs**: set a master password (*Menu > Settings*) and every PC that uses the same
 profile folder can read the saved passwords. Each one asks for it once, when PSTerm starts,
 and remembers it for that Windows account (`%LOCALAPPDATA%\PSTerm\keys`, never in the profile
 folder).
@@ -486,7 +486,7 @@ folder).
 - *Forget on this PC* undoes the unlocking of one machine; *Turn off* returns to this-PC-only.
 - A password saved on a PC you have not unlocked yet stays on that PC until you do.
 
-**Your files elsewhere**: *Menu > Profile folder* keeps connections, credentials, settings, snippets and
+**Your files elsewhere**: *Profile folder* under *Menu > Settings* keeps connections, credentials, settings, snippets and
 highlight rules in a folder of your choice (another drive, OneDrive, a share), copying them there if you like.
 The choice is written to `profile-location.txt` beside PSTerm; delete that file to go back. Update notices
 and plugin approvals stay with the program. When several PCs share a folder, close PSTerm on one before you

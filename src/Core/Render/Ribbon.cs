@@ -365,6 +365,7 @@ namespace PSTerm.Render
 
         // The "more" button that holds whatever does not fit the width of the window.
         private readonly RibbonItem _more = new RibbonItem();
+        private ContextMenuStrip _moreMenu;
 
         public event EventHandler<RibbonEventArgs> ItemClicked;
 
@@ -716,7 +717,11 @@ namespace PSTerm.Render
         /// <summary>The menu of the buttons that did not fit, in toolbar order.</summary>
         private void ShowMoreMenu()
         {
+            // The last menu is disposed here, not when it closes: WinForms is still using a menu while its
+            // Closed event runs, and disposing it there ends in "cannot access a disposed object".
+            if (_moreMenu != null) _moreMenu.Dispose();
             ContextMenuStrip menu = new ContextMenuStrip();
+            _moreMenu = menu;
             menu.Renderer = new ThemedMenuRenderer(_theme);
             menu.BackColor = _theme.Surface;
             menu.ForeColor = _theme.Text;
@@ -737,12 +742,12 @@ namespace PSTerm.Render
                 entry.Click += delegate { RaiseClicked(target, new Point(_more.Bounds.Left, _more.Bounds.Bottom)); };
                 menu.Items.Add(entry);
             }
-            menu.Closed += delegate { menu.Dispose(); };
             menu.Show(this, new Point(_more.Bounds.Left, _more.Bounds.Bottom));
         }
 
         protected override void Dispose(bool disposing)
         {
+            if (disposing && _moreMenu != null) { _moreMenu.Dispose(); _moreMenu = null; }
             if (disposing) _tips.Dispose();
             base.Dispose(disposing);
         }
