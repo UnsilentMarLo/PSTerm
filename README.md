@@ -464,12 +464,15 @@ Profiles\snippets.json      snippets
 Profiles\highlights.json    your own highlight rules, if you made any
 Logs\psterm-errors.log     unexpected errors, if any
 Logs\                       session logs, unless a profile says otherwise
-bin\                        compiled core, regenerated whenever the source changes
+bin\                        compiled core, regenerated whenever the source changes (on a share: kept on each PC, see below)
 ```
 
 Everything lives in the install folder, so the whole thing is portable. Saved passwords
 are not, unless you say so: Windows (DPAPI) ties them to the account that saved them, so
 copying the folder to another machine carries the connections but not the passwords.
+
+**PSTerm on a network share** works: Windows will not load the compiled core from most shares, so each PC builds
+its own on first start (a few seconds) and keeps it under `%LOCALAPPDATA%` in `PSTerm`, then `core`.
 
 **Passwords on several PCs**: set a master password (*Menu > Settings*) and every PC that uses the same
 profile folder can read the saved passwords. Each one asks for it once, when PSTerm starts,
