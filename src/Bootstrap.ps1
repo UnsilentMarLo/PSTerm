@@ -12,6 +12,11 @@
     The result is cached to bin/PSTerm.Core.dll, keyed on a hash of the sources,
     so only the very first launch after a change pays the compile cost.
 
+    .NET Framework refuses to load a DLL from many network shares (HRESULT
+    0x80131515), so the compiler always writes to this PC, and when PSTerm itself
+    is on a share (or its folder cannot be written) the cache is kept under
+    %LOCALAPPDATA%\PSTerm\core instead.
+
     Note for contributors: the core must stay within C# 5. Windows PowerShell
     5.1 compiles it through the .NET Framework CodeDom provider, which is the
     C# 5 compiler - string interpolation, ?., expression-bodied members and
@@ -148,6 +153,20 @@ Run PSTerm with Windows PowerShell instead (PSTerm.cmd does this by default).
     return $refs
 }
 
+function Test-PSTermNetworkPath {
+    <# Is this a \\server\share path, or on a mapped network drive? #>
+    param([Parameter(Mandatory)][string]$Path)
+
+    if ($Path.StartsWith('\\')) { return $true }
+    try { (New-Object System.IO.DriveInfo ([System.IO.Path]::GetPathRoot($Path))).DriveType -eq [System.IO.DriveType]::Network }
+    catch { $false }
+}
+
+function Get-PSTermLocalCoreCache {
+    if ($env:PSTERM_CORE_CACHE) { return $env:PSTERM_CORE_CACHE }    # for the tests
+    Join-Path $env:LOCALAPPDATA 'PSTerm\core'
+}
+
 function Initialize-PSTermCore {
     <#
     .SYNOPSIS
@@ -177,36 +196,35 @@ function Initialize-PSTermCore {
         throw "No C# sources found under '$(Join-Path $Root 'src\Core')'. The installation looks incomplete."
     }
 
-    $binDir = Join-Path $Root 'bin'
-    if (-not (Test-Path -LiteralPath $binDir)) {
-        New-Item -ItemType Directory -Path $binDir -Force | Out-Null
-    }
-
     # The cache key includes the PowerShell edition: the two editions compile
     # against different reference assemblies and cannot share an output.
     $edition = if ($PSVersionTable.PSEdition -eq 'Core') { 'core' } else { 'fx' }
     $hash = Get-PSTermSourceHash -Sources $sources
-    $dllPath = Join-Path $binDir "PSTerm.Core.$edition.dll"
-    $stampPath = Join-Path $binDir "PSTerm.Core.$edition.hash"
+    $dllName = "PSTerm.Core.$edition.dll"
+    $stampName = "PSTerm.Core.$edition.hash"
 
-    $cacheValid = $false
-    if (-not $Force -and (Test-Path -LiteralPath $dllPath) -and (Test-Path -LiteralPath $stampPath)) {
-        try {
-            $cacheValid = ((Get-Content -LiteralPath $stampPath -Raw).Trim() -eq $hash)
-        }
-        catch { $cacheValid = $false }
-    }
+    # Where a compiled core may be kept: beside PSTerm when that is on this PC, else (and when
+    # that folder cannot be written) in a folder of this user's, one for each state of the sources.
+    $localCache = Get-PSTermLocalCoreCache
+    $folders = @(Join-Path $localCache $hash.Substring(0, 16))
+    if (-not (Test-PSTermNetworkPath -Path $Root)) { $folders = @(Join-Path $Root 'bin') + $folders }
 
-    if ($cacheValid) {
-        try {
-            Add-Type -LiteralPath $dllPath -ErrorAction Stop
-            $script:PSTermCoreLoaded = $true
-            Write-Verbose "PSTerm core loaded from cache: $dllPath"
-            return
-        }
-        catch {
-            # A corrupt or locked cache falls through to a fresh compile.
-            Write-Verbose "Cached core could not be loaded, recompiling: $($_.Exception.Message)"
+    if (-not $Force) {
+        foreach ($folder in $folders) {
+            try {
+                $dll = Join-Path $folder $dllName
+                $stamp = Join-Path $folder $stampName
+                if (-not (Test-Path -LiteralPath $dll) -or -not (Test-Path -LiteralPath $stamp)) { continue }
+                if ((Get-Content -LiteralPath $stamp -Raw).Trim() -ne $hash) { continue }
+                Add-Type -LiteralPath $dll -ErrorAction Stop
+                $script:PSTermCoreLoaded = $true
+                Write-Verbose "PSTerm core loaded from cache: $dll"
+                return
+            }
+            catch {
+                # A corrupt, blocked or locked cache falls through to a fresh compile.
+                Write-Verbose "Cached core could not be loaded, recompiling: $($_.Exception.Message)"
+            }
         }
     }
 
@@ -219,32 +237,41 @@ function Initialize-PSTermCore {
         ErrorAction          = 'Stop'
     }
 
-    # Compiling straight to the cache path would leave a half-written file behind
-    # on failure, and fails outright if another PSTerm instance has it loaded.
-    # Build to a temporary file and move it into place.
-    # The extension must stay .dll: Add-Type refuses to load anything else, and
-    # this file is loaded directly when the cache slot is locked by another instance.
-    $tempDll = Join-Path $binDir ("PSTerm.Core.$edition." + [guid]::NewGuid().ToString('N') + '.dll')
+    # The compiler writes to a new file on this PC: Add-Type loads what it built, which a share
+    # may not allow, and writing straight into the cache would leave half a file behind on a
+    # failure and fails while another PSTerm has it loaded. The extension must stay .dll.
+    $tempDll = Join-Path $localCache ("PSTerm.Core.$edition." + [guid]::NewGuid().ToString('N') + '.dll')
     try {
+        if (-not (Test-Path -LiteralPath $localCache)) { New-Item -ItemType Directory -Path $localCache -Force | Out-Null }
+        # Left over from earlier compiles, which could not delete the file they had loaded.
+        Get-ChildItem -LiteralPath $localCache -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match "^PSTerm\.Core\.$edition\.[0-9a-f]{32}\.dll$" } |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+
         Add-Type @addTypeArgs -OutputAssembly $tempDll -OutputType Library
 
-        try {
-            Move-Item -LiteralPath $tempDll -Destination $dllPath -Force -ErrorAction Stop
-            Set-Content -LiteralPath $stampPath -Value $hash -Encoding ASCII
+        foreach ($folder in $folders) {
+            try {
+                if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null }
+                $dll = Join-Path $folder $dllName
+                Copy-Item -LiteralPath $tempDll -Destination $dll -Force -ErrorAction Stop
+                Set-Content -LiteralPath (Join-Path $folder $stampName) -Value $hash -Encoding ASCII -ErrorAction Stop
+                Add-Type -LiteralPath $dll -ErrorAction Stop
+                $script:PSTermCoreLoaded = $true
+                break
+            }
+            catch {
+                # Read-only, or another PSTerm holds the cached DLL open. Not fatal.
+                Write-Verbose "Could not use the core cache in '$folder': $($_.Exception.Message)"
+            }
         }
-        catch {
-            # Another instance holds the cached DLL open. Not fatal: load the
-            # freshly built copy and leave the cache for next time.
-            Write-Verbose "Could not update the core cache (in use?): $($_.Exception.Message)"
+        if (-not $script:PSTermCoreLoaded) {
             Add-Type -LiteralPath $tempDll -ErrorAction Stop
             $script:PSTermCoreLoaded = $true
-            return
         }
-
-        Add-Type -LiteralPath $dllPath -ErrorAction Stop
-        $script:PSTermCoreLoaded = $true
+        Remove-Item -LiteralPath $tempDll -Force -ErrorAction SilentlyContinue
         $sw.Stop()
-        Write-Verbose "PSTerm core compiled in $($sw.ElapsedMilliseconds) ms -> $dllPath"
+        Write-Verbose "PSTerm core compiled in $($sw.ElapsedMilliseconds) ms"
     }
     catch {
         if (Test-Path -LiteralPath $tempDll) {

@@ -1145,6 +1145,53 @@ Test-Case 'ordinary text is returned untouched' {
     Assert-Equal $text ($TC::StripPasteControls($text))
 }
 
+# ----------------------------------------------------------- loading ------
+
+Write-Host "`nLoading the core" -ForegroundColor Yellow
+
+Test-Case 'a share is recognised as one' {
+    Assert-True (Test-PSTermNetworkPath -Path '\\server\share\PSTerm') 'a \\server path'
+    Assert-True (-not (Test-PSTermNetworkPath -Path $env:SystemRoot)) 'the system drive'
+}
+
+Test-Case 'PSTerm on a share, or with a DLL Windows blocks, builds and loads the core on this PC' {
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('usc-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $copy = Join-Path $work 'PSTerm'
+        New-Item -ItemType Directory -Path $copy -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $root 'src') -Destination $copy -Recurse
+        # A process of its own for each start: the types can be loaded once only.
+        $probe = Join-Path $work 'probe.ps1'
+        Set-Content -LiteralPath $probe -Encoding UTF8 -Value @'
+param($Copy, $Cache, $Network)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+. (Join-Path $Copy 'src\Bootstrap.ps1')
+$env:PSTERM_CORE_CACHE = $Cache
+if ($Network -eq 'yes') { function Test-PSTermNetworkPath { param($Path) $true } }
+Initialize-PSTermCore -Root $Copy
+('PSTerm.Vt.TerminalEmulator' -as [type]).Assembly.Location
+'@
+        $shell = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' })
+        $start = { param($cache, $network) [string](@(& $shell -NoProfile -ExecutionPolicy Bypass -File $probe $copy $cache $network) | Select-Object -Last 1) }
+
+        $cache = Join-Path $work 'share-cache'
+        $from = & $start $cache 'yes'
+        Assert-True ($from.StartsWith($cache, [System.StringComparison]::OrdinalIgnoreCase)) "on a share it loaded from: $from"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $copy 'bin'))) 'something was written beside PSTerm on the share'
+
+        $other = Join-Path $work 'local-cache'
+        $from = & $start $other 'no'
+        Assert-True ($from.StartsWith((Join-Path $copy 'bin'), [System.StringComparison]::OrdinalIgnoreCase)) "on this PC it loaded from: $from"
+
+        # Marked as from the internet: Windows PowerShell refuses it with the error a share gives.
+        Set-Content -LiteralPath $from -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+        $from = & $start $other 'no'
+        Assert-True ($from.EndsWith('.dll')) "with a blocked DLL beside it: $from"
+    }
+    finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 # ---------------------------------------------------------------- summary ---
 
 
