@@ -592,6 +592,79 @@ try {
         Close-PSTermTab -State $state -Index 0 -Force
     }
 
+    Test-Case 'the split view shows four tabs; a tab clicked fills the active pane, a click in a pane selects its tab' {
+        $made = New-Object System.Collections.ArrayList
+        foreach ($n in 1..5) {
+            $p = Add-TestProfile "pane$n" ''
+            $p.type = 'Shell'; $p.shell.commandLine = 'cmd.exe'
+            [void]$made.Add((New-PSTermSessionTab -State $state -Profile $p))
+            Pump 150
+        }
+        try {
+            $ph = $state.PaneHost
+            Set-PSTermPaneLayout -State $state -Layout Grid -NoSave
+            Pump 200
+            Assert-Equal 4 $ph.PaneCount
+            Assert-Equal 4 @($made | Where-Object { $ph.IsShown($_.Control) }).Count 'not four tabs on screen'
+            Assert-Equal 4 @($made | Where-Object { $_.Control.Visible }).Count 'not four terminals visible'
+            $rects = @($made | Where-Object { $_.Control.Visible } | ForEach-Object { $_.Control.Bounds })
+            for ($i = 0; $i -lt 4; $i++) { for ($j = $i + 1; $j -lt 4; $j++) { Assert-True (-not $rects[$i].IntersectsWith($rects[$j])) 'two panes overlap' } }
+            $selected = Get-PSTermActiveTab -State $state
+            Assert-Equal $ph.ActivePane $ph.IndexOfPane($selected.Control) 'the selected tab is not in the active pane'
+
+            # The one tab not on screen, clicked, takes the active pane.
+            $hidden = @($made | Where-Object { -not $ph.IsShown($_.Control) })[0]
+            $activePane = $ph.ActivePane
+            $state.TabStrip.SelectedIndex = $state.TabStrip.IndexOf($hidden.Item)
+            Pump 100
+            Assert-Equal $activePane $ph.IndexOfPane($hidden.Control) 'the clicked tab did not take the active pane'
+
+            # Clicking into another pane selects its tab and makes the pane the active one.
+            $nextIndex = ($activePane + 1) % 4
+            $other = Get-PSTermPaneTab -State $state -Index $nextIndex
+            $click = [System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 1, 10, 10, 0)
+            [PSTerm.Render.TerminalControl].GetMethod('OnMouseDown', [System.Reflection.BindingFlags]'NonPublic, Instance').Invoke($other.Control, @($click))
+            Pump 100
+            Assert-True ($state.TabStrip.SelectedItem -eq $other.Item) 'a click into a pane did not select its tab'
+            Assert-Equal $nextIndex $ph.ActivePane
+            Assert-True $hidden.Item.Shown 'a tab on screen in another pane is not marked in the tab row'
+
+            # A tab on screen that prints is being looked at: no activity light.
+            $watched = Get-PSTermPaneTab -State $state -Index (($nextIndex + 1) % 4)
+            $watched.SeenBytes = [long]$watched.Control.BytesFed
+            $watched.Control.Feed("interface up`r`n")
+            Update-PSTermTabActivity -State $state
+            Assert-True (-not $watched.Item.Activity) 'a tab on screen was marked as unseen'
+
+            Select-PSTermNextPane -State $state
+            Pump 100
+            Assert-Equal (($nextIndex + 1) % 4) $ph.ActivePane 'Next pane did not move on'
+
+            # Reconnecting keeps the tab in its pane.
+            $paneNow = $ph.ActivePane
+            Restart-PSTermTab -State $state
+            Pump 200
+            $again = Get-PSTermActiveTab -State $state
+            Assert-Equal $paneNow $ph.IndexOfPane($again.Control) 'the reconnected tab moved to another pane'
+            Assert-Equal 5 $state.TabStrip.Count
+
+            # Closing a tab on screen: its pane takes the tab that was not on screen.
+            Close-PSTermTab -State $state -Index $state.TabStrip.IndexOf((Get-PSTermPaneTab -State $state -Index 0).Item) -Force
+            Pump 100
+            Assert-Equal 4 @($state.Tabs | Where-Object { $ph.IsShown($_.Control) }).Count 'a pane was left empty with a tab to spare'
+
+            Set-PSTermPaneLayout -State $state -Layout Single -NoSave
+            Pump 100
+            Assert-Equal 1 @($state.Tabs | Where-Object { $_.Control.Visible }).Count 'more than one terminal visible with one pane'
+            Assert-True ((Get-PSTermActiveTab -State $state).Control.Visible) 'the selected tab is not the one shown'
+        }
+        finally {
+            Set-PSTermPaneLayout -State $state -Layout Single -NoSave
+            while ($state.TabStrip.Count) { Close-PSTermTab -State $state -Index 0 -Force }
+            Pump 100
+        }
+    }
+
     Test-Case 'the toolbar enables only what the current tab can do' {
         Update-PSTermStatus -State $state
         Assert-True (-not $state.Ribbon.Find('paste').Enabled) 'paste is enabled with no tab'

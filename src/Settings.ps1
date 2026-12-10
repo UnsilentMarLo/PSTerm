@@ -230,6 +230,8 @@ function New-PSTermDefaultSettings {
         keyBindings      = [pscustomobject]@{}
         # Snippets on keys: @{ id; keys }.
         snippetKeys      = @()
+        # How many tabs show at once: Single, Columns (two side by side), Rows (two, one above the other) or Grid (four).
+        paneLayout       = 'Single'
     }
 }
 
@@ -254,6 +256,11 @@ function Get-PSTermKeyActions {
         @{ Name = 'broadcast'; Label = 'Broadcast'; Default = '' }
         @{ Name = 'snippets'; Label = 'Snippets menu'; Default = '' }
         @{ Name = 'sidebar'; Label = 'Show or hide the session list'; Default = 'Ctrl+B' }
+        @{ Name = 'layoutsingle'; Label = 'Layout: one tab'; Default = '' }
+        @{ Name = 'layoutcolumns'; Label = 'Layout: two side by side'; Default = '' }
+        @{ Name = 'layoutrows'; Label = 'Layout: two, one above the other'; Default = '' }
+        @{ Name = 'layoutgrid'; Label = 'Layout: four'; Default = '' }
+        @{ Name = 'nextpane'; Label = 'Next pane'; Default = '' }
         @{ Name = 'settings'; Label = 'Settings'; Default = '' }
     ) | ForEach-Object { [pscustomobject]$_ }
 }

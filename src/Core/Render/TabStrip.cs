@@ -40,6 +40,8 @@ namespace PSTerm.Render
         public bool Activity;
         /// <summary>Output arrived a moment ago: the activity light is drawn lit up.</summary>
         public bool Busy;
+        // On screen in a pane other than the active one (split view): marked more faintly than the selected tab.
+        public bool Shown;
         /// <summary>Anything the host wants to associate with this tab.</summary>
         public object Tag;
 
@@ -95,6 +97,8 @@ namespace PSTerm.Render
         public bool ShowNewTabButton = true;
         /// <summary>Show the connection-state dot.</summary>
         public bool ShowStateDots = true;
+        /// <summary>Repainted whenever the strip is (the split view's title bars).</summary>
+        public Control Companion;
         /// <summary>Size tabs to their widest label instead of filling the strip.</summary>
         public bool SizeToContent = false;
 
@@ -188,6 +192,11 @@ namespace PSTerm.Render
             {
                 _selectedIndex = _items.Count - 1;
             }
+
+            // Fewer tabs need less room: without this the row stayed scrolled, with the first tab cut off.
+            int viewport = Math.Max(0, Width - TrailingWidth);
+            int maxScroll = Math.Max(0, _items.Count * TabWidth - viewport);
+            if (_scrollOffset > maxScroll) _scrollOffset = maxScroll;
 
             // Re-announce the selection: the tab at this index is a different one now.
             EventHandler<TabStripEventArgs> h = SelectedChanged;
@@ -349,6 +358,9 @@ namespace PSTerm.Render
 
             using (Pen border = new Pen(BorderColor))
                 g.DrawLine(border, 0, Height - 1, Width, Height - 1);
+
+            // The panes' title bars show the same titles and dots: whatever changed here changed there.
+            if (Companion != null && !Companion.IsDisposed) Companion.Invalidate(false);
         }
 
         private void DrawTab(Graphics g, TabStripItem item, int index)
@@ -365,6 +377,11 @@ namespace PSTerm.Render
             if (selected)
             {
                 using (SolidBrush accent = new SolidBrush(AccentColor))
+                    g.FillRectangle(accent, item.Bounds.Left, 0, item.Bounds.Width, 2);
+            }
+            else if (item.Shown)
+            {
+                using (SolidBrush accent = new SolidBrush(Color.FromArgb(120, AccentColor)))
                     g.FillRectangle(accent, item.Bounds.Left, 0, item.Bounds.Width, 2);
             }
 

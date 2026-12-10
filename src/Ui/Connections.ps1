@@ -95,10 +95,11 @@ function New-PSTermSessionTab {
     $terminal.FixedColumns = [int]$look.Columns
     Set-PSTermMouseOptions -State $State -Terminal $terminal
 
-    $State.TabHost.Controls.Add($terminal)
-    $terminal.BringToFront()
+    $State.PaneHost.Controls.Add($terminal)
 
     $item = $State.TabStrip.Add([string]$Profile.name, $null)
+    # On screen at once, in a free pane or the active one, so the control below is made at its real size.
+    $State.PaneHost.ShowNew($terminal, $item)
     $item.Tooltip = Get-PSTermProfileTarget -Profile $Profile
     $item.State = [PSTerm.Render.TabState]::Connecting
     if ($Profile.mark -and $script:PSTermMarkColours.Contains([string]$Profile.mark)) {
@@ -145,6 +146,14 @@ function New-PSTermSessionTab {
     $State.Tabs.Add($tab)
     $item.Tag = $tab
     Show-PSTermTabContent -State $State
+
+    # In the split view a click into a pane makes its tab the selected one, so the commands act on it.
+    # The click, not the focus: Windows moves the focus to a neighbour when a terminal is closed.
+    $terminal.Add_MouseDown({
+        if ($State.TabStrip.SelectedItem -ne $tab.Item -and $State.Tabs.Contains($tab)) {
+            $State.TabStrip.SelectedIndex = $State.TabStrip.IndexOf($tab.Item)
+        }
+    }.GetNewClosure())
 
     # Input, resize and the other handlers belong to the terminal, not to one
     # connection attempt, so they are wired once here.

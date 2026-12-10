@@ -103,6 +103,12 @@ put on a share or a USB stick.
   and the theme. Every button and every field has a tooltip.
 - Tabs with a close button, a connection-state dot, a `+` that opens the connection
   editor, and a **colour mark** (right-click a tab) to flag how important it is.
+- **Split view** (*Layout* on the toolbar, or right-click a tab): two tabs side by side, two one
+  above the other, or four at once. A click on a tab puts it in the active pane, the one with the
+  coloured line; a click into a pane makes its tab the current one, which the toolbar and the keys
+  act on. Drag the gap between panes to give one more room (a double-click puts it back in the
+  middle). In the tab row, a tab on screen in another pane has a fainter line. The layout is kept
+  for the next start, and *Settings > Keys* can put each layout and *Next pane* on a key.
 - Quick-connect bar: type `admin@switch1`, `host:2222`, `telnet ts1 2004`,
   `COM3:115200` or `cmd` and press Enter.
 - Command palette on `Ctrl+Shift+P`.

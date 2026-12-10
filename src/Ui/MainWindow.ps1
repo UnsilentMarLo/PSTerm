@@ -44,6 +44,9 @@ function New-PSTermMainWindow {
         Ribbon      = $null
         TabStrip    = $null
         TabHost     = $null
+        # The split view: the control that shows one, two or four terminals, and the tab in each of its panes.
+        PaneHost    = $null
+        Panes       = @()
         Split       = $null
         Tree        = $null
         SearchBox   = $null
@@ -246,6 +249,8 @@ function New-PSTermMainWindow {
     $sideItem = $ribbon.Add('View', 'sidebar', 'Sessions', ([string][char]0xE700), 'S', 'Show or hide the session list (Ctrl+B).')
     $sideItem.Toggle = $true
     $sideItem.Checked = [bool]$settings.sidebarVisible
+    $layoutItem = $ribbon.Add('View', 'layout', 'Layout', ([string][char]0xE8A9), 'L', 'Show two or four tabs at once: side by side, one above the other, or four. A click on a tab puts it in the pane marked as active.')
+    $layoutItem.DropDown = $true
     [void]$ribbon.Add('View', 'theme', 'Theme', ([string][char]0xE790), 'T', 'Switch between the dark and the light interface.')
 
     # -------------------------------------------------------------- splitter -
@@ -372,7 +377,18 @@ function New-PSTermMainWindow {
     $tabRow.Controls.Add($tabs)
     $tabRow.Controls.Add($sidebarExpand)
 
+    # The terminals live in the pane host, which shows one, two or four of them (View > Layout).
+    $paneHost = New-Object PSTerm.Render.PaneHost
+    $paneHost.Dock = 'Fill'
+    $paneHost.Font = New-PSTermFont
+    $paneHost.Strip = $tabs
+    $tabs.Companion = $paneHost
+    $state.PaneHost = $paneHost
+    if ([string]$settings.paneLayout -in @('Columns', 'Rows', 'Grid')) { $paneHost.PaneLayout = [PSTerm.Render.PaneLayout][string]$settings.paneLayout }
+
     $tabHost.Controls.Add($tabRow)
+    $tabHost.Controls.Add($paneHost)
+    $paneHost.BringToFront()
     $split.Panel2.Controls.Add($tabHost)
 
     # --------------------------------------------------------- status bar ----
@@ -428,6 +444,21 @@ function New-PSTermMainWindow {
     $tabs.Add_ContextRequested({
         param($sender, $e)
         Show-PSTermTabContext -State $state -Index $e.Index -Location $e.ScreenLocation
+    }.GetNewClosure())
+
+    # A click on a pane's title bar brings its tab forward; a right click opens that tab's menu.
+    $paneHost.Add_PaneClicked({
+        param($sender, $e)
+        $tab = Get-PSTermPaneTab -State $state -Index $e.Index
+        if (-not $tab) { return }
+        $index = $state.TabStrip.IndexOf($tab.Item)
+        if ($state.TabStrip.SelectedIndex -ne $index) { $state.TabStrip.SelectedIndex = $index }
+        else { $tab.Control.Focus() | Out-Null }
+    }.GetNewClosure())
+    $paneHost.Add_PaneContextRequested({
+        param($sender, $e)
+        $tab = Get-PSTermPaneTab -State $state -Index $e.Index
+        Show-PSTermTabContext -State $state -Index $(if ($tab) { $state.TabStrip.IndexOf($tab.Item) } else { -1 }) -Location $e.ScreenLocation
     }.GetNewClosure())
 
     $sidebarButton.Add_Click({ Set-PSTermSidebar -State $state -Toggle }.GetNewClosure())
@@ -766,6 +797,7 @@ function Invoke-PSTermRibbonAction {
         'export'    { Show-PSTermExportMenu -State $State -Location $Location }
         'sidebar'   { Set-PSTermSidebar -State $State -Visible ([bool]$State.Ribbon.Find('sidebar').Checked) }
         'theme'     { Invoke-PSTermToggleTheme -State $State }
+        'layout'    { Show-PSTermLayoutMenu -State $State -Location $Location }
     }
 }
 
@@ -980,6 +1012,11 @@ function Invoke-PSTermKeyAction {
         }
         'sidebar' { Set-PSTermSidebar -State $State -Toggle }
         'settings' { Show-PSTermSettings -State $State }
+        'layoutsingle' { Set-PSTermPaneLayout -State $State -Layout Single }
+        'layoutcolumns' { Set-PSTermPaneLayout -State $State -Layout Columns }
+        'layoutrows' { Set-PSTermPaneLayout -State $State -Layout Rows }
+        'layoutgrid' { Set-PSTermPaneLayout -State $State -Layout Grid }
+        'nextpane' { Select-PSTermNextPane -State $State }
     }
 }
 
