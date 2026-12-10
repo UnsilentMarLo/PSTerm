@@ -19,18 +19,19 @@ PSTerm folder:
 powershell -ExecutionPolicy Bypass -File .\PSTerm.ps1
 ```
 
-If Windows asks "Do you trust this file?" because the folder was downloaded, run this once; it removes
-the downloaded-from-the-internet mark from every file in the PSTerm folder:
+If Windows asks whether to run `PSTerm.ps1` because the folder was downloaded, answer *Run once*: PSTerm
+then removes the downloaded-from-the-internet mark from its own files, so nothing else is asked, now or
+later. Where a company policy stops even that, run this once; it does the same by itself:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Unblock-PSTerm.ps1
 ```
 
 (*Run with PowerShell* in the right-click menu of `PSTerm.ps1` does the same where
-your execution policy allows it.) PSTerm then keeps a **`PSTerm.lnk`** next to
-itself: double-click that from now on. *Menu > Settings > Create shortcuts* puts one on the
-desktop and in the Start menu. If you move the folder, start it once from
-PowerShell again and the shortcut is corrected.
+your execution policy allows it.) At the first start PSTerm offers to put shortcuts on the desktop, in
+the Start menu and in a folder you choose; it also keeps a **`PSTerm.lnk`** next to itself. Double-click
+one of those from now on. *Menu > Settings > Create shortcuts* makes them later. If you move the folder,
+start it once from PowerShell again and the shortcut is corrected.
 
 **Updates.** Once a day PSTerm asks GitHub whether there is a newer release;
 nothing but the question is sent, and *Settings > Check for a new version once a

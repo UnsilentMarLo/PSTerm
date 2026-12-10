@@ -281,21 +281,30 @@ function Show-PSTermShortcutDialog {
     .SYNOPSIS
         Put shortcuts to PSTerm on the desktop and in the Start menu.
     #>
-    param([Parameter(Mandatory)]$State, [string]$Desktop = '', [string]$StartMenu = '', $Owner)
+    param([Parameter(Mandatory)]$State, [string]$Desktop = '', [string]$StartMenu = '', $Owner,
+        # Offered by itself at the first start: says so, and Cancel reads "Not now".
+        [switch]$FirstStart)
 
     $theme = $State.Theme
     if (-not $Desktop) { $Desktop = [Environment]::GetFolderPath('Desktop') }
     if (-not $StartMenu) { $StartMenu = [Environment]::GetFolderPath('Programs') }
 
-    $shell = New-PSTermDialogShell -State $State -Title 'Create shortcuts' -Width 560 -Height 165 -OkText 'Create'
+    $shell = New-PSTermDialogShell -State $State -Title 'Create shortcuts' -Width 600 -Height $(if ($FirstStart) { 215 } else { 205 }) -OkText 'Create' -CancelText $(if ($FirstStart) { 'Not now' } else { 'Cancel' })
     $grid = New-PSTermFieldGrid
     $grid.Dock = 'Top'
     $onDesktop = Add-PSTermField $grid '' (New-PSTermCheckField 'On the desktop' $true) $theme -Tips $shell.Tips -Tip $Desktop
     $inStart = Add-PSTermField $grid '' (New-PSTermCheckField 'In the Start menu (found by searching for PSTerm)' $true) $theme -Tips $shell.Tips -Tip $StartMenu
+    $elsewhereRow = New-PSTermPickRow -Control (New-PSTermTextField '') -Button 'Browse...'
+    [void](Add-PSTermField $grid 'Also in' $elsewhereRow $theme -Tips $shell.Tips -Tip 'Another folder for a shortcut, such as a taskbar or team folder. Empty: none.')
+    $elsewhere = $elsewhereRow.Tag
+    $elsewhereRow.Controls[1].Add_Click({
+        $picked = Select-PSTermFolder -Owner $shell.Form -Title 'A folder for a shortcut to PSTerm' -Current $elsewhere.Text.Trim()
+        if ($picked) { $elsewhere.Text = $picked }
+    }.GetNewClosure())
     $hint = New-Object System.Windows.Forms.Label
     $hint.Dock = 'Fill'
     $hint.ForeColor = $theme.TextMuted; $hint.Tag = 'muted'
-    $hint.Text = 'The shortcuts start PSTerm through PowerShell, without a command prompt. PSTerm.lnk in its own folder does the same.'
+    $hint.Text = $(if ($FirstStart) { 'PSTerm is a PowerShell script, which Windows does not start by double-click. A shortcut starts it without a command prompt or questions. You can make them later in Settings > General.' } else { 'The shortcuts start PSTerm through PowerShell, without a command prompt. PSTerm.lnk in its own folder does the same.' })
     $shell.Body.Controls.Add($hint)
     $shell.Body.Controls.Add($grid)
     if ((Show-PSTermDialogShell -Shell $shell -State $State -Owner $Owner) -ne [System.Windows.Forms.DialogResult]::OK) { return }
@@ -303,6 +312,7 @@ function Show-PSTermShortcutDialog {
     $places = @()
     if ($onDesktop.Checked) { $places += $Desktop }
     if ($inStart.Checked) { $places += $StartMenu }
+    if ($elsewhere.Text.Trim()) { $places += [System.Environment]::ExpandEnvironmentVariables($elsewhere.Text.Trim().Trim('"')) }
     if (-not $places.Count) { return }
     $made = @()
     try {

@@ -74,3 +74,25 @@ function Update-PSTermFolderShortcut {
     param([Parameter(Mandatory)][string]$Root)
     try { [void](Set-PSTermShortcut -Root $Root -Path (Join-Path $Root 'PSTerm.lnk')) } catch { }
 }
+
+function Test-PSTermShortcutOffer {
+    <#
+    .SYNOPSIS
+        Whether to offer shortcuts at start: once for each Windows user (the mark is in %LOCALAPPDATA%\PSTerm, as
+        a profile folder may be shared), and not when PSTerm is already on the desktop or in the Start menu.
+        Asking marks it as asked.
+    #>
+    param([Parameter(Mandatory)][string]$Root, [string]$Desktop = '', [string]$StartMenu = '', [string]$MarkFolder = '')
+
+    if (-not $Desktop) { $Desktop = [Environment]::GetFolderPath('Desktop') }
+    if (-not $StartMenu) { $StartMenu = [Environment]::GetFolderPath('Programs') }
+    if (-not $MarkFolder) { $MarkFolder = Join-Path $env:LOCALAPPDATA 'PSTerm' }
+    $mark = Join-Path $MarkFolder 'shortcuts-offered.txt'
+    try {
+        if (Test-Path -LiteralPath $mark) { return $false }
+        if (-not (Test-Path -LiteralPath $MarkFolder)) { New-Item -ItemType Directory -Path $MarkFolder -Force -ErrorAction Stop | Out-Null }
+        [System.IO.File]::WriteAllText($mark, "PSTerm offered to create shortcuts on $((Get-Date).ToString('yyyy-MM-dd')). Delete this file to be asked again.`r`n")
+    }
+    catch { return $false }    # nowhere to keep the mark: better never asked than asked every time
+    -not ((Test-Path -LiteralPath (Join-Path $Desktop 'PSTerm.lnk')) -or (Test-Path -LiteralPath (Join-Path $StartMenu 'PSTerm.lnk')))
+}

@@ -233,6 +233,20 @@ Test-Case 'Shortcut: starts Windows PowerShell on this copy without cmd, is writ
     finally { Remove-Item -LiteralPath $root, $moved -Recurse -Force }
 }
 
+Test-Case 'Shortcut: offered once for each user at start, and not when PSTerm is already on the desktop or in Start' {
+    $root = New-UpdateFolder @{ 'PSTerm.ps1' = 'x'; 'src\icon.ico' = 'x' }
+    try {
+        $desk = Join-Path $root 'desk'; $start = Join-Path $root 'start'; $marks = Join-Path $root 'marks'
+        New-Item -ItemType Directory -Path $desk, $start -Force | Out-Null
+        Assert-True (Test-PSTermShortcutOffer -Root $root -Desktop $desk -StartMenu $start -MarkFolder $marks) 'not offered the first time'
+        Assert-True (-not (Test-PSTermShortcutOffer -Root $root -Desktop $desk -StartMenu $start -MarkFolder $marks)) 'offered twice'
+        Remove-Item -LiteralPath $marks -Recurse -Force
+        [void](Set-PSTermShortcut -Root $root -Path (Join-Path $start 'PSTerm.lnk'))
+        Assert-True (-not (Test-PSTermShortcutOffer -Root $root -Desktop $desk -StartMenu $start -MarkFolder $marks)) 'offered although in the Start menu'
+    }
+    finally { Remove-Item -LiteralPath $root -Recurse -Force }
+}
+
 Test-Case 'Shortcut: on a share the icon is copied to this user and named by %LOCALAPPDATA%' {
     $root = New-UpdateFolder @{ 'PSTerm.ps1' = 'x'; 'src\icon.ico' = 'an icon' }
     $appData = $env:LOCALAPPDATA

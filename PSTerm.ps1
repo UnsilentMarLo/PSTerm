@@ -65,6 +65,21 @@ if ([string]::IsNullOrWhiteSpace($Root)) {
 if ([string]::IsNullOrWhiteSpace($Root)) { $Root = (Get-Location).Path }
 
 # -----------------------------------------------------------------------------
+# Files from a download
+# -----------------------------------------------------------------------------
+# A PSTerm folder unpacked from a downloaded zip has Windows' "from the internet" mark on every file, and
+# PowerShell asks about each one it loads ("Do you want to run ...?"). The question for this file has been
+# answered by now, so the mark is taken off PSTerm's own files, as Unblock-PSTerm.ps1 does, and nothing is
+# asked again. Only when this file still carries the mark, and only in a folder that holds PSTerm.
+try {
+    if ((Test-Path -LiteralPath (Join-Path $Root 'src\version.txt')) -and
+        (Get-Item -LiteralPath (Join-Path $Root 'PSTerm.ps1') -Stream 'Zone.Identifier' -ErrorAction SilentlyContinue)) {
+        Get-ChildItem -LiteralPath $Root -Recurse -File -Force -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+    }
+}
+catch { }
+
+# -----------------------------------------------------------------------------
 # Start in the right scope
 # -----------------------------------------------------------------------------
 # The window's handlers find PSTerm's functions only when this script runs in the global scope, as it does
@@ -296,6 +311,8 @@ public static extern int GetConsoleProcessList(int[] processList, int count);
 $form.Add_Shown({
     Update-PSTermFolderShortcut -Root $Root
     Start-PSTermUpdateCheck -State $form.Tag
+    # The first start for this Windows user: offer shortcuts, since a .ps1 cannot be started by double-click.
+    if (Test-PSTermShortcutOffer -Root $Root) { Show-PSTermShortcutDialog -State $form.Tag -FirstStart }
 }.GetNewClosure())
 
 [System.Windows.Forms.Application]::Run($form)
