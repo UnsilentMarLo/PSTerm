@@ -616,9 +616,9 @@ function Set-PSTermTerminalHighlights {
     .SYNOPSIS
         Give one terminal the highlight rules that suit its own colours (or none, when highlighting is off).
     #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, $On = $null)
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, $On = $null, [string]$Driver = '')
     $dark = $Terminal.Palette.Background.GetBrightness() -lt 0.5
-    $rules = [PSTerm.Render.HighlightRule[]]@(Get-PSTermHighlightRules -Root $State.Root -Settings (Import-PSTermSettings -Root $State.Root) -Dark $dark -On $On)
+    $rules = [PSTerm.Render.HighlightRule[]]@(Get-PSTermHighlightRules -Root $State.Root -Settings (Import-PSTermSettings -Root $State.Root) -Dark $dark -On $On -Driver $Driver)
     $Terminal.SetHighlights($rules)
 }
 
@@ -638,7 +638,7 @@ function Update-PSTermHighlights {
         $look = Get-PSTermTerminalLook -Store $State.Store -Profile $profile -Settings $settings
         $tab.Control.Palette = Get-PSTermLookPalette -Look $look
         $tab.Control.Invalidate()
-        Set-PSTermTerminalHighlights -State $State -Terminal $tab.Control -On $look.Highlight
+        Set-PSTermTerminalHighlights -State $State -Terminal $tab.Control -On $look.Highlight -Driver ([string]$profile.devicePreset)
     }
 }
 

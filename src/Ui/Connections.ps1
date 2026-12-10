@@ -91,7 +91,7 @@ function New-PSTermSessionTab {
     $terminal.KeyMap = New-PSTermKeyEncoder -Profile $Profile
     $terminal.CtrlCAbort = $(if ($Profile.terminal.PSObject.Properties['ctrlCAbort']) { [bool]$Profile.terminal.ctrlCAbort } else { $true })
     $terminal.SetFont((New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)))
-    Set-PSTermTerminalHighlights -State $State -Terminal $terminal -On $look.Highlight
+    Set-PSTermTerminalHighlights -State $State -Terminal $terminal -On $look.Highlight -Driver ([string]$Profile.devicePreset)
     $terminal.FixedColumns = [int]$look.Columns
     Set-PSTermMouseOptions -State $State -Terminal $terminal
 

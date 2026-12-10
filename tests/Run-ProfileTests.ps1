@@ -1320,6 +1320,40 @@ Test-Case 'the Cisco highlight preset compiles, has colours for both themes, and
     }
 }
 
+Test-Case 'each kind of device has rules: counters that are not zero get a red or orange background' {
+    $paint = {
+        param([string]$driver, [string]$text, [bool]$dark = $true)
+        $rules = [PSTerm.Render.HighlightRule[]]@(ConvertTo-PSTermHighlightRule -Dark $dark -Rule @(Get-PSTermHighlightPreset -Dark $dark -Driver $driver))
+        $h = New-Object PSTerm.Render.Highlighter(,$rules)
+        if (@($h.Errors).Count) { throw "$driver : $(@($h.Errors) -join '; ')" }
+        $map = New-Object 'int[]' ($text.Length + 1)
+        if (-not $h.Map($text, $map)) { return 'none' }
+        $rule = $h.Rule(@($map | Where-Object { $_ -ge 0 })[0])
+        $(if (-not $rule.Back.IsEmpty) { if ($rule.Back.R -gt 200 -and $rule.Back.G -gt 120) { 'orange' } else { 'red' } } else { 'text' })
+    }
+    foreach ($driver in '', 'cisco-ios', 'cisco-nxos', 'cisco-asa', 'arista-eos', 'juniper-junos', 'vyos') {
+        foreach ($dark in $true, $false) { [void](& $paint $driver 'x' $dark) }
+    }
+    Assert-Equal 'red' (& $paint '' '     12 input errors, 3 CRC, 0 frame, 0 overrun, 0 ignored')
+    Assert-Equal 'none' (& $paint '' '     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored')
+    Assert-Equal 'orange' (& $paint '' '  Input queue: 0/375/12/0 (size/max/drops/flushes); Total output drops: 0')
+    Assert-Equal 'orange' (& $paint '' '  Input queue: 0/375/0/0 (size/max/drops/flushes); Total output drops: 731')
+    Assert-Equal 'orange' (& $paint '' '     5 interface resets')
+    Assert-Equal 'orange' (& $paint '' '  Half-duplex, 100Mb/s, media type is 10/100/1000BaseTX' $false)
+    Assert-Equal 'red' (& $paint '' 'Gi1/0/7   printer   err-disabled 10   auto   auto 10/100/1000BaseTX')
+    Assert-Equal 'text' (& $paint '' 'GigabitEthernet1/0/1 is up, line protocol is up (connected)')
+    Assert-Equal 'red' (& $paint 'cisco-nxos' '    3 input error  0 short frame  0 overrun   0 underrun  0 ignored')
+    Assert-Equal 'orange' (& $paint 'arista-eos' '     0 input errors, 0 CRC, 0 alignment, 0 symbol, 44 input discards')
+    Assert-Equal 'red' (& $paint 'juniper-junos' '    Errors: 0, Drops: 0, Framing errors: 9, Runts: 0, Policed discards: 0')
+    Assert-Equal 'orange' (& $paint 'juniper-junos' '    Errors: 0, Drops: 15, Framing errors: 0, Runts: 0')
+    Assert-Equal 'none' (& $paint 'juniper-junos' '    Errors: 0, Drops: 0, Framing errors: 0, Runts: 0, Policed discards: 0')
+    Assert-Equal 'orange' (& $paint 'vyos' '    RX errors 0 dropped 12 overrun 0 mcast 0')
+
+    $own = [pscustomobject]@{ pattern = 'BLK'; style = 'warning' }
+    $made = @(ConvertTo-PSTermHighlightRule -Rule @($own) -Dark $false)[0]
+    Assert-True (-not $made.Back.IsEmpty) 'a style in highlights.json gave no background'
+}
+
 Test-Case 'highlighting is off unless it is switched on, your own rules come first, and bad colours are dropped' {
     $r = Join-Path $sandbox 'hl'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
     $s = New-PSTermDefaultSettings
