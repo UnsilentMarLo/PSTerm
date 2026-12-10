@@ -433,6 +433,7 @@ function Set-PSTermTabStripTheme {
     $Strip.ConnectedColor      = $Theme.Success
     $Strip.DisconnectedColor   = $Theme.TextMuted
     $Strip.FailedColor         = $Theme.Danger
+    $Strip.ActivityColor       = $(if ($Theme.Mode -eq 'Dark') { [System.Drawing.Color]::FromArgb(255, 176, 32) } else { [System.Drawing.Color]::FromArgb(222, 128, 0) })
     $Strip.Invalidate()
 }
 

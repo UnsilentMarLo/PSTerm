@@ -23,16 +23,40 @@ function Update-PSTermTabActivity {
         # A timer tick must never throw: skip anything that is not a complete tab.
         if (-not $tab -or -not $tab.PSObject.Properties['Control'] -or -not $tab.Control -or -not $tab.PSObject.Properties['Item'] -or -not $tab.PSObject.Properties['SeenBytes']) { continue }
         $bytes = [long]$tab.Control.BytesFed
+        $busy = $false
         if ($tab.Item -eq $selected) {
             $tab.SeenBytes = $bytes
             if ($tab.Item.Activity) { $tab.Item.Activity = $false; $changed = $true }
         }
         elseif ($bytes -ne $tab.SeenBytes) {
             $tab.SeenBytes = $bytes
+            $busy = $true
             if (-not $tab.Item.Activity) { $tab.Item.Activity = $true; $changed = $true }
         }
+        # The light flickers while output keeps coming and stays on, dimmer, once it stops.
+        if ($tab.Item.Busy -ne $busy) { $tab.Item.Busy = $busy; $changed = $true }
     }
-    if ($changed) { $State.TabStrip.Invalidate() }
+    if ($changed) {
+        $State.TabStrip.Invalidate()
+        Update-PSTermWindowTitle -State $State
+    }
+}
+
+function Get-PSTermActivityCount {
+    <# How many tabs have printed something nobody has looked at yet. #>
+    param([Parameter(Mandatory)]$State)
+    @($State.Tabs | Where-Object { $_ -and $_.PSObject.Properties['Item'] -and $_.Item -and $_.Item.Activity }).Count
+}
+
+function Update-PSTermWindowTitle {
+    <# Put the number of tabs with unseen output in front of the window title, as "(2) ...", where the taskbar shows it. #>
+    param([Parameter(Mandatory)]$State)
+    $form = $(if ($State -is [System.Collections.IDictionary]) { $State['Form'] } elseif ($State.PSObject.Properties['Form']) { $State.Form } else { $null })
+    if (-not $form) { return }
+    $plain = $form.Text -replace '^\(\d+\) ', ''
+    $count = Get-PSTermActivityCount -State $State
+    $text = $(if ($count -gt 0) { "($count) $plain" } else { $plain })
+    if ($form.Text -ne $text) { $form.Text = $text }
 }
 
 function Complete-PSTermTab {

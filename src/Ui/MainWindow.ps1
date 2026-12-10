@@ -868,6 +868,7 @@ function Update-PSTermStatus {
     if (-not $tab) {
         $State.StatusRight.Text = ''
         $State.Form.Text = 'PSTerm'
+        Update-PSTermWindowTitle -State $State
         return
     }
 
@@ -883,6 +884,7 @@ function Update-PSTermStatus {
 
     $title = if ($tab.RemoteTitle) { "$($tab.Item.Title)  -  $($tab.RemoteTitle)" } else { $tab.Item.Title }
     $State.Form.Text = "$title - PSTerm"
+    Update-PSTermWindowTitle -State $State
 }
 
 # =============================================================================

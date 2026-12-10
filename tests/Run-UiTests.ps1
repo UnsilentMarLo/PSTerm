@@ -847,9 +847,19 @@ try {
             $b.Feed("link flapped`r`n")
             Update-PSTermTabActivity -State $fake
             Assert-True $tabs[1].Item.Activity 'the background tab was not marked'
+            Assert-True $tabs[1].Item.Busy 'the light was not lit while output arrived'
             Assert-True (-not $tabs[0].Item.Activity) 'the front tab was marked'
             Update-PSTermTabActivity -State $fake
             Assert-True $tabs[1].Item.Activity 'the mark was dropped without anyone looking'
+            Assert-True (-not $tabs[1].Item.Busy) 'the light stayed lit with nothing arriving'
+            Assert-Equal 1 (Get-PSTermActivityCount -State $fake)
+            $titled = [pscustomobject]@{ TabStrip = $strip; Tabs = $tabs; Form = (New-Object System.Windows.Forms.Form) }
+            $titled.Form.Text = 'sw1 - PSTerm'
+            Update-PSTermWindowTitle -State $titled
+            Assert-Equal '(1) sw1 - PSTerm' $titled.Form.Text
+            Update-PSTermWindowTitle -State $titled
+            Assert-Equal '(1) sw1 - PSTerm' $titled.Form.Text 'counted twice'
+            $titled.Form.Dispose()
             $strip.SelectedIndex = 1
             Update-PSTermTabActivity -State $fake
             Assert-True (-not $tabs[1].Item.Activity) 'the mark stayed after the tab came to the front'
