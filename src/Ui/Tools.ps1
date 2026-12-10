@@ -1779,6 +1779,8 @@ function Show-PSTermSettings {
         -Tip 'Shows each COM port that appears under Detected serial ports so a console cable can be opened with a double-click. Nothing is saved.'
     $baud = Add-PSTermField $general 'Detected port speed' (New-PSTermComboField -Items @('1200','2400','4800','9600','19200','38400','57600','115200') -Value ([string]$settings.detectedPortBaud) -Editable) $theme -Tips $shell.Tips `
         -Tip 'The baud rate used when a detected port is opened. Cisco consoles use 9600.'
+    $dnsDomain = Add-PSTermField $general 'DNS domain' (New-PSTermTextField ([string]$settings.dnsDomain)) $theme -Tips $shell.Tips `
+        -Tip 'Added to short host names (sw1 becomes sw1.corp.example) when connecting and when checking names in DNS, for connections and folders that set no domain of their own. Empty: Windows'' own DNS search list.'
     $reopen = Add-PSTermField $general '' (New-PSTermCheckField 'Open the sessions again that were open when PSTerm closed' ([bool]$settings.reopenSessions)) $theme -Tips $shell.Tips `
         -Tip 'PSTerm remembers which tabs were open when you close it, and connects them again at the next start. Passwords are not kept with them.'
     $updates = Add-PSTermField $general '' (New-PSTermCheckField 'Check for a new version once a day' ([bool]$settings.checkForUpdates)) $theme -Tips $shell.Tips `
@@ -1984,6 +1986,7 @@ function Show-PSTermSettings {
         $chosen.RightClick = [string]@($clickChoices.Keys)[[Math]::Max(0, $rightClick.SelectedIndex)]
         $width = ConvertTo-PSTermColumns -Text $columns.Text
         $chosen.Columns = $(if ($width -gt 0) { [string]$width } else { 'Fit' })
+        $chosen.Dns = $dnsDomain.Text.Trim().Trim('.')
     }.GetNewClosure())
 
     if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
@@ -1997,6 +2000,7 @@ function Show-PSTermSettings {
     $settings.highlightKeywords = $highlight.Checked
     $settings.checkForUpdates = $updates.Checked
     $settings.reopenSessions = $reopen.Checked
+    $settings.dnsDomain = $chosen.Dns
     $settings.rightClick = $chosen.RightClick
     $settings.copyOnSelect = $copySelect.Checked
     $settings.terminalColumns = $chosen.Columns

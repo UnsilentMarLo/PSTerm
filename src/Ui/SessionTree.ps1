@@ -433,6 +433,10 @@ function Show-PSTermTreeContext {
             if ($profile.type -in @('SSH', 'Telnet')) { Add-PSTermConnectAsMenu -Menu $menu -State $State -Profile $profile }
             [void](Add-PSTermMenuItem $menu 'Edit...' { Invoke-PSTermEditSelected -State $State -ProfileId $id }.GetNewClosure() 'Change this connection''s settings.')
             [void](Add-PSTermMenuItem $menu 'Duplicate' { Invoke-PSTermDuplicateProfile -State $State -Id $id }.GetNewClosure() 'Make a copy of this connection (without its password).')
+            if ($profile.type -in @('SSH', 'Telnet')) {
+                $one = $profile
+                [void](Add-PSTermMenuItem $menu 'Check name in DNS...' { Invoke-PSTermDnsCheck -State $State -Profiles @($one) }.GetNewClosure() 'Look this connection up in DNS: its name for its address, or the address for its name.')
+            }
             [void]$menu.Items.Add('-')
             [void](Add-PSTermMenuItem $menu $(if ($pinned) { 'Unpin' } else { 'Pin to top' }) { Switch-PSTermPinned -State $State -Id $id }.GetNewClosure() 'Keep this connection in the Pinned list at the top.')
 
@@ -462,6 +466,7 @@ function Show-PSTermTreeContext {
             [void]$menu.Items.Add('-')
             [void](Add-PSTermMenuItem $menu 'Folder settings...' { [void](Invoke-PSTermEditProfile -State $State -FolderMode -FolderPath $path) }.GetNewClosure() 'The settings every new connection in this folder starts with: user, password, ports, terminal, logging, auto-enable. Connections here and in subfolders use its user and password when nothing nearer sets them, and its automatic host key acceptance.')
             [void](Add-PSTermMenuItem $menu 'Rename...' { Invoke-PSTermRenameFolder -State $State -Path $path }.GetNewClosure() 'Rename the folder (F2).')
+            [void](Add-PSTermMenuItem $menu 'Check names in DNS...' { Invoke-PSTermDnsCheck -State $State -Folder $path }.GetNewClosure() 'Look up the connections in this folder and its subfolders in DNS: offers the names DNS gives their addresses, new addresses for names that moved, and lists names DNS does not know. Uses the folder''s DNS domain.')
             $node = $Node
             [void](Add-PSTermMenuItem $menu $(if ($Node.IsExpanded) { 'Collapse' } else { 'Expand' }) { if ($node.IsExpanded) { $node.Collapse($true) } else { $node.Expand() } }.GetNewClosure())
             [void](Add-PSTermMenuItem $menu 'Collapse all folders' { Set-PSTermAllFolders -State $State -Folded $true }.GetNewClosure() 'Fold every folder in the list.')

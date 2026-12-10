@@ -381,14 +381,87 @@ function Test-PSTermHostKeyTrust {
 function Get-PSTermConnectProfile {
     <#
     .SYNOPSIS
-        The profile to connect with: the connection itself, or a copy with what it takes from its folders.
-        The copy is never saved.
+        The profile to connect with: the connection itself, or a copy with what it takes from its folders
+        (accepting host keys, the DNS domain for a short host name). The copy is never saved.
     #>
-    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile)
-    if ($Profile.type -ne 'SSH' -or $Profile.ssh.autoAcceptHostKey -or -not (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile)) { return $Profile }
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile, $Settings)
+
+    $trust = $Profile.type -eq 'SSH' -and -not $Profile.ssh.autoAcceptHostKey -and (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile)
+    $hostText = switch ($Profile.type) { 'SSH' { [string]$Profile.ssh.host } 'Telnet' { [string]$Profile.telnet.host } default { '' } }
+    $full = $hostText
+    if ($hostText) {
+        $domain = (Get-PSTermDnsDomain -Store $Store -Profile $Profile -Settings $Settings).Domain
+        $full = Get-PSTermDnsQueryName -Name $hostText -Domain $domain
+    }
+    if (-not $trust -and $full -eq $hostText) { return $Profile }
     $copy = Copy-PSTermObject -Value $Profile
-    $copy.ssh.autoAcceptHostKey = $true
+    if ($trust) { $copy.ssh.autoAcceptHostKey = $true }
+    if ($full -ne $hostText) { if ($copy.type -eq 'SSH') { $copy.ssh.host = $full } else { $copy.telnet.host = $full } }
     $copy
+}
+
+function Get-PSTermDnsDomain {
+    <#
+    .SYNOPSIS
+        The DNS domain of a connection: its own, else the nearest folder's, else the one in Settings.
+    .OUTPUTS
+        Domain ('' = none: Windows' own search list) and From (the folder it came from, or '').
+    #>
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile, $Settings)
+
+    $own = $(if ($Profile.PSObject.Properties['dnsDomain']) { ([string]$Profile.dnsDomain).Trim().Trim('.') } else { '' })
+    if ($own) { return [pscustomobject]@{ Domain = $own; From = '' } }
+    $current = Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path ([string]$Profile.folder))
+    while ($current) {
+        $record = Get-PSTermFolderRecord -Store $Store -Path $current
+        if ($record -and $record.defaults -and $record.defaults.PSObject.Properties['dnsDomain'] -and ([string]$record.defaults.dnsDomain).Trim()) {
+            return [pscustomobject]@{ Domain = ([string]$record.defaults.dnsDomain).Trim().Trim('.'); From = [string]$record.path }
+        }
+        $current = Get-PSTermParentFolder -Path $current
+    }
+    $global = $(if ($Settings -and $Settings.PSObject.Properties['dnsDomain']) { ([string]$Settings.dnsDomain).Trim().Trim('.') } else { '' })
+    [pscustomobject]@{ Domain = $global; From = '' }
+}
+
+function Get-PSTermDnsProposals {
+    <#
+    .SYNOPSIS
+        What a DNS check found, as changes to offer.
+    .DESCRIPTION
+        Each entry: Profile, Host (as set), Query (the name asked for, with the domain), Reverse (the short name
+        DNS gives the address, or ''), Forward (the address DNS gives the name, or '').
+        For a connection set to an address: its name differs from DNS's -> Rename; its own name (with the
+        domain) points somewhere else -> Address. For one set to a name that DNS does not know -> NotFound.
+    .OUTPUTS
+        Kind (Rename, Address, NotFound), Profile, From, To, Text.
+    #>
+    param([Parameter(Mandatory)][AllowEmptyCollection()]$Entries)
+
+    foreach ($e in @($Entries)) {
+        $name = [string]$e.Profile.name
+        if ([PSTerm.Automation.NameLookup]::LooksLikeAddress([string]$e.Host)) {
+            if ($e.Reverse -and $e.Reverse -ne $name) {
+                [pscustomobject]@{ Kind = 'Rename'; Profile = $e.Profile; From = $name; To = [string]$e.Reverse; Text = "$name  ->  $($e.Reverse)   ($($e.Host))" }
+            }
+            elseif ($e.Forward -and $e.Forward -ne $e.Host) {
+                [pscustomobject]@{ Kind = 'Address'; Profile = $e.Profile; From = [string]$e.Host; To = [string]$e.Forward; Text = "${name}:  $($e.Host)  ->  $($e.Forward)   ($($e.Query))" }
+            }
+            elseif (-not $e.Reverse -and -not $e.Forward) {
+                [pscustomobject]@{ Kind = 'NotFound'; Profile = $e.Profile; From = [string]$e.Host; To = ''; Text = "$name   ($($e.Host) has no name in DNS)" }
+            }
+        }
+        elseif (-not $e.Forward) {
+            [pscustomobject]@{ Kind = 'NotFound'; Profile = $e.Profile; From = [string]$e.Host; To = ''; Text = "$name   ($($e.Query) is not in DNS)" }
+        }
+    }
+}
+
+function Get-PSTermDnsQueryName {
+    <# A short host name with the domain added ("sw1" + "site.example"); an address, a name with a dot, or no domain: as it is. #>
+    param([string]$Name, [string]$Domain)
+    $Name = ([string]$Name).Trim()
+    if (-not $Name -or -not $Domain -or $Name.Contains('.') -or $Name.Contains(':') -or [PSTerm.Automation.NameLookup]::LooksLikeAddress($Name)) { return $Name }
+    "$Name.$($Domain.Trim().Trim('.'))"
 }
 
 # =============================================================================

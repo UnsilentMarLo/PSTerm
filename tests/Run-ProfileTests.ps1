@@ -725,6 +725,44 @@ Test-Case 'trusting new host keys follows the folder: connections already there 
     Assert-True ([object]::ReferenceEquals($p, (Get-PSTermConnectProfile -Store $store -Profile $p))) 'copied for nothing'
 }
 
+Test-Case 'a DNS domain comes from the connection, its folders or the settings, and completes a short host name' {
+    $store = New-TestStore
+    $site = Add-PSTermFolder -Store $store -Path 'Site A'
+    $site.defaults = New-PSTermProfile; $site.defaults.dnsDomain = 'site-a.example.'
+    [void](Add-PSTermFolder -Store $store -Path 'Site A/Floor 2')
+    $p = New-PSTermProfile -Name 'sw1' -Type SSH; $p.ssh.host = 'sw1'; $p.folder = 'Site A/Floor 2'
+    $settings = New-PSTermDefaultSettings; $settings.dnsDomain = 'corp.example'
+    $d = Get-PSTermDnsDomain -Store $store -Profile $p -Settings $settings
+    Assert-Equal 'site-a.example|Site A' "$($d.Domain)|$($d.From)"
+    Assert-Equal 'sw1.site-a.example' (Get-PSTermConnectProfile -Store $store -Profile $p -Settings $settings).ssh.host
+    Assert-Equal 'sw1' $p.ssh.host 'the saved connection was changed'
+    $p.dnsDomain = 'own.example'
+    Assert-Equal 'sw1.own.example' (Get-PSTermConnectProfile -Store $store -Profile $p -Settings $settings).ssh.host
+    $q = New-PSTermProfile -Name 'r1' -Type Telnet; $q.telnet.host = 'r1'
+    Assert-Equal 'r1.corp.example' (Get-PSTermConnectProfile -Store $store -Profile $q -Settings $settings).telnet.host
+    foreach ($as in '192.0.2.1', 'r1.other.example', '2001:db8::1') {
+        $q.telnet.host = $as
+        Assert-True ([object]::ReferenceEquals($q, (Get-PSTermConnectProfile -Store $store -Profile $q -Settings $settings))) "changed $as"
+    }
+    $settings.dnsDomain = ''; $q.telnet.host = 'r1'
+    Assert-True ([object]::ReferenceEquals($q, (Get-PSTermConnectProfile -Store $store -Profile $q -Settings $settings))) 'no domain, yet copied'
+}
+
+Test-Case 'a DNS check offers renames and new addresses, and lists names DNS does not know' {
+    $mk = { param($name, $h) $x = New-PSTermProfile -Name $name -Type SSH; $x.ssh.host = $h; $x }
+    $entries = @(
+        [pscustomobject]@{ Profile = (& $mk '192.0.2.1' '192.0.2.1'); Host = '192.0.2.1'; Query = ''; Reverse = 'core-sw1'; Forward = '' }
+        [pscustomobject]@{ Profile = (& $mk 'CORE-SW2' '192.0.2.2'); Host = '192.0.2.2'; Query = 'CORE-SW2.x'; Reverse = 'core-sw2'; Forward = '192.0.2.2' }
+        [pscustomobject]@{ Profile = (& $mk 'edge1' '192.0.2.3'); Host = '192.0.2.3'; Query = 'edge1.x'; Reverse = ''; Forward = '192.0.2.30' }
+        [pscustomobject]@{ Profile = (& $mk 'gone' 'gone'); Host = 'gone'; Query = 'gone.x'; Reverse = ''; Forward = '' }
+        [pscustomobject]@{ Profile = (& $mk 'fine' 'fine'); Host = 'fine'; Query = 'fine.x'; Reverse = ''; Forward = '192.0.2.9' }
+        [pscustomobject]@{ Profile = (& $mk 'Lab box' '192.0.2.4'); Host = '192.0.2.4'; Query = ''; Reverse = ''; Forward = '' }
+    )
+    $found = @(Get-PSTermDnsProposals -Entries $entries)
+    Assert-Equal 'Rename:192.0.2.1>core-sw1|Address:edge1>192.0.2.30|NotFound:gone|NotFound:Lab box' (($found | ForEach-Object { "$($_.Kind):$($_.Profile.name)$(if ($_.To) { '>' + $_.To })" }) -join '|')
+    Assert-Equal 0 @(Get-PSTermDnsProposals -Entries @()).Count
+}
+
 Test-Case 'a new connection also takes the device kind and automatic reconnection from its folder' {
     $store = New-TestStore
     $rec = Add-PSTermFolder -Store $store -Path 'Edge'

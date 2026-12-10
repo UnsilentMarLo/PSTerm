@@ -153,6 +153,8 @@ function New-PSTermDefaultSettings {
         reopenSessions   = $false
         # Those sessions, in tab order: @{ id } for a saved connection, @{ profileJson } for one typed in.
         lastSessions     = @()
+        # DNS domain for short host names, for connections and folders that set none. '' = Windows' own search list.
+        dnsDomain        = ''
     }
 }
 

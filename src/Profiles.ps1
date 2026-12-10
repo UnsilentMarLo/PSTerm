@@ -49,6 +49,10 @@ function New-PSTermProfile {
         # connection"): the name is replaced by the device's own once it is known.
         autoName = $false
 
+        # DNS domain for short host names ("sw1" -> "sw1.site.example") and name checks: '' = the folder's, else
+        # the one in Settings, else Windows' own search list.
+        dnsDomain = ''
+
         # Tab marking: '' or one of Red, Orange, Yellow, Green, Blue, Purple, Grey.
         mark = ''
 

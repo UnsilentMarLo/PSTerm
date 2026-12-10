@@ -303,9 +303,13 @@ function Start-PSTermConnection {
     # An unknown host key is asked about in a dialog, before the session exists, so
     # the question never lands in the middle of a login in the terminal.
     if (-not (Test-PSTermHostKeyTrust -Store $State.Store -Profile $profile) -and -not $profile.ssh.proxyJump) {
-        $Tab.Control.Feed("`r`n  Checking the host key of $($profile.ssh.host)...`r`n")
-        Set-PSTermStatusMessage -State $State -Message "Checking the host key of $($profile.ssh.host)..."
-        $probe = [PSTerm.Automation.HostKeyProbe]::Start((New-PSTermSshOptions -Profile $profile -User $user))
+        # The host as ssh will be given it: a short name with the folder's DNS domain added.
+        $hostName = [string](Get-PSTermConnectProfile -Store $State.Store -Profile $profile -Settings (Import-PSTermSettings -Root $State.Root)).ssh.host
+        $Tab.Control.Feed("`r`n  Checking the host key of $hostName...`r`n")
+        Set-PSTermStatusMessage -State $State -Message "Checking the host key of $hostName..."
+        $probeProfile = Copy-PSTermObject -Value $profile
+        $probeProfile.ssh.host = $hostName
+        $probe = [PSTerm.Automation.HostKeyProbe]::Start((New-PSTermSshOptions -Profile $probeProfile -User $user))
         $Tab.Probe = $probe
 
         $timer = New-Object System.Windows.Forms.Timer
@@ -317,14 +321,14 @@ function Start-PSTermConnection {
 
             $keys = @($probe.Keys)
             if (-not $probe.Known -and $keys.Count -gt 0) {
-                $decision = Show-PSTermHostKeyDialog -State $State -HostName ([string]$profile.ssh.host) -Keys $keys
+                $decision = Show-PSTermHostKeyDialog -State $State -HostName $hostName -Keys $keys
                 if ($decision -eq 'Reject') {
-                    Stop-PSTermConnectionAttempt -State $State -Tab $Tab -Message "Not connected: the host key of $($profile.ssh.host) was not trusted."
+                    Stop-PSTermConnectionAttempt -State $State -Tab $Tab -Message "Not connected: the host key of $hostName was not trusted."
                     return
                 }
                 # The window is painted again before the connection is set up, so the answered question
                 # does not seem to hang there while ssh is being started.
-                Set-PSTermStatusMessage -State $State -Message "Connecting to $($profile.ssh.host)..."
+                Set-PSTermStatusMessage -State $State -Message "Connecting to $hostName..."
                 $State.Form.Refresh()
                 [PSTerm.Automation.HostKeyProbe]::Trust($probe)
                 if ($decision -eq 'Always') {
@@ -388,7 +392,7 @@ function Complete-PSTermConnection {
     $item = $Tab.Item
 
     try {
-        $backend = New-PSTermBackend -Profile (Get-PSTermConnectProfile -Store $State.Store -Profile $Profile) -Cols $terminal.Cols -Rows $terminal.Rows -User $Tab.User
+        $backend = New-PSTermBackend -Profile (Get-PSTermConnectProfile -Store $State.Store -Profile $Profile -Settings (Import-PSTermSettings -Root $State.Root)) -Cols $terminal.Cols -Rows $terminal.Rows -User $Tab.User
         if ($Tab.AutoPort) { $backend.Settings.FollowNewPort = $true }
         $Tab.Backend = $backend
 

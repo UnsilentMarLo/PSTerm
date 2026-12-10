@@ -248,6 +248,7 @@ function Get-PSTermEditorValues {
         termScheme = $(if ($p.terminal.scheme) { [string]$p.terminal.scheme } elseif ($p.terminal.theme -eq 'Light') { 'Light' } else { '(default)' })
         termFore = [string]$p.terminal.foreground; termBack = [string]$p.terminal.background; termCursor = [string]$p.terminal.cursor
         termHighlight = $(if ($p.terminal.highlight) { [string]$p.terminal.highlight } else { '(default)' })
+        dnsDomain = $(if ($p.PSObject.Properties['dnsDomain']) { [string]$p.dnsDomain } else { '' })
         termColumns = $(if (-not $p.terminal.PSObject.Properties['columns'] -or -not $p.terminal.columns) { '(default)' } elseif ($p.terminal.columns -eq 'Fit') { 'Fit the window' } else { [string]$p.terminal.columns })
         termFont = [string]$p.terminal.fontFamily; termFontSize = [string]$p.terminal.fontSize
         termScrollback = [string]$p.terminal.scrollback; termAltEscape = [string][bool]$p.terminal.altSendsEscape
@@ -380,7 +381,7 @@ function Update-PSTermFolderMarks {
         # Values a new connection copies from the folder. Only what the folder's settings actually set counts.
         $theirs = if ($defaults) { Get-PSTermEditorValues -Profile $defaults -Store $store -DriverList $Marks.DriverList } else { $null }
         $followedFolder = ''
-        foreach ($key in @($Marks.Fields.Keys | Where-Object { $_ -notin @('termScheme', 'termFore', 'termBack', 'termCursor', 'termHighlight', 'termColumns') })) {
+        foreach ($key in @($Marks.Fields.Keys | Where-Object { $_ -notin @('termScheme', 'termFore', 'termBack', 'termCursor', 'termHighlight', 'termColumns', 'dnsDomain') })) {
             $same = $false
             if ($theirs -and [string]$theirs[$key] -cne [string]$Marks.Factory[$key]) { $same = (Get-PSTermEditorText -Control $Marks.Fields[$key][1]) -ceq [string]$theirs[$key] }
             Set-PSTermFolderMark -Marks $Marks -Key $key -Folder $(if ($same) { $settingsPath } else { '' })
@@ -394,6 +395,15 @@ function Update-PSTermFolderMarks {
             $unset = (Get-PSTermEditorText -Control $Marks.Fields[$pair[0]][1]) -ceq $pair[2]
             $folder = $(if ($unset -and $followed.ContainsKey($pair[1])) { [string]$followed[$pair[1]] } else { '' })
             Set-PSTermFolderMark -Marks $Marks -Key $pair[0] -Live -Folder $folder
+            if ($folder) { $followedFolder = $folder }
+        }
+
+        # The DNS domain follows the folders while the connection sets none.
+        if ($Marks.Fields.ContainsKey('dnsDomain')) {
+            $unset = -not (Get-PSTermEditorText -Control $Marks.Fields['dnsDomain'][1]).Trim()
+            $dns = Get-PSTermDnsDomain -Store $store -Profile $nothing
+            $folder = $(if ($unset -and $dns.From) { [string]$dns.From } else { '' })
+            Set-PSTermFolderMark -Marks $Marks -Key 'dnsDomain' -Live -Folder $folder
             if ($folder) { $followedFolder = $folder }
         }
 
@@ -521,6 +531,7 @@ function Invoke-PSTermEditProfile {
     $currentPreset = Get-PSTermProfilePreset -Profile $Profile
     $currentLabel = [string](@($driverList | Where-Object { $_.Name -eq $currentPreset } | Select-Object -First 1 | ForEach-Object { $_.Description }))
     $presetBox = Add-PSTermField $general 'Device' (New-PSTermComboField -Items $presetLabels -Value $currentLabel) $theme -Tip 'The kind of device this is. Plugins, rollouts and scripts use it to know the prompts, the pager and the commands to save or to undo a change. Cisco IOS / IOS XE is the default.'
+    $dnsBox = Add-PSTermField $general 'DNS domain' (New-PSTermTextField ([string]$(if ($Profile.PSObject.Properties['dnsDomain']) { $Profile.dnsDomain } else { '' }))) $theme -Tip 'Added to a short host name when connecting and when checking names: host sw1 with domain site.example connects to sw1.site.example. Empty: the folder''s domain, else the one in Settings, else Windows'' own DNS search list. Set it on a folder to give all its connections their site''s domain.'
 
     # ---- per-transport panels ------------------------------------------
     $sshGrid = New-PSTermFieldGrid
@@ -848,7 +859,7 @@ function Invoke-PSTermEditProfile {
     }
 
     $markFields = @{
-        type = @($general, $typeBox); device = @($general, $presetBox)
+        type = @($general, $typeBox); device = @($general, $presetBox); dnsDomain = @($general, $dnsBox)
         sshPort = @($sshGrid, $sshPort); sshKey = @($sshGrid, $sshKeyRow); sshJump = @($sshGrid, $sshJump); sshKeepAlive = @($sshGrid, $sshKeepAlive)
         sshAgent = @($sshGrid, $sshAgent); sshCompress = @($sshGrid, $sshCompress); sshLegacy = @($sshGrid, $sshLegacy); sshReconnect = @($sshGrid, $sshReconnect)
         telnetPort = @($telnetGrid, $telnetPort); telnetType = @($telnetGrid, $telnetType); telnetNeg = @($telnetGrid, $telnetNeg)
@@ -969,6 +980,7 @@ function Invoke-PSTermEditProfile {
     $Profile.type = [string]$typeBox.SelectedItem
     $pickedPreset = [string](@($driverList | Where-Object { $_.Description -eq [string]$presetBox.SelectedItem } | Select-Object -First 1 | ForEach-Object { $_.Name }))
     $Profile | Add-Member -NotePropertyName devicePreset -NotePropertyValue $(if ($pickedPreset -and $pickedPreset -ne 'cisco-ios') { $pickedPreset } else { '' }) -Force
+    $Profile | Add-Member -NotePropertyName dnsDomain -NotePropertyValue ($dnsBox.Text.Trim().Trim('.')) -Force
     $Profile.autoReconnect = $(if ($Profile.type -eq 'SSH') { [bool]$sshReconnect.Checked } elseif ($Profile.type -eq 'Telnet') { [bool]$telnetReconnect.Checked } else { $false })
 
     $Profile.ssh.host = $sshHost.Text.Trim()
