@@ -1769,6 +1769,21 @@ function Show-PSTermSettings {
     $paceLines = Add-PSTermField $terminal 'Paste in blocks of' (New-PSTermComboField -Items $blockChoices -Value $blockCurrent) $theme -Tips $shell.Tips `
         -Tip 'How many lines go out together before PSTerm waits for the device. Line by line is the safest and slowest; larger blocks are quicker. Only used when paced paste is on.'
 
+    & $addHeading $terminal 'Mouse and size'
+    $clickChoices = [ordered]@{
+        CopyOrPaste  = 'Copy the selection, or paste'
+        CopyAndPaste = 'Copy the selection and paste it in'
+        Paste        = 'Paste'
+        Menu         = 'Show a menu'
+    }
+    $rightClick = Add-PSTermField $terminal 'Right click' (New-PSTermComboField -Items @($clickChoices.Values) -Value $(if ($clickChoices.Contains([string]$settings.rightClick)) { $clickChoices[[string]$settings.rightClick] } else { $clickChoices.CopyOrPaste })) $theme -Tips $shell.Tips `
+        -Tip 'Copy the selection, or paste: as in Windows Terminal - with text selected a right click copies it, without, it pastes. Copy the selection and paste it in: as in PuTTY or SecureCRT, the selected text is typed straight into the terminal. Paste: always paste. Show a menu: Copy, Paste, Select all, Find and more.'
+    $copySelect = Add-PSTermField $terminal '' (New-PSTermCheckField 'Copy text as soon as it is selected' ([bool]$settings.copyOnSelect)) $theme -Tips $shell.Tips `
+        -Tip 'Puts the selected text on the clipboard when you let go of the mouse button, without Ctrl+C.'
+    $widthChoices = @('Fit the window', '80', '132', '160', '200', '250')
+    $columns = Add-PSTermField $terminal 'Width (columns)' (New-PSTermComboField -Items $widthChoices -Value $(if ((ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) -gt 0) { [string](ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) } else { 'Fit the window' }) -Editable) $theme -Tips $shell.Tips `
+        -Tip 'How many columns the device is told the terminal has, for connections and folders that set none. Fit the window: as many as fit, changing with the window. A number (20 to 1000) keeps long lines from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways.'
+
     # Every colour box on both colour pages, by its settings key.
     $rows = [ordered]@{}
     $addColour = {
@@ -1914,6 +1929,9 @@ function Show-PSTermSettings {
         $chosen.PaceLines = [int]$paceLines.SelectedIndex
         $chosen.Scheme = $(if ($scheme.SelectedIndex -gt 0) { [string]$scheme.SelectedItem } else { '' })
         $chosen.Baud = [string]$baud.Text
+        $chosen.RightClick = [string]@($clickChoices.Keys)[[Math]::Max(0, $rightClick.SelectedIndex)]
+        $width = ConvertTo-PSTermColumns -Text $columns.Text
+        $chosen.Columns = $(if ($width -gt 0) { [string]$width } else { 'Fit' })
     }.GetNewClosure())
 
     if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
@@ -1927,6 +1945,9 @@ function Show-PSTermSettings {
     $settings.highlightKeywords = $highlight.Checked
     $settings.checkForUpdates = $updates.Checked
     $settings.reopenSessions = $reopen.Checked
+    $settings.rightClick = $chosen.RightClick
+    $settings.copyOnSelect = $copySelect.Checked
+    $settings.terminalColumns = $chosen.Columns
     if (-not $reopen.Checked) { $settings.lastSessions = @() }
     if (-not $updates.Checked) { Show-PSTermUpdateNotice -State $State }
     $settings.pacePaste = $chosen.Pace
@@ -1940,6 +1961,7 @@ function Show-PSTermSettings {
     $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
     Apply-PSTermTheme -State $State
     Update-PSTermHighlights -State $State
+    Update-PSTermTerminalOptions -State $State
     Set-PSTermStatusMessage -State $State -Message 'Settings saved. The serial port setting applies the next time PSTerm starts.'
 
     # Last, because it reads everything again from the folder it moves to.

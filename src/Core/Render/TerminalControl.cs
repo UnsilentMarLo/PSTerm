@@ -39,6 +39,19 @@ using MouseMode = PSTerm.Vt.MouseMode;
 namespace PSTerm.Render
 {
     /// <summary>Raised when the visible grid size changes, so the backend can tell the host.</summary>
+    /// <summary>What a right click in the terminal does.</summary>
+    public enum RightClickAction
+    {
+        /// <summary>Copy the selection, or paste when nothing is selected (Windows Terminal).</summary>
+        CopyOrPaste,
+        /// <summary>Copy the selection and type it in straight away; paste when nothing is selected.</summary>
+        CopyAndPaste,
+        /// <summary>Always paste (PuTTY).</summary>
+        Paste,
+        /// <summary>Show a menu.</summary>
+        Menu
+    }
+
     public class TerminalResizeEventArgs : EventArgs
     {
         public int Cols;
@@ -748,8 +761,9 @@ namespace PSTerm.Render
             // while visible changed the column count the moment the first line
             // scrolled off, and shrinking the grid truncates every line on screen.
             int usableWidth = ClientSize.Width - (_scrollBar != null ? _scrollBar.Width : 0);
-            int cols = Math.Max(1, usableWidth / _cellWidth);
+            int cols = _fixedColumns > 0 ? _fixedColumns : Math.Max(1, usableWidth / _cellWidth);
             int rows = Math.Max(1, ClientSize.Height / _cellHeight);
+            ClampHorizontalOffset(cols, usableWidth);
 
             bool changed;
             lock (_sync)
@@ -766,6 +780,82 @@ namespace PSTerm.Render
             }
 
             UpdateScrollBar();
+        }
+
+        // ---- a fixed width -----------------------------------------------------------------
+        // With FixedColumns set the device is told that many columns whatever the window's width.
+        // A grid wider than the window scrolls sideways: Shift + wheel, the tilt wheel, or by
+        // following the cursor as it moves out of view.
+
+        private int _fixedColumns;
+        private int _hOffset;                // pixels scrolled to the right
+        private int _lastCursorX = -1;
+
+        /// <summary>Columns of the terminal, whatever the width of the window; 0 = as many as fit.</summary>
+        public int FixedColumns
+        {
+            get { return _fixedColumns; }
+            set
+            {
+                int v = Math.Max(0, Math.Min(1000, value));
+                if (v == _fixedColumns) return;
+                _fixedColumns = v;
+                _hOffset = 0;
+                DisposeBackBuffer();
+                RecalculateGrid();
+                _backBufferValid = false;
+                Invalidate();
+            }
+        }
+
+        /// <summary>How far the view is scrolled to the right, in pixels.</summary>
+        public int HorizontalOffset { get { return _hOffset; } }
+
+        private int UsableWidth { get { return ClientSize.Width - (_scrollBar != null ? _scrollBar.Width : 0); } }
+
+        private void ClampHorizontalOffset(int cols, int usableWidth)
+        {
+            int most = Math.Max(0, cols * _cellWidth - usableWidth);
+            if (_hOffset > most) _hOffset = most;
+            if (_hOffset < 0) _hOffset = 0;
+        }
+
+        /// <summary>Scroll the view sideways by a number of columns (positive: to the right).</summary>
+        public void ScrollColumns(int columns)
+        {
+            if (_term == null || _cellWidth <= 0) return;
+            int before = _hOffset;
+            _hOffset += columns * _cellWidth;
+            ClampHorizontalOffset(_term.Cols, UsableWidth);
+            if (_hOffset != before) Invalidate();
+        }
+
+        private void FollowCursorSideways()
+        {
+            if (_fixedColumns <= 0 || _term == null || _cellWidth <= 0) return;
+            int x;
+            lock (_sync) { x = _term.CursorX; }
+            if (x == _lastCursorX) return;
+            _lastCursorX = x;
+            int left = x * _cellWidth, width = UsableWidth;
+            int before = _hOffset;
+            if (left < _hOffset) _hOffset = Math.Max(0, left - width / 4);
+            else if (left + _cellWidth > _hOffset + width) _hOffset = left + _cellWidth - width + width / 4;
+            ClampHorizontalOffset(_term.Cols, width);
+            if (_hOffset != before) _backBufferValid = false;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_MOUSEHWHEEL = 0x020E;
+            if (m.Msg == WM_MOUSEHWHEEL && _fixedColumns > 0)
+            {
+                int delta = (short)((long)m.WParam >> 16);
+                ScrollColumns(delta > 0 ? 4 : -4);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         protected override void OnResize(EventArgs e)
@@ -885,6 +975,12 @@ namespace PSTerm.Render
                 return;
             }
 
+            if (_fixedColumns > 0 && (Control.ModifierKeys & System.Windows.Forms.Keys.Shift) != 0)
+            {
+                ScrollColumns(e.Delta > 0 ? -8 : 8);
+                return;
+            }
+
             int lines = SystemInformation.MouseWheelScrollLines;
             if (lines <= 0) lines = 3;
             ScrollLines(e.Delta > 0 ? lines : -lines);
@@ -912,6 +1008,7 @@ namespace PSTerm.Render
             // screen; none of those pass through the scroll bar, so it is brought
             // up to date here. Without this the bar never appeared on its own.
             UpdateScrollBar();
+            FollowCursorSideways();
 
             // Only the rows that changed need to reach the screen: blitting the whole back
             // buffer for one typed character is what made typing lag on a large window.
@@ -1030,11 +1127,14 @@ namespace PSTerm.Render
             int width = ClientSize.Width;
             int height = ClientSize.Height;
             if (width <= 0 || height <= 0) return;
+            // The whole grid is drawn; a part of it is shown when it is wider than the window.
+            int bufferWidth = Math.Max(width, _term.Cols * _cellWidth + (width - UsableWidth));
+            if (_fixedColumns <= 0) bufferWidth = width;
 
-            if (_backBuffer == null || _backWidth != width || _backHeight != height)
+            if (_backBuffer == null || _backWidth != bufferWidth || _backHeight != height)
             {
                 DisposeBackBuffer();
-                CreateBackBuffer(width, height);
+                CreateBackBuffer(bufferWidth, height);
                 _backBufferValid = false;
             }
 
@@ -1052,7 +1152,7 @@ namespace PSTerm.Render
             if (clip.Width > 0 && clip.Height > 0)
             {
                 IntPtr dest = e.Graphics.GetHdc();
-                try { Gdi.BitBlt(dest, clip.X, clip.Y, clip.Width, clip.Height, _backDc, clip.X, clip.Y, Gdi.SRCCOPY); }
+                try { Gdi.BitBlt(dest, clip.X, clip.Y, clip.Width, clip.Height, _backDc, clip.X + _hOffset, clip.Y, Gdi.SRCCOPY); }
                 finally { e.Graphics.ReleaseHdc(dest); }
             }
         }
@@ -1073,7 +1173,7 @@ namespace PSTerm.Render
                 int topAbs = historyCount + 0 - _scrollOffset;
 
                 if (full)
-                    g.FillRectangle(GetBrush(_palette.Background), 0, 0, ClientSize.Width, ClientSize.Height);
+                    g.FillRectangle(GetBrush(_palette.Background), 0, 0, _backWidth, _backHeight);
 
                 // The row the cursor was last drawn on must be repainted even when
                 // the model did not change there, or the block it left behind
@@ -1154,7 +1254,7 @@ namespace PSTerm.Render
 
             if (line == null)
             {
-                g.FillRectangle(GetBrush(_palette.Background), 0, y, ClientSize.Width, _cellHeight);
+                g.FillRectangle(GetBrush(_palette.Background), 0, y, _backWidth, _cellHeight);
                 return;
             }
 
@@ -1180,9 +1280,9 @@ namespace PSTerm.Render
 
             // Fill any pixels past the last column (window not an exact multiple).
             int gridRight = cols * _cellWidth;
-            if (gridRight < ClientSize.Width)
+            if (gridRight < _backWidth)
             {
-                g.FillRectangle(GetBrush(_palette.Background), gridRight, y, ClientSize.Width - gridRight, _cellHeight);
+                g.FillRectangle(GetBrush(_palette.Background), gridRight, y, _backWidth - gridRight, _cellHeight);
             }
 
             // Pass 2: glyph runs sharing font and colour.
@@ -1676,7 +1776,7 @@ namespace PSTerm.Render
 
         private bool TryHitTest(Point p, out int col, out int row)
         {
-            col = _cellWidth > 0 ? p.X / _cellWidth : 0;
+            col = _cellWidth > 0 ? (p.X + _hOffset) / _cellWidth : 0;
             row = _cellHeight > 0 ? p.Y / _cellHeight : 0;
             if (col < 0) col = 0;
             if (row < 0) row = 0;
@@ -1738,14 +1838,30 @@ namespace PSTerm.Render
             // through every branch and do nothing.
             if (e.Button == MouseButtons.Right)
             {
-                if (_hasSelection)
+                switch (RightClick)
                 {
-                    CopySelection();
-                    ClearSelection();
-                }
-                else
-                {
-                    PasteClipboard();
+                    case RightClickAction.Menu:
+                        EventHandler<MouseEventArgs> menu = MenuRequested;
+                        if (menu != null) menu(this, e);
+                        break;
+                    case RightClickAction.Paste:
+                        PasteClipboard();
+                        break;
+                    case RightClickAction.CopyAndPaste:
+                        // As in PuTTY and SecureCRT: the selection is copied and typed straight in.
+                        if (_hasSelection)
+                        {
+                            string text = GetSelectedText();
+                            CopySelection();
+                            ClearSelection();
+                            if (!string.IsNullOrEmpty(text)) PasteText(text);
+                        }
+                        else PasteClipboard();
+                        break;
+                    default:
+                        if (_hasSelection) { CopySelection(); ClearSelection(); }
+                        else PasteClipboard();
+                        break;
                 }
                 return;
             }
@@ -1833,6 +1949,12 @@ namespace PSTerm.Render
 
         /// <summary>Copy text to the clipboard as soon as a selection is made.</summary>
         public bool CopyOnSelect = true;
+
+        /// <summary>What a right click does.</summary>
+        public RightClickAction RightClick = RightClickAction.CopyOrPaste;
+
+        /// <summary>Raised for a right click when RightClick is Menu.</summary>
+        public event EventHandler<MouseEventArgs> MenuRequested;
 
         /// <summary>Characters treated as part of a word for double-click selection.</summary>
         public string WordCharacters = "_-.:/\\~?=&%+@#";

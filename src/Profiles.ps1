@@ -117,6 +117,8 @@ function New-PSTermProfile {
             cursor         = ''
             # Highlight keywords: '' (folder, else settings), 'On' or 'Off'.
             highlight      = ''
+            # Columns: '' (folder, else settings), 'Fit' (as many as the window holds), or a number.
+            columns        = ''
             encoding      = 'Utf8'
             scrollback    = 10000
             backspace     = 'Delete'

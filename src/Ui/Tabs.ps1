@@ -88,6 +88,55 @@ function Restore-PSTermLastSessions {
     }
 }
 
+function Set-PSTermMouseOptions {
+    <# What a right click and a selection do in a terminal, from the settings. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, $Settings)
+
+    if (-not $Settings) { $Settings = Import-PSTermSettings -Root $State.Root }
+    $Terminal.CopyOnSelect = [bool]$Settings.copyOnSelect
+    $action = [PSTerm.Render.RightClickAction]::CopyOrPaste
+    if (-not [Enum]::TryParse([string]$Settings.rightClick, $true, [ref]$action)) { $action = [PSTerm.Render.RightClickAction]::CopyOrPaste }
+    $Terminal.RightClick = $action
+    if (-not ($Terminal.PSObject.Properties['PSTermMenuWired'] -and $Terminal.PSTermMenuWired)) {
+        $Terminal | Add-Member -NotePropertyName PSTermMenuWired -NotePropertyValue $true -Force
+        $Terminal.Add_MenuRequested({ param($sender, $e) Show-PSTermTerminalMenu -State $State -Terminal $sender -Location $sender.PointToScreen($e.Location) }.GetNewClosure())
+    }
+}
+
+function Show-PSTermTerminalMenu {
+    <# The menu of a right click in the terminal, when Settings asks for a menu. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, [System.Drawing.Point]$Location)
+
+    $menu = New-PSTermMenu -Theme $State.Theme
+    $add = {
+        param([string]$Text, [scriptblock]$Do, [bool]$Enabled = $true)
+        $entry = $menu.Items.Add($Text)
+        $entry.Enabled = $Enabled
+        $entry.Add_Click($Do)
+    }
+    & $add 'Copy' { $Terminal.CopySelection(); $Terminal.ClearSelection() }.GetNewClosure() $Terminal.HasSelection
+    & $add 'Paste' { $Terminal.PasteClipboard() }.GetNewClosure() ([System.Windows.Forms.Clipboard]::ContainsText())
+    & $add 'Copy and paste' { $text = $Terminal.GetSelectedText(); $Terminal.CopySelection(); $Terminal.ClearSelection(); if ($text) { $Terminal.PasteText($text) } }.GetNewClosure() $Terminal.HasSelection
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    & $add 'Select all' { $Terminal.SelectAll() }.GetNewClosure()
+    & $add 'Find...' { Show-PSTermFind -State $State }.GetNewClosure()
+    & $add 'Clear scrollback' { $Terminal.ClearScrollback() }.GetNewClosure()
+    $menu.Add_Closed({ $Terminal.Focus() | Out-Null }.GetNewClosure())
+    $menu.Show($Location)
+}
+
+function Update-PSTermTerminalOptions {
+    <# After Settings is saved: what the open terminals take from it (mouse, width). #>
+    param([Parameter(Mandatory)]$State)
+    $settings = Import-PSTermSettings -Root $State.Root
+    foreach ($tab in @($State.Tabs)) {
+        if (-not $tab -or -not $tab.Control) { continue }
+        Set-PSTermMouseOptions -State $State -Terminal $tab.Control -Settings $settings
+        $look = Get-PSTermTerminalLook -Store $State.Store -Profile $tab.Profile -Settings $settings
+        $tab.Control.FixedColumns = [int]$look.Columns
+    }
+}
+
 function Get-PSTermActivityCount {
     <# How many tabs have printed something nobody has looked at yet. #>
     param([Parameter(Mandatory)]$State)

@@ -870,6 +870,87 @@ try {
         }
     }
 
+    Test-Case 'a fixed width tells the device that many columns and scrolls sideways; a folder''s width is inherited' {
+        $frm = New-Object System.Windows.Forms.Form
+        $frm.ClientSize = New-Object System.Drawing.Size(500, 300)
+        $term = New-Object PSTerm.Render.TerminalControl
+        $term.Dock = 'Fill'
+        $frm.Controls.Add($term)
+        try {
+            $frm.Show(); Pump 200
+            $fit = $term.Cols
+            $sizes = New-Object System.Collections.ArrayList
+            $term.Add_TerminalResized({ param($s, $e) [void]$sizes.Add($e.Cols) }.GetNewClosure())
+            $term.FixedColumns = 200; Pump 100
+            Assert-Equal 200 $term.Cols
+            Assert-True ($sizes -contains 200) 'the device was not told'
+            $term.ScrollColumns(10)
+            Assert-Equal (10 * $term.CellWidth) $term.HorizontalOffset
+            $term.ScrollColumns(10000)
+            Assert-True ($term.HorizontalOffset -le 200 * $term.CellWidth) 'scrolled past the end'
+            $term.ScrollColumns(-10000)
+            Assert-Equal 0 $term.HorizontalOffset
+            $term.FixedColumns = 0; Pump 100
+            Assert-Equal $fit $term.Cols 'back to fitting the window'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+
+        Assert-Equal 0 (ConvertTo-PSTermColumns -Text 'Fit')
+        Assert-Equal 132 (ConvertTo-PSTermColumns -Text ' 132 ')
+        Assert-Equal 0 (ConvertTo-PSTermColumns -Text '5')
+        $store = [pscustomobject]@{ profiles = @(); folders = @(); credentials = @() }
+        $record = Add-PSTermFolder -Store $store -Path 'Core'
+        $record.defaults = New-PSTermProfile
+        $record.defaults.terminal.columns = '132'
+        $p = New-PSTermProfile -Name 'x'; $p.folder = 'Core'
+        $settings = New-PSTermDefaultSettings
+        Assert-Equal 132 (Get-PSTermTerminalLook -Store $store -Profile $p -Settings $settings).Columns 'from the folder'
+        $p.terminal.columns = 'Fit'
+        Assert-Equal 0 (Get-PSTermTerminalLook -Store $store -Profile $p -Settings $settings).Columns 'the connection''s own'
+        $q = New-PSTermProfile -Name 'y'; $settings.terminalColumns = '160'
+        Assert-Equal 160 (Get-PSTermTerminalLook -Store $store -Profile $q -Settings $settings).Columns 'from the settings'
+    }
+
+    Test-Case 'a right click copies, pastes, does both or asks for a menu, as Settings says' {
+        $frm = New-Object System.Windows.Forms.Form
+        $frm.ClientSize = New-Object System.Drawing.Size(500, 300)
+        $term = New-Object PSTerm.Render.TerminalControl
+        $term.Dock = 'Fill'
+        $frm.Controls.Add($term)
+        $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+        $click = { [void][System.Windows.Forms.Control].GetMethod('OnMouseDown', $flags).Invoke($term, [object[]]@([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Right, 1, 10, 10, 0))) }
+        $sent = New-Object System.Collections.ArrayList
+        $menus = @{ Count = 0 }
+        $term.Add_Input({ param($s, $e) if ($e.IsPaste) { [void]$sent.Add($e.Text) } }.GetNewClosure())
+        $term.Add_MenuRequested({ $menus.Count++ }.GetNewClosure())
+        try {
+            $frm.Show(); Pump 200
+            $term.Feed('show version'); Pump 50
+            [System.Windows.Forms.Clipboard]::SetText('from the clipboard')
+
+            $term.RightClick = 'CopyAndPaste'
+            $term.SelectAll(); & $click
+            Assert-Equal 1 $sent.Count 'nothing was typed in'
+            Assert-True ($sent[0] -match 'show version') "typed: $($sent[0])"
+            Assert-True ([System.Windows.Forms.Clipboard]::GetText() -match 'show version') 'not copied'
+            Assert-True (-not $term.HasSelection) 'still selected'
+
+            $sent.Clear(); $term.RightClick = 'Paste'
+            $term.SelectAll(); & $click
+            Assert-True ($sent[0] -match 'show version') 'Paste did not paste the clipboard'
+
+            $sent.Clear(); $term.RightClick = 'CopyOrPaste'
+            $term.SelectAll(); & $click
+            Assert-Equal 0 $sent.Count 'copying also pasted'
+
+            $term.RightClick = 'Menu'
+            & $click
+            Assert-Equal 1 $menus.Count
+            Assert-Equal 0 $sent.Count 'the menu mode pasted'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+
     Test-Case 'a background tab that printed something is marked until it is looked at' {
         $strip = New-Object PSTerm.Render.TabStrip
         $a = New-Object PSTerm.Render.TerminalControl; $b = New-Object PSTerm.Render.TerminalControl

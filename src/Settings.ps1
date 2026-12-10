@@ -102,6 +102,10 @@ function New-PSTermDefaultSettings {
         fontSize         = 10.5
         scrollback       = 10000
         copyOnSelect     = $true
+        # A right click in the terminal: CopyOrPaste, CopyAndPaste, Paste or Menu.
+        rightClick       = 'CopyOrPaste'
+        # Columns of a terminal whose connection and folders set none: 'Fit' (the window), or a number.
+        terminalColumns  = 'Fit'
         confirmOnClose   = $true
         # Pasting several lines into a shell runs every one of them at once.
         confirmMultilinePaste = $true

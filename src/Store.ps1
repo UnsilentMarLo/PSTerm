@@ -283,6 +283,14 @@ function New-PSTermProfileInFolder {
 # What follows a folder
 # =============================================================================
 
+function ConvertTo-PSTermColumns {
+    <# A width as written in a connection or the settings ('Fit', '132', ...) as a number of columns; 0 = fit the window. #>
+    param([string]$Text)
+    $n = 0
+    if ([int]::TryParse(([string]$Text).Trim(), [ref]$n) -and $n -ge 20 -and $n -le 1000) { return $n }
+    0
+}
+
 function Get-PSTermTerminalLook {
     <#
     .SYNOPSIS
@@ -292,12 +300,13 @@ function Get-PSTermTerminalLook {
         up, then the settings. A place that picks a colour scheme ends the search for single colours: those
         from further away belong to another scheme.
     .OUTPUTS
-        Scheme, Foreground, Background, Cursor ('' = the scheme's), Highlight ($true/$false), and From:
+        Scheme, Foreground, Background, Cursor ('' = the scheme's), Highlight ($true/$false), Columns (0 = fit
+        the window), and From:
         for what a folder supplies, the attribute -> the folder's path.
     #>
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile, $Settings)
 
-    $look = @{ Scheme = ''; Foreground = ''; Background = ''; Cursor = ''; Highlight = '' }
+    $look = @{ Scheme = ''; Foreground = ''; Background = ''; Cursor = ''; Highlight = ''; Columns = '' }
     $from = @{}
     $schemeFound = $false
 
@@ -306,6 +315,7 @@ function Get-PSTermTerminalLook {
         if (-not $terminal) { return $schemeFound }
         $value = { param($name) if ($terminal.PSObject.Properties[$name]) { [string]$terminal.$name } else { '' } }
         if (-not $look.Highlight -and (& $value 'highlight')) { $look.Highlight = & $value 'highlight'; if ($folder) { $from.Highlight = $folder } }
+        if (-not $look.Columns -and (& $value 'columns')) { $look.Columns = & $value 'columns'; if ($folder) { $from.Columns = $folder } }
         if ($schemeFound) { return $true }
         foreach ($pair in @(@('Foreground', 'foreground'), @('Background', 'background'), @('Cursor', 'cursor'))) {
             if (-not $look[$pair[0]] -and (& $value $pair[1])) { $look[$pair[0]] = & $value $pair[1]; if ($folder) { $from[$pair[0]] = $folder } }
@@ -329,13 +339,15 @@ function Get-PSTermTerminalLook {
     if ($Settings) {
         $schemeFound = & $take ([pscustomobject]@{
                 scheme = $Settings.terminalScheme; foreground = $Settings.terminalForeground; background = $Settings.terminalBackground
-                cursor = $Settings.terminalCursor; highlight = $(if ($Settings.highlightKeywords) { 'On' } else { 'Off' }) }) ''
+                cursor = $Settings.terminalCursor; highlight = $(if ($Settings.highlightKeywords) { 'On' } else { 'Off' })
+                columns = $(if ($Settings.PSObject.Properties['terminalColumns']) { [string]$Settings.terminalColumns } else { '' }) }) ''
     }
 
     [pscustomobject]@{
         Scheme = $(if ($look.Scheme) { $look.Scheme } else { 'Dark' })
         Foreground = $look.Foreground; Background = $look.Background; Cursor = $look.Cursor
         Highlight = ($look.Highlight -eq 'On')
+        Columns = (ConvertTo-PSTermColumns -Text $look.Columns)
         From = $from
     }
 }

@@ -248,6 +248,7 @@ function Get-PSTermEditorValues {
         termScheme = $(if ($p.terminal.scheme) { [string]$p.terminal.scheme } elseif ($p.terminal.theme -eq 'Light') { 'Light' } else { '(default)' })
         termFore = [string]$p.terminal.foreground; termBack = [string]$p.terminal.background; termCursor = [string]$p.terminal.cursor
         termHighlight = $(if ($p.terminal.highlight) { [string]$p.terminal.highlight } else { '(default)' })
+        termColumns = $(if (-not $p.terminal.PSObject.Properties['columns'] -or -not $p.terminal.columns) { '(default)' } elseif ($p.terminal.columns -eq 'Fit') { 'Fit the window' } else { [string]$p.terminal.columns })
         termFont = [string]$p.terminal.fontFamily; termFontSize = [string]$p.terminal.fontSize
         termScrollback = [string]$p.terminal.scrollback; termAltEscape = [string][bool]$p.terminal.altSendsEscape
         termCtrlC = [string][bool]$p.terminal.ctrlCAbort
@@ -379,7 +380,7 @@ function Update-PSTermFolderMarks {
         # Values a new connection copies from the folder. Only what the folder's settings actually set counts.
         $theirs = if ($defaults) { Get-PSTermEditorValues -Profile $defaults -Store $store -DriverList $Marks.DriverList } else { $null }
         $followedFolder = ''
-        foreach ($key in @($Marks.Fields.Keys | Where-Object { $_ -notin @('termScheme', 'termFore', 'termBack', 'termCursor', 'termHighlight') })) {
+        foreach ($key in @($Marks.Fields.Keys | Where-Object { $_ -notin @('termScheme', 'termFore', 'termBack', 'termCursor', 'termHighlight', 'termColumns') })) {
             $same = $false
             if ($theirs -and [string]$theirs[$key] -cne [string]$Marks.Factory[$key]) { $same = (Get-PSTermEditorText -Control $Marks.Fields[$key][1]) -ceq [string]$theirs[$key] }
             Set-PSTermFolderMark -Marks $Marks -Key $key -Folder $(if ($same) { $settingsPath } else { '' })
@@ -388,7 +389,7 @@ function Update-PSTermFolderMarks {
         # Colours and highlighting follow the folders while the connection sets nothing.
         $nothing = [pscustomobject]@{ folder = $path; terminal = $null }
         $followed = (Get-PSTermTerminalLook -Store $store -Profile $nothing).From
-        foreach ($pair in @(@('termScheme', 'Scheme', '(default)'), @('termFore', 'Foreground', ''), @('termBack', 'Background', ''), @('termCursor', 'Cursor', ''), @('termHighlight', 'Highlight', '(default)'))) {
+        foreach ($pair in @(@('termScheme', 'Scheme', '(default)'), @('termFore', 'Foreground', ''), @('termBack', 'Background', ''), @('termCursor', 'Cursor', ''), @('termHighlight', 'Highlight', '(default)'), @('termColumns', 'Columns', '(default)'))) {
             if (-not $Marks.Fields.ContainsKey($pair[0])) { continue }
             $unset = (Get-PSTermEditorText -Control $Marks.Fields[$pair[0]][1]) -ceq $pair[2]
             $folder = $(if ($unset -and $followed.ContainsKey($pair[1])) { [string]$followed[$pair[1]] } else { '' })
@@ -637,6 +638,7 @@ function Invoke-PSTermEditProfile {
     $termPreview = New-PSTermTerminalPreview -Font (New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)) -Scale $scale
     [void](Add-PSTermField $termGrid 'Preview' $termPreview $theme)
     $termHighlight = Add-PSTermField $termGrid 'Highlight keywords' (New-PSTermComboField -Items @('(default)', 'On', 'Off') -Value $ownValues.termHighlight) $theme -Tip 'Paint words such as down, err-disabled and % Invalid input in colour. (default): the folder''s choice, else the one in Settings.'
+    $termColumns = Add-PSTermField $termGrid 'Width (columns)' (New-PSTermComboField -Items @('(default)', 'Fit the window', '80', '132', '160', '200', '250') -Value $ownValues.termColumns -Editable) $theme -Tip 'How many columns the device is told the terminal has. Fit the window: as many as fit, changing with the window. A number keeps long lines (show running-config, wide tables) from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways. (default): the folder''s, else the one in Settings.'
     $termFont = Add-PSTermField $termGrid 'Font' (New-PSTermComboField -Items (Get-PSTermAvailableMonospaceFonts) -Value ([string]$Profile.terminal.fontFamily) -Editable) $theme -Tip 'A fixed-width font for the terminal.'
     $termFontSize = Add-PSTermField $termGrid 'Font size' (New-PSTermTextField $Profile.terminal.fontSize) $theme -Tip 'Font size in points.'
     $termScrollback = Add-PSTermField $termGrid 'Scrollback lines' (New-PSTermTextField $Profile.terminal.scrollback) $theme -Tip 'How many lines are kept to scroll back through.'
@@ -860,7 +862,7 @@ function Invoke-PSTermEditProfile {
         advCiphers = @($advGrid, $advCiphers); advMacs = @($advGrid, $advMacs); advOther = @($advGrid, $advOther); advCommand = @($advGrid, $advCommand)
         termEncoding = @($termGrid, $termEncoding); termBackspace = @($termGrid, $termBackspace); termFunctionKeys = @($termGrid, $termFunctionKeys)
         termScheme = @($termGrid, $termScheme); termFore = @($termGrid, $colourRows.termFore); termBack = @($termGrid, $colourRows.termBack)
-        termCursor = @($termGrid, $colourRows.termCursor); termHighlight = @($termGrid, $termHighlight); termFont = @($termGrid, $termFont); termFontSize = @($termGrid, $termFontSize)
+        termCursor = @($termGrid, $colourRows.termCursor); termHighlight = @($termGrid, $termHighlight); termColumns = @($termGrid, $termColumns); termFont = @($termGrid, $termFont); termFontSize = @($termGrid, $termFontSize)
         termScrollback = @($termGrid, $termScrollback); termAltEscape = @($termGrid, $termAltEscape); termCtrlC = @($termGrid, $termCtrlC)
         logEnabled = @($logGrid, $logEnabled); logPath = @($logGrid, $logPath); logFormat = @($logGrid, $logFormat); logInput = @($logGrid, $logInput)
         logMask = @($logGrid, $logMask); logAppend = @($logGrid, $logAppend); logRotate = @($logGrid, $logRotate)
@@ -1020,6 +1022,10 @@ function Invoke-PSTermEditProfile {
     $Profile.terminal.background = Format-PSTermColorText -Text $termBack.Text
     $Profile.terminal.cursor = Format-PSTermColorText -Text $termCursor.Text
     $Profile.terminal.highlight = $(if ($termHighlight.SelectedIndex -gt 0) { [string]$termHighlight.SelectedItem } else { '' })
+    $columnsText = $termColumns.Text.Trim()
+    $columnsValue = $(if ($columnsText -eq 'Fit the window') { 'Fit' } elseif (ConvertTo-PSTermColumns -Text $columnsText) { [string](ConvertTo-PSTermColumns -Text $columnsText) } else { '' })
+    if ($Profile.terminal.PSObject.Properties['columns']) { $Profile.terminal.columns = $columnsValue }
+    else { $Profile.terminal | Add-Member -NotePropertyName columns -NotePropertyValue $columnsValue }
     $Profile.terminal.fontFamily = $termFont.Text.Trim()
     [double]$size = 0
     $Profile.terminal.fontSize = if ([double]::TryParse(($termFontSize.Text -replace ',', '.'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$size) -and $size -gt 4) { $size } else { 10.5 }
