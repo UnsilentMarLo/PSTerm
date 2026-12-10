@@ -1877,6 +1877,9 @@ function Show-PSTermSettings {
     $strip.SelectedIndex = [array]::IndexOf($pageNames, $Page)
     & $showPage $strip.SelectedIndex
 
+    # The choices of the drop-down lists, taken while the window is still there: once it is closed
+    # and disposed, a list that was never shown has lost its items and says nothing was chosen.
+    $chosen = @{}
     $shell.Form.Add_FormClosing({
         param($sender, $e)
         if ($sender.DialogResult -ne 'OK') { return }
@@ -1902,7 +1905,13 @@ function Show-PSTermSettings {
             $strip.SelectedIndex = $wrong[0]
             if ($wrong[2]) { $themeBox.SelectedItem = $wrong[2] }
             [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Settings' -Level Warning -Message "$($wrong[1]): write the colour as #RRGGBB, for example #1E2A3C, or leave it empty.")
+            return
         }
+        $chosen.Theme = $(if ([string]$themeBox.SelectedItem -eq 'Light') { 'Light' } else { 'Dark' })
+        $chosen.Pace = $(if ($pace.SelectedItem) { [string]$pace.SelectedItem } else { 'Auto' })
+        $chosen.PaceLines = [int]$paceLines.SelectedIndex
+        $chosen.Scheme = $(if ($scheme.SelectedIndex -gt 0) { [string]$scheme.SelectedItem } else { '' })
+        $chosen.Baud = [string]$baud.Text
     }.GetNewClosure())
 
     if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
@@ -1911,17 +1920,17 @@ function Show-PSTermSettings {
     $settings = Import-PSTermSettings -Root $State.Root
     $settings.defaultSshUser = $user.Text.Trim()
     $settings.detectSerialPorts = $detect.Checked
-    $settings.detectedPortBaud = ConvertTo-PSTermInt $baud.Text 9600
+    $settings.detectedPortBaud = ConvertTo-PSTermInt $chosen.Baud 9600
     $settings.confirmMultilinePaste = $paste.Checked
     $settings.highlightKeywords = $highlight.Checked
     $settings.checkForUpdates = $updates.Checked
     if (-not $updates.Checked) { Show-PSTermUpdateNotice -State $State }
-    $settings.pacePaste = [string]$pace.SelectedItem
-    $settings.pacePasteLines = switch ([int]$paceLines.SelectedIndex) { 1 { 5 } 2 { 10 } 3 { 20 } 4 { 50 } default { 1 } }
-    $settings.terminalScheme = $(if ($scheme.SelectedIndex -gt 0) { [string]$scheme.SelectedItem } else { '' })
+    $settings.pacePaste = $chosen.Pace
+    $settings.pacePasteLines = switch ($chosen.PaceLines) { 1 { 5 } 2 { 10 } 3 { 20 } 4 { 50 } default { 1 } }
+    $settings.terminalScheme = $chosen.Scheme
     foreach ($key in 'terminalForeground', 'terminalBackground', 'terminalCursor') { $settings.$key = Format-PSTermColorText -Text $rows[$key].Tag.Text }
     foreach ($key in @($own.Keys)) { $settings.$key = Format-PSTermColorText -Text $own[$key] }
-    $settings.theme = [string]$themeBox.SelectedItem
+    $settings.theme = $chosen.Theme
     Save-PSTermSettings -Root $State.Root -Settings $settings
 
     $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings

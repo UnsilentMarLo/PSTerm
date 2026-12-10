@@ -189,3 +189,20 @@ Test-Case 'Shortcut: starts Windows PowerShell on this copy without cmd, is writ
     }
     finally { Remove-Item -LiteralPath $root, $moved -Recurse -Force }
 }
+
+Test-Case 'Shortcut: on a share the icon is copied to this user and named by %LOCALAPPDATA%' {
+    $root = New-UpdateFolder @{ 'PSTerm.ps1' = 'x'; 'src\icon.ico' = 'an icon' }
+    $appData = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $root 'appdata'
+    $env:PSTERM_ICON_ON_SHARE = '1'
+    try {
+        Assert-Equal ((Join-Path $root 'src\icon.ico') + ',0') (& { $env:PSTERM_ICON_ON_SHARE = ''; Get-PSTermShortcutIcon -Root $root }) 'a folder on this PC'
+        $env:PSTERM_ICON_ON_SHARE = '1'
+        $path = Join-Path $root 'PSTerm.lnk'
+        Assert-True (Set-PSTermShortcut -Root $root -Path $path) 'not written'
+        Assert-Equal '%LOCALAPPDATA%\PSTerm\icon.ico,0' ((New-Object -ComObject WScript.Shell).CreateShortcut($path).IconLocation)
+        Assert-Equal 'an icon' ((Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'PSTerm\icon.ico') -Raw).Trim()) 'the copy'
+        Assert-True (-not (Set-PSTermShortcut -Root $root -Path $path)) 'written again although right'
+    }
+    finally { $env:LOCALAPPDATA = $appData; $env:PSTERM_ICON_ON_SHARE = $null; Remove-Item -LiteralPath $root -Recurse -Force }
+}

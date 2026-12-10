@@ -1553,6 +1553,31 @@ try {
         }
     }
 
+    Test-Case 'Settings saved from the Terminal page keeps the theme and the lists (the Window page never opened)' {
+        $settingsBefore = Import-PSTermSettings -Root $state.Root
+        try {
+            $start = Import-PSTermSettings -Root $state.Root; $start.theme = 'Light'; $start.pacePaste = 'Serial'; $start.pacePasteLines = 10
+            Save-PSTermSettings -Root $state.Root -Settings $start
+            Use-Editor { Show-PSTermSettings -State $state -Page Terminal } {
+                param($f)
+                $all = New-Object System.Collections.ArrayList
+                $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                while ($stack.Count) { $x = $stack.Pop(); [void]$all.Add($x); foreach ($k in $x.Controls) { $stack.Push($k) } }
+                ($all | Where-Object { $_.AccessibleName -eq 'Text colour' -and $_ -is [System.Windows.Forms.TextBox] } | Select-Object -First 1).Text = '#FFAA00'
+            }
+            $saved = Import-PSTermSettings -Root $state.Root
+            Assert-Equal 'Light' $saved.theme
+            Assert-Equal 'Serial' $saved.pacePaste
+            Assert-Equal 10 $saved.pacePasteLines
+            Assert-Equal '#FFAA00' $saved.terminalForeground
+        }
+        finally {
+            Save-PSTermSettings -Root $state.Root -Settings $settingsBefore
+            $state.Theme = New-PSTermChromeTheme -Mode $settingsBefore.theme -Settings $settingsBefore
+            Apply-PSTermTheme -State $state
+        }
+    }
+
     Test-Case 'the colour picker keeps the wheel, the numbers and the box in step' {
         $got = @{}
         $t = New-Object System.Windows.Forms.Timer; $t.Interval = 400
