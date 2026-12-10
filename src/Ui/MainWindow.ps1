@@ -81,6 +81,8 @@ function New-PSTermMainWindow {
         PendingSidebarWidth = 0
         # Keys -> what they do (Settings, Keys page); made on the first key press, dropped when Settings is saved.
         KeyMap      = $null
+        # The profile in use, by its name in Menu > Profile ('' for Default): shown in the window title.
+        ProfileName = (Get-PSTermProfileName -Root $Root)
         DetectedPorts = @()
     }
 
@@ -883,7 +885,7 @@ function Update-PSTermStatus {
 
     if (-not $tab) {
         $State.StatusRight.Text = ''
-        $State.Form.Text = 'PSTerm'
+        $State.Form.Text = $(if ($State.ProfileName) { "PSTerm - $($State.ProfileName)" } else { 'PSTerm' })
         Update-PSTermWindowTitle -State $State
         return
     }
@@ -899,7 +901,7 @@ function Update-PSTermStatus {
     $State.StatusRight.Text = ($parts -join '   |   ')
 
     $title = if ($tab.RemoteTitle) { "$($tab.Item.Title)  -  $($tab.RemoteTitle)" } else { $tab.Item.Title }
-    $State.Form.Text = "$title - PSTerm"
+    $State.Form.Text = $(if ($State.ProfileName) { "$title - PSTerm - $($State.ProfileName)" } else { "$title - PSTerm" })
     Update-PSTermWindowTitle -State $State
 }
 

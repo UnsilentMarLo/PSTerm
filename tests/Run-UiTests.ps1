@@ -497,6 +497,38 @@ try {
         Assert-Equal 'c-sw,a-sw,b-sw' (& $order 'Site')
     }
 
+    Test-Case 'Menu > Profile switches to another set of connections and back, and the title says which' {
+        Reset-Store
+        [void](Add-TestProfile 'home-sw' '')
+        Save-PSTermProfiles -Root $state.Root -Store $state.Store
+        $labFolder = Join-Path $sandbox 'LabSet'
+        New-Item -ItemType Directory -Path $labFolder -Force | Out-Null
+        $lab = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @((New-PSTermProfile -Name 'lab-sw')) }
+        [IO.File]::WriteAllText((Join-Path $labFolder 'profiles.json'), ($lab | ConvertTo-Json -Depth 8))
+        try {
+            Save-PSTermProfileList -Root $state.Root -List @([pscustomobject]@{ Name = 'Lab'; Folder = $labFolder })
+            Set-PSTermNewProfileFolder -State $state -Folder $labFolder -Name 'Lab' -Quiet
+            Assert-Equal 'lab-sw' (@($state.Store.profiles)[0].name)
+            Assert-Equal 'Lab' $state.ProfileName
+            Assert-True ($state.Form.Text -like '*PSTerm - Lab') "title: $($state.Form.Text)"
+            $menu = New-PSTermMenu -Theme $state.Theme
+            Add-PSTermProfileMenu -Menu $menu -State $state
+            $item = $menu.Items[0]
+            Assert-Equal 'Profile: Lab' $item.Text
+            Assert-True ($item.DropDownItems[1].Checked) 'Lab is not ticked'
+            $item.DropDownItems[0].PerformClick()
+            Assert-Equal 'home-sw' (@($state.Store.profiles | Where-Object { $_.name -eq 'home-sw' })[0].name)
+            Assert-Equal '' $state.ProfileName
+            $menu.Dispose()
+        }
+        finally {
+            Set-PSTermProfileFolder -Root $state.Root -Folder ''
+            Remove-Item -LiteralPath (Join-Path $state.Root 'profile-folders.json') -Force -ErrorAction SilentlyContinue
+            $state.Store = Import-PSTermProfiles -Root $state.Root
+            $state.ProfileName = ''
+        }
+    }
+
     Test-Case 'dropping a connection on Pinned pins it' {
         Reset-Store
         $keep = Add-TestProfile 'already' ''

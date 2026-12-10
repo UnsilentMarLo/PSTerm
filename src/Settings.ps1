@@ -74,6 +74,76 @@ function Set-PSTermProfileFolder {
     [System.IO.File]::WriteAllText($pointer, $text, (New-Object System.Text.UTF8Encoding($true)))
 }
 
+function Get-PSTermProfileList {
+    <#
+    .SYNOPSIS
+        The profile folders to switch between (Menu > Profile): Name and Folder, as typed (%variables% and
+        paths relative to PSTerm's folder are kept). 'Default', the Profiles folder beside PSTerm, comes first.
+    .DESCRIPTION
+        The list is kept in profile-folders.json beside PSTerm, like profile-location.txt, so it goes with the
+        program. Current marks the one in use; one in use that is not on the list is added to what is
+        returned, unless -Saved.
+    #>
+    param([Parameter(Mandatory)][string]$Root, [switch]$Saved)
+
+    $list = New-Object System.Collections.ArrayList
+    [void]$list.Add([pscustomobject]@{ Name = 'Default'; Folder = '' })
+    $path = [System.IO.Path]::Combine($Root, 'profile-folders.json')
+    if ([System.IO.File]::Exists($path)) {
+        try {
+            # Into a variable first: Windows PowerShell passes a JSON array down the pipeline as one item.
+            $data = [System.IO.File]::ReadAllText($path) | ConvertFrom-Json
+            foreach ($entry in @($data)) {
+                if ($entry -and $entry.PSObject.Properties['folder'] -and ([string]$entry.folder).Trim()) {
+                    $name = $(if ($entry.PSObject.Properties['name'] -and ([string]$entry.name).Trim()) { ([string]$entry.name).Trim() } else { Split-Path -Leaf ([string]$entry.folder) })
+                    [void]$list.Add([pscustomobject]@{ Name = $name; Folder = ([string]$entry.folder).Trim() })
+                }
+            }
+        }
+        catch { Write-Warning "profile-folders.json could not be read: $($_.Exception.Message)" }
+    }
+    $current = (Get-PSTermProfileFolder -Root $Root).TrimEnd('\')
+    $found = $false
+    foreach ($entry in $list) {
+        $isCurrent = -not $found -and (Resolve-PSTermProfileFolderText -Root $Root -Folder $entry.Folder).TrimEnd('\') -eq $current
+        if ($isCurrent) { $found = $true }
+        $entry | Add-Member -NotePropertyName Current -NotePropertyValue $isCurrent
+    }
+    # A folder set in Settings or by hand that is not on the list yet.
+    if (-not $found -and -not $Saved) { [void]$list.Add([pscustomobject]@{ Name = (Split-Path -Leaf $current); Folder = $current; Current = $true }) }
+    @($list)
+}
+
+function Resolve-PSTermProfileFolderText {
+    <# A profile folder as typed -> the full path ('' is the Profiles folder beside PSTerm). #>
+    param([Parameter(Mandatory)][string]$Root, [AllowEmptyString()][string]$Folder)
+    $text = $Folder.Trim().Trim('"')
+    if (-not $text) { return [System.IO.Path]::Combine($Root, 'Profiles') }
+    [System.IO.Path]::Combine($Root, [System.Environment]::ExpandEnvironmentVariables($text))
+}
+
+function Save-PSTermProfileList {
+    <# Keep the list of profile folders (Default is not written: it is always there). #>
+    param([Parameter(Mandatory)][string]$Root, [AllowEmptyCollection()][object[]]$List)
+    $seen = @{}
+    $entries = @(foreach ($entry in $List) {
+            if (-not $entry -or -not ([string]$entry.Folder).Trim()) { continue }
+            $key = (Resolve-PSTermProfileFolderText -Root $Root -Folder ([string]$entry.Folder)).TrimEnd('\').ToLowerInvariant()
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            [pscustomobject]@{ name = [string]$entry.Name; folder = ([string]$entry.Folder).Trim() }
+        })
+    $path = [System.IO.Path]::Combine($Root, 'profile-folders.json')
+    [System.IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($entries) -Depth 3), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Get-PSTermProfileName {
+    <# The name of the profile in use: '' for Default, so the window title stays plain. #>
+    param([Parameter(Mandatory)][string]$Root)
+    $current = @(Get-PSTermProfileList -Root $Root -WarningAction SilentlyContinue | Where-Object { $_.Current })[0]
+    $(if ($current -and $current.Folder) { [string]$current.Name } else { '' })
+}
+
 function Copy-PSTermProfileFiles {
     <#
     .SYNOPSIS
@@ -238,6 +308,14 @@ function Test-PSTermKeysAllowed {
     if ($mods -eq $ctrlShift -and $code -in @([System.Windows.Forms.Keys]::C, [System.Windows.Forms.Keys]::V)) { return 'Ctrl+Shift+C and V copy and paste in the terminal' }
     if ($mods -eq $ctrlShift -and $code -ge [System.Windows.Forms.Keys]::D1 -and $code -le [System.Windows.Forms.Keys]::D9) { return 'Ctrl+Shift+1 to 9 go to a tab' }
     if ($mods -eq [System.Windows.Forms.Keys]::Alt -and $code -eq [System.Windows.Forms.Keys]::F4) { return 'Alt+F4 closes the window' }
+    ''
+}
+
+function Get-PSTermKeyText {
+    <# The keys a command is on now ("Ctrl+Shift+W"), or '' when it has none: for menus and hints. #>
+    param([Parameter(Mandatory)]$Settings, [Parameter(Mandatory)][string]$Action)
+    $map = Get-PSTermKeyMap -Settings $Settings
+    foreach ($keys in $map.Keys) { if ($map[$keys] -eq $Action) { return (Format-PSTermKeys -Keys ([System.Windows.Forms.Keys][int]$keys)) } }
     ''
 }
 

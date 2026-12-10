@@ -782,6 +782,26 @@ Test-Case 'the session list sorts naturally, by address or by hand, keeps to eac
     finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+Test-Case 'profiles: Default first, the one in use marked, a folder in use shown before it is saved' {
+    $r = Join-Path $sandbox 'plist'; New-Item -ItemType Directory -Path $r -Force | Out-Null
+    $list = @(Get-PSTermProfileList -Root $r)
+    Assert-Equal 1 $list.Count
+    Assert-True $list[0].Current 'Default is not marked as in use'
+    Assert-Equal '' (Get-PSTermProfileName -Root $r)
+    Save-PSTermProfileList -Root $r -List @([pscustomobject]@{ Name = 'Lab'; Folder = 'LabProfiles' }, [pscustomobject]@{ Name = 'Twice'; Folder = 'LabProfiles\' }, [pscustomobject]@{ Name = 'Team'; Folder = '%TEMP%\psterm-team' })
+    Assert-Equal 3 @(Get-PSTermProfileList -Root $r).Count 'the same folder twice should be kept once'
+    Set-PSTermProfileFolder -Root $r -Folder 'LabProfiles'
+    Assert-Equal 'Lab' (Get-PSTermProfileName -Root $r)
+    Set-PSTermProfileFolder -Root $r -Folder 'Elsewhere'
+    $list = @(Get-PSTermProfileList -Root $r)
+    Assert-Equal 4 $list.Count 'the folder in use should be listed'
+    Assert-True $list[3].Current
+    Assert-Equal 3 @(Get-PSTermProfileList -Root $r -Saved).Count
+    Assert-Equal 'Elsewhere' (Get-PSTermProfileName -Root $r)
+    [IO.File]::WriteAllText((Join-Path $r 'profile-folders.json'), '{ broken')
+    Assert-Equal 2 @(Get-PSTermProfileList -Root $r -WarningAction SilentlyContinue).Count 'a broken list should still give Default and the folder in use'
+}
+
 Test-Case 'keys are written and read back, refused where they belong to typing or the terminal, and mapped' {
     Add-Type -AssemblyName System.Windows.Forms
     foreach ($text in 'Ctrl+Shift+P', 'Alt+F5', 'F7', 'Ctrl+1', 'Ctrl+Shift+Tab', 'Ctrl+Alt+Delete') {

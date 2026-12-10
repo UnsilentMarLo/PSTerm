@@ -1182,6 +1182,8 @@ function Show-PSTermCommandPalette {
     function Add-Command { param([string]$Title, [string]$Hint, [scriptblock]$Action)
         $commands.Add([pscustomobject]@{ Title = $Title; Hint = $Hint; Action = $Action }) }
 
+    $keySettings = Import-PSTermSettings -Root $State.Root
+    $keyOf = { param($action, $fallback) $text = Get-PSTermKeyText -Settings $keySettings -Action $action; $(if ($text) { $text } else { $fallback }) }
     Add-Command 'New connection...'      'Create a saved profile'      { Invoke-PSTermNewConnection -State $State }.GetNewClosure()
     Add-Command 'New folder...'          'Group connections'           { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure()
     Add-Command 'Credentials...'         'Saved logins and enable passwords' { Show-PSTermCredentialManager -State $State }.GetNewClosure()
@@ -1189,16 +1191,20 @@ function Show-PSTermCommandPalette {
     Add-Command 'Import from CSV...'     'e.g. a NetBox export'        { Invoke-PSTermImportCsv -State $State }.GetNewClosure()
     Add-Command 'Import PSTerm session file...' '.psterm'             { Invoke-PSTermImportSessions -State $State }.GetNewClosure()
     Add-Command 'Export all connections...' '.psterm'                 { Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure()
-    Add-Command 'Toggle session list'    'Ctrl+B'                      { Set-PSTermSidebar -State $State -Toggle }.GetNewClosure()
+    Add-Command 'Toggle session list'    (& $keyOf 'sidebar' 'Show or hide')                      { Set-PSTermSidebar -State $State -Toggle }.GetNewClosure()
     Add-Command 'Settings...'            'Default user, profile folder' { Show-PSTermSettings -State $State }.GetNewClosure()
     Add-Command 'Terminal settings...'   'Colours, paste, highlighting' { Show-PSTermSettings -State $State -Page Terminal }.GetNewClosure()
     Add-Command 'Window colours...'      'Theme and its colours'        { Show-PSTermSettings -State $State -Page Window }.GetNewClosure()
     Add-Command 'Keys...'                'Keys for commands and snippets' { Show-PSTermSettings -State $State -Page Keys }.GetNewClosure()
+    foreach ($entry in @(Get-PSTermProfileList -Root $State.Root -WarningAction SilentlyContinue | Where-Object { -not $_.Current })) {
+        $one = $entry
+        Add-Command "Profile: $(if ($one.Folder) { $one.Name } else { 'Default' })" 'Switch to its connections and settings' { Set-PSTermNewProfileFolder -State $State -Folder ([string]$one.Folder) -Name ([string]$one.Name) -Quiet }.GetNewClosure()
+    }
     Add-Command 'Master password...'     'Share passwords between PCs' { Show-PSTermMasterPassword -State $State }.GetNewClosure()
-    Add-Command 'Close tab'              'Ctrl+Shift+W' { Close-PSTermTab -State $State }.GetNewClosure()
-    Add-Command 'Reconnect tab'          'Ctrl+Shift+R' { Restart-PSTermTab -State $State }.GetNewClosure()
-    Add-Command 'Clear scrollback'       'Ctrl+Shift+L' { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.ClearScrollback() } }.GetNewClosure()
-    Add-Command 'Find in scrollback...'  'Ctrl+Shift+F' { Show-PSTermFind -State $State }.GetNewClosure()
+    Add-Command 'Close tab'              (& $keyOf 'closetab' '') { Close-PSTermTab -State $State }.GetNewClosure()
+    Add-Command 'Reconnect tab'          (& $keyOf 'reconnect' '') { Restart-PSTermTab -State $State }.GetNewClosure()
+    Add-Command 'Clear scrollback'       (& $keyOf 'clearscrollback' '') { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.ClearScrollback() } }.GetNewClosure()
+    Add-Command 'Find in scrollback...'  (& $keyOf 'find' '') { Show-PSTermFind -State $State }.GetNewClosure()
     Add-Command 'Copy selection'         'Ctrl+Shift+C'                { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.CopySelection() } }.GetNewClosure()
     Add-Command 'Paste'                  'Ctrl+Shift+V'                { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.PasteClipboard() } }.GetNewClosure()
     Add-Command 'Select all'             ''                            { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.SelectAll() } }.GetNewClosure()
@@ -1530,7 +1536,8 @@ function Show-PSTermMenu {
         $item
     }
 
-    [void](Add-MenuItem 'Command palette   (Ctrl+Shift+P)' { Show-PSTermCommandPalette -State $State }.GetNewClosure())
+    $paletteKeys = Get-PSTermKeyText -Settings (Import-PSTermSettings -Root $State.Root) -Action palette
+    [void](Add-MenuItem "Command palette$(if ($paletteKeys) { "   ($paletteKeys)" })" { Show-PSTermCommandPalette -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure())
     [void](Add-MenuItem 'New folder...' { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure())
@@ -1549,6 +1556,7 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'Export all connections...' { Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'Settings...' { Show-PSTermSettings -State $State }.GetNewClosure())
+    Add-PSTermProfileMenu -Menu $menu -State $State
     [void](Add-MenuItem 'Toggle theme' { Invoke-PSTermToggleTheme -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Open the PSTerm folder' { Start-Process explorer.exe $State.Root }.GetNewClosure())
     [void](Add-MenuItem 'Check for updates...' { Invoke-PSTermUpdate -State $State }.GetNewClosure())
@@ -1574,7 +1582,8 @@ function Show-PSTermNewSessionMenu {
     $item = $menu.Items.Add('New connection...')
     $item.Add_Click({ Invoke-PSTermEditProfile -State $State -Profile $null }.GetNewClosure())
 
-    $item = $menu.Items.Add('Type a destination   (Ctrl+Shift+T)')
+    $barKeys = Get-PSTermKeyText -Settings (Import-PSTermSettings -Root $State.Root) -Action quickconnect
+    $item = $menu.Items.Add("Type a destination$(if ($barKeys) { "   ($barKeys)" })")
     $item.Add_Click({
         $State.QuickBox.Focus() | Out-Null
         $State.QuickBox.SelectAll()
@@ -1685,6 +1694,11 @@ function Show-PSTermAbout {
     $sshState = if ($ssh) { $ssh } else { 'not installed (Settings > Optional features > OpenSSH Client)' }
     $sshVersion = $(if ($ssh) { Get-PSTermSshVersion -SshPath $ssh } else { '' })
     if ($sshVersion) { $sshState = "$sshState`r`n                 $sshVersion" }
+    $keySettings = Import-PSTermSettings -Root $State.Root
+    $keyLines = (@(foreach ($action in Get-PSTermKeyActions) {
+                $keys = Get-PSTermKeyText -Settings $keySettings -Action $action.Name
+                if ($keys) { '  ' + $keys.PadRight(16) + $action.Label }
+            }) -join "`r`n")
 
     $message = @"
 PSTerm $(Get-PSTermVersion) - a native PowerShell terminal
@@ -1694,19 +1708,12 @@ Pseudo-console : $ptyState
 OpenSSH client : $sshState
 Install folder : $($State.Root)
 
-Keyboard
-  Ctrl+Shift+P    Command palette
-  Ctrl+Shift+T    Focus the quick-connect bar
-  Ctrl+Shift+W    Close tab
-  Ctrl+Shift+R    Reconnect tab
-  Ctrl+Shift+L    Clear scrollback
-  Ctrl+Shift+F    Find in scrollback
-  Ctrl+Tab        Next tab (Ctrl+Shift+Tab: previous)
+Keyboard (Settings > Keys)
+$keyLines
   Ctrl+Shift+1..9 Go to tab
   Ctrl+Shift+C/V  Copy and paste
   Shift+PgUp/PgDn Scroll back
-  Ctrl+B          Show or hide the session list
-  Right-click     Copy the selection, or paste
+  Alt+Up/Down     Move a connection in the session list
 "@
 
     [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `

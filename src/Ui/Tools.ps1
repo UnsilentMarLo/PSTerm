@@ -1522,7 +1522,9 @@ function Switch-PSTermProfileFolder {
     .PARAMETER Copy
         Take the connections, credentials, settings and snippets along (what the folder lacks).
     #>
-    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '', [switch]$Copy)
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '', [switch]$Copy,
+        # The name it has in Menu > Profile; a folder not on that list yet is added with this one (or its own name).
+        [string]$Name = '')
 
     $old = Get-PSTermProfileFolder -Root $State.Root
     $default = Join-Path $State.Root 'Profiles'
@@ -1533,6 +1535,12 @@ function Switch-PSTermProfileFolder {
     if (-not (Test-Path -LiteralPath $new)) { New-Item -ItemType Directory -Path $new -Force -ErrorAction Stop | Out-Null }
     if ($Copy) { Copy-PSTermProfileFiles -From $old -To $new }
     Set-PSTermProfileFolder -Root $State.Root -Folder $(if ($new.TrimEnd('\') -eq $default.TrimEnd('\')) { '' } else { $text })
+    # Every folder used is on the list in Menu > Profile, to come back to in one click.
+    $saved = @(Get-PSTermProfileList -Root $State.Root -Saved -WarningAction SilentlyContinue | Where-Object { $_.Folder })
+    if ($text -and -not ($saved | Where-Object { (Resolve-PSTermProfileFolderText -Root $State.Root -Folder $_.Folder).TrimEnd('\') -eq $new.TrimEnd('\') })) {
+        try { Save-PSTermProfileList -Root $State.Root -List ($saved + [pscustomobject]@{ Name = $(if ($Name) { $Name } else { Split-Path -Leaf $new }); Folder = $text }) } catch { }
+    }
+    $State.ProfileName = Get-PSTermProfileName -Root $State.Root
 
     # Everything held in memory is read again, so nothing from the old folder is saved into the new one.
     $State.Store = Import-PSTermProfiles -Root $State.Root
@@ -1543,7 +1551,8 @@ function Switch-PSTermProfileFolder {
     Apply-PSTermTheme -State $State
     Update-PSTermTree -State $State
     Update-PSTermHighlights -State $State
-    Set-PSTermStatusMessage -State $State -Message "Profile folder: $new"
+    Update-PSTermStatus -State $State
+    Set-PSTermStatusMessage -State $State -Message "Profile$(if ($State.ProfileName) { " '$($State.ProfileName)'" }): $new"
 }
 
 function Set-PSTermNewProfileFolder {
@@ -1551,7 +1560,9 @@ function Set-PSTermNewProfileFolder {
     .SYNOPSIS
         Move to the profile folder typed into Settings, asking whether the files go along.
     #>
-    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '')
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '', [string]$Name = '',
+        # From Menu > Profile: a folder that holds connections is switched to without a word.
+        [switch]$Quiet)
 
     $theme = $State.Theme
     $current = Get-PSTermProfileFolder -Root $State.Root
@@ -1561,12 +1572,12 @@ function Set-PSTermNewProfileFolder {
 
     $copy = $false
     if (Test-Path -LiteralPath (Join-Path $new 'profiles.json')) {
-        [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Profile folder' -Message "That folder already holds connections, and PSTerm switches to them.`r`n`r`nThe ones you have now stay in:`r`n$current")
+        if (-not $Quiet) { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Profile folder' -Message "That folder already holds connections, and PSTerm switches to them.`r`n`r`nThe ones you have now stay in:`r`n$current") }
     }
     else {
         $copy = (Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Profile folder' -Buttons YesNo -Message "Copy your connections, saved credentials, settings and snippets to the new folder?`r`n`r`nNo: start there with an empty list. Either way the files stay where they are now too.") -eq 'Yes'
     }
-    try { Switch-PSTermProfileFolder -State $State -Folder $text -Copy:$copy }
+    try { Switch-PSTermProfileFolder -State $State -Folder $text -Copy:$copy -Name $Name }
     catch {
         [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Profile folder' -Level Warning -Message "That folder cannot be used:`r`n$($_.Exception.Message)")
         return
@@ -2094,4 +2105,60 @@ function Show-PSTermSettings {
 
     # Last, because it reads everything again from the folder it moves to.
     Set-PSTermNewProfileFolder -State $State -Folder $folderBox.Text
+}
+
+# =============================================================================
+# Profiles: sets of connections, credentials and settings to switch between
+# =============================================================================
+
+function Add-PSTermProfileMenu {
+    <# Menu > Profile: the profile folders on the list, a tick on the one in use. #>
+    param($Menu, [Parameter(Mandatory)]$State)
+
+    $list = @(Get-PSTermProfileList -Root $State.Root -WarningAction SilentlyContinue)
+    $current = @($list | Where-Object { $_.Current })[0]
+    $item = $Menu.Items.Add($(if ($current -and $current.Folder) { "Profile: $($current.Name)" } else { 'Profile' }))
+    $item.ToolTipText = 'Switch to another set of connections, saved credentials, settings and snippets: a profile folder, on this PC or on a share.'
+    $item.DropDown.Renderer = $Menu.Renderer
+    $item.DropDown.BackColor = $State.Theme.Surface
+    $item.DropDown.ForeColor = $State.Theme.Text
+    foreach ($entry in $list) {
+        $one = $entry
+        $choice = $item.DropDownItems.Add($(if ($one.Folder) { [string]$one.Name } else { 'Default (Profiles beside PSTerm)' }))
+        $choice.Checked = [bool]$one.Current
+        $choice.ToolTipText = Resolve-PSTermProfileFolderText -Root $State.Root -Folder ([string]$one.Folder)
+        if (-not $one.Current) { $choice.Add_Click({ Set-PSTermNewProfileFolder -State $State -Folder ([string]$one.Folder) -Name ([string]$one.Name) -Quiet }.GetNewClosure()) }
+    }
+    [void]$item.DropDownItems.Add('-')
+    $add = $item.DropDownItems.Add('Add a profile folder...')
+    $add.ToolTipText = 'Pick a folder (an empty one, or one that already holds PSTerm files) and give it a name.'
+    $add.Add_Click({ Add-PSTermProfileEntry -State $State }.GetNewClosure())
+    $others = @($list | Where-Object { $_.Folder -and -not $_.Current })
+    if ($others.Count) {
+        $remove = $item.DropDownItems.Add('Take off the list')
+        $remove.ToolTipText = 'The folder and its files stay as they are.'
+        $remove.DropDown.Renderer = $Menu.Renderer
+        $remove.DropDown.BackColor = $State.Theme.Surface
+        $remove.DropDown.ForeColor = $State.Theme.Text
+        foreach ($entry in $others) {
+            $gone = $entry
+            $remove.DropDownItems.Add([string]$gone.Name).Add_Click({
+                    $keep = @(Get-PSTermProfileList -Root $State.Root -Saved -WarningAction SilentlyContinue | Where-Object { $_.Folder -and $_.Folder -ne $gone.Folder })
+                    Save-PSTermProfileList -Root $State.Root -List $keep
+                }.GetNewClosure())
+        }
+    }
+}
+
+function Add-PSTermProfileEntry {
+    <# Add a profile folder to Menu > Profile, and switch to it. #>
+    param([Parameter(Mandatory)]$State)
+    $folder = Select-PSTermFolder -Owner $State.Form -Title 'A folder for another set of connections, credentials, settings and snippets'
+    if (-not $folder) { return }
+    $answer = Show-PSTermInputDialog -State $State -Title 'Profile' -Prompt 'Name for this profile (shown in the menu and the window title):' -Value (Split-Path -Leaf $folder)
+    if (-not $answer -or -not $answer.Value.Trim()) { return }
+    $name = $answer.Value.Trim()
+    $list = @(Get-PSTermProfileList -Root $State.Root -Saved -WarningAction SilentlyContinue | Where-Object { $_.Folder -and $_.Folder -ne $folder }) + [pscustomobject]@{ Name = $name; Folder = $folder }
+    Save-PSTermProfileList -Root $State.Root -List $list
+    Set-PSTermNewProfileFolder -State $State -Folder $folder -Name $name
 }
