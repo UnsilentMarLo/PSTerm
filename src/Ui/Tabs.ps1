@@ -42,6 +42,52 @@ function Update-PSTermTabActivity {
     }
 }
 
+function Get-PSTermOpenSessionList {
+    <#
+    .SYNOPSIS
+        The sessions open now, in tab order, as they are kept for the next start: a saved connection by its id,
+        one that was typed in (or a serial port that was detected) as its settings, without any password.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    foreach ($item in @($State.TabStrip.Items)) {
+        $tab = @($State.Tabs | Where-Object { $_.Item -eq $item }) | Select-Object -First 1
+        if (-not $tab -or -not $tab.Profile) { continue }
+        $id = [string]$tab.Profile.id
+        if ($id -and (Get-PSTermProfileById -Store $State.Store -Id $id)) { [pscustomobject]@{ id = $id }; continue }
+        $copy = Copy-PSTermObject -Value $tab.Profile
+        $copy.credentialKey = ''
+        foreach ($name in 'askPassword') { if ($copy.PSObject.Properties[$name]) { $copy.PSObject.Properties.Remove($name) } }
+        [pscustomobject]@{ profileJson = ($copy | ConvertTo-Json -Depth 10 -Compress) }
+    }
+}
+
+function Restore-PSTermLastSessions {
+    <# Open the sessions that were open when PSTerm was last closed, if Settings asks for that. #>
+    param([Parameter(Mandatory)]$State)
+
+    $settings = Import-PSTermSettings -Root $State.Root
+    if (-not $settings.reopenSessions) { return }
+    $opened = 0
+    $failed = 0
+    $why = ''
+    foreach ($entry in @($settings.lastSessions)) {
+        if (-not $entry) { continue }
+        try {
+            $profile = $null
+            if ($entry.PSObject.Properties['id'] -and $entry.id) { $profile = Get-PSTermProfileById -Store $State.Store -Id ([string]$entry.id) }
+            elseif ($entry.PSObject.Properties['profileJson'] -and $entry.profileJson) { $profile = Merge-PSTermProfileDefaults -Profile ([string]$entry.profileJson | ConvertFrom-Json) }
+            if ($profile) { [void](New-PSTermSessionTab -State $State -Profile $profile -Temporary:(-not ($entry.PSObject.Properties['id'] -and $entry.id))); $opened++ }
+        }
+        catch { $failed++; $why = $_.Exception.Message }
+    }
+    if ($failed) { Set-PSTermStatusMessage -State $State -Message "$failed session$(if ($failed -ne 1) { 's' }) from last time could not be opened again: $why" -Level Warning; return }
+    if ($opened) {
+        $State.TabStrip.SelectedIndex = 0
+        Set-PSTermStatusMessage -State $State -Message "Reopened $opened session$(if ($opened -ne 1) { 's' }) from last time."
+    }
+}
+
 function Get-PSTermActivityCount {
     <# How many tabs have printed something nobody has looked at yet. #>
     param([Parameter(Mandatory)]$State)

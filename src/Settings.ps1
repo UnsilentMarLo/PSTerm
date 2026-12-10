@@ -145,6 +145,10 @@ function New-PSTermDefaultSettings {
         # Folders folded away in the session list, as the list's own tags ("f:Site/Floor").
         collapsedFolders = @()
         pluginDeviceWidth = 236
+        # Open the sessions again that were open when PSTerm was closed.
+        reopenSessions   = $false
+        # Those sessions, in tab order: @{ id } for a saved connection, @{ profileJson } for one typed in.
+        lastSessions     = @()
     }
 }
 

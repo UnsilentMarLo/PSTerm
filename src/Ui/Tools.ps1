@@ -1727,6 +1727,8 @@ function Show-PSTermSettings {
         -Tip 'Shows each COM port that appears under Detected serial ports so a console cable can be opened with a double-click. Nothing is saved.'
     $baud = Add-PSTermField $general 'Detected port speed' (New-PSTermComboField -Items @('1200','2400','4800','9600','19200','38400','57600','115200') -Value ([string]$settings.detectedPortBaud) -Editable) $theme -Tips $shell.Tips `
         -Tip 'The baud rate used when a detected port is opened. Cisco consoles use 9600.'
+    $reopen = Add-PSTermField $general '' (New-PSTermCheckField 'Open the sessions again that were open when PSTerm closed' ([bool]$settings.reopenSessions)) $theme -Tips $shell.Tips `
+        -Tip 'PSTerm remembers which tabs were open when you close it, and connects them again at the next start. Passwords are not kept with them.'
     $updates = Add-PSTermField $general '' (New-PSTermCheckField 'Check for a new version once a day' ([bool]$settings.checkForUpdates)) $theme -Tips $shell.Tips `
         -Tip 'Asks GitHub whether there is a newer release of PSTerm and shows an Update button beside Menu when there is. Nothing but the question is sent. Menu > Check for updates asks at any time.'
 
@@ -1924,6 +1926,8 @@ function Show-PSTermSettings {
     $settings.confirmMultilinePaste = $paste.Checked
     $settings.highlightKeywords = $highlight.Checked
     $settings.checkForUpdates = $updates.Checked
+    $settings.reopenSessions = $reopen.Checked
+    if (-not $reopen.Checked) { $settings.lastSessions = @() }
     if (-not $updates.Checked) { Show-PSTermUpdateNotice -State $State }
     $settings.pacePaste = $chosen.Pace
     $settings.pacePasteLines = switch ($chosen.PaceLines) { 1 { 5 } 2 { 10 } 3 { 20 } 4 { 50 } default { 1 } }

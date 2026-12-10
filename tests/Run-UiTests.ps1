@@ -831,6 +831,45 @@ try {
         }
         finally { $frm.Close(); $frm.Dispose() }
     }
+    Test-Case 'the open sessions are kept at closing, without passwords, and opened again at the next start' {
+        $settingsBefore = Import-PSTermSettings -Root $state.Root
+        $strip = New-Object PSTerm.Render.TabStrip
+        $saved = New-PSTermProfile -Name 'reopen-saved'; $saved.ssh.host = '192.0.2.10'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $saved)
+        try {
+            $typed = ConvertFrom-PSTermQuickConnect -Text 'netops@192.0.2.11'
+            $typed.credentialKey = 'profile:secret'
+            $tabs = New-Object System.Collections.ArrayList
+            foreach ($p in @($typed, $saved)) { [void]$tabs.Add([pscustomobject]@{ Item = $strip.Add([string]$p.name, $null); Profile = $p }) }
+            $fake = [pscustomobject]@{ Root = $state.Root; Store = $state.Store; TabStrip = $strip; Tabs = $tabs; PendingSidebarWidth = 0; Collapsed = @{}; Theme = $state.Theme; Tree = $state.Tree }
+
+            $s = Import-PSTermSettings -Root $state.Root; $s.reopenSessions = $false; Save-PSTermSettings -Root $state.Root -Settings $s
+            Save-PSTermWindowLayout -State $fake -Closing
+            Assert-Equal 0 @((Import-PSTermSettings -Root $state.Root).lastSessions).Count 'kept although the option is off'
+
+            $s = Import-PSTermSettings -Root $state.Root; $s.reopenSessions = $true; Save-PSTermSettings -Root $state.Root -Settings $s
+            Save-PSTermWindowLayout -State $fake -Closing
+            $kept = @((Import-PSTermSettings -Root $state.Root).lastSessions)
+            Assert-Equal 2 $kept.Count
+            Assert-True ($kept[0].profileJson -match '192\.0\.2\.11') 'the typed-in session'
+            Assert-True ($kept[0].profileJson -notmatch 'profile:secret') 'a password reference was kept'
+            Assert-Equal ([string]$saved.id) ([string]$kept[1].id)
+
+            $reopenedTabs = New-Object System.Collections.ArrayList
+            function New-PSTermSessionTab { param($State, $Profile, [switch]$Temporary) [void]$reopenedTabs.Add(@([string]$Profile.ssh.host, [bool]$Temporary)) }
+            $fake | Add-Member -NotePropertyName StatusLeft -NotePropertyValue (New-Object System.Windows.Forms.Label)
+            Restore-PSTermLastSessions -State $fake
+            Assert-Equal 2 $reopenedTabs.Count "status: $($fake.StatusLeft.Text)"
+            Assert-Equal '192.0.2.11' $reopenedTabs[0][0]; Assert-True $reopenedTabs[0][1] 'the typed-in session came back as saved'
+            Assert-Equal '192.0.2.10' $reopenedTabs[1][0]; Assert-True (-not $reopenedTabs[1][1]) 'the saved one came back as temporary'
+        }
+        finally {
+            Remove-PSTermProfile -Store $state.Store -Id ([string]$saved.id) | Out-Null
+            Save-PSTermSettings -Root $state.Root -Settings $settingsBefore
+            $strip.Dispose()
+        }
+    }
+
     Test-Case 'a background tab that printed something is marked until it is looked at' {
         $strip = New-Object PSTerm.Render.TabStrip
         $a = New-Object PSTerm.Render.TerminalControl; $b = New-Object PSTerm.Render.TerminalControl

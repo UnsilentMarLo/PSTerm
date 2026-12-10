@@ -562,7 +562,7 @@ function New-PSTermMainWindow {
         Stop-PSTermUpdateCheck -State $state
         if ($state.MainTimer) { $state.MainTimer.Stop() }
         if ($state.Ports) { $state.Ports.Dispose() }
-        Save-PSTermWindowLayout -State $state
+        Save-PSTermWindowLayout -State $state -Closing
     }.GetNewClosure())
 
     $form.Add_Shown({
@@ -662,14 +662,20 @@ function Save-PSTermWindowLayout {
     <#
     .SYNOPSIS
         Remember what was arranged by hand: the width of the session list and the folded folders.
+        -Closing: also the sessions that are open, for the next start.
     #>
-    param([Parameter(Mandatory)]$State)
+    param([Parameter(Mandatory)]$State, [switch]$Closing)
 
     $current = Import-PSTermSettings -Root $State.Root
     $folded = @(Get-PSTermFoldedTags -State $State)
     $changed = (($folded -join "`n") -ne ((@($current.collapsedFolders) | Sort-Object) -join "`n"))
     if ($changed) { $current.collapsedFolders = $folded }
     if ($State.PendingSidebarWidth -gt 0 -and $State.PendingSidebarWidth -ne $current.sidebarWidth) { $current.sidebarWidth = $State.PendingSidebarWidth; $changed = $true }
+    if ($Closing) {
+        # Kept only while the option is on, so turning it off does not leave a list of hosts behind.
+        $open = @(if ($current.reopenSessions) { Get-PSTermOpenSessionList -State $State })
+        if ((ConvertTo-Json -InputObject $open -Depth 4 -Compress) -ne (ConvertTo-Json -InputObject @($current.lastSessions) -Depth 4 -Compress)) { $current.lastSessions = $open; $changed = $true }
+    }
     if ($changed) { Save-PSTermSettings -Root $State.Root -Settings $current }
 }
 

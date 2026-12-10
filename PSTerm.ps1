@@ -244,6 +244,9 @@ $errorState = [pscustomobject]@{ LastDialog = [datetime]::MinValue }
 # A profile folder shared with another PC: its master password is asked for once, before anything connects.
 $form.Add_Shown({ Request-PSTermUnlock -State $form.Tag }.GetNewClosure())
 
+# Last time's sessions, when Settings asks for them; after the unlock, so their saved logins can be read.
+$form.Add_Shown({ Restore-PSTermLastSessions -State $form.Tag }.GetNewClosure())
+
 if ($Connect) {
     # Opened from Shown, not before: the terminal control must exist and be laid
     # out before it can tell the transport the real window size.
