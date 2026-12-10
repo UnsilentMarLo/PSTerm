@@ -1708,6 +1708,71 @@ try {
         }
     }
 
+    Test-Case 'keys set on the Keys page are saved and used; plain Ctrl+letter stays with the terminal' {
+        $settingsBefore = Import-PSTermSettings -Root $state.Root
+        $snippetFile = Get-PSTermSnippetPath -Root $state.Root
+        $hadSnippets = Test-Path -LiteralPath $snippetFile
+        $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+        $press = { param($control, [System.Windows.Forms.Keys]$keys)
+            $e = [System.Windows.Forms.KeyEventArgs]::new($keys)
+            [void][System.Windows.Forms.Control].GetMethod('OnKeyDown', $flags).Invoke($control, [object[]]@($e)); $e }
+        try {
+            Use-Editor { Show-PSTermSettings -State $state -Page Keys } {
+                param($f)
+                $all = New-Object System.Collections.ArrayList
+                $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                while ($stack.Count) { $x = $stack.Pop(); [void]$all.Add($x); foreach ($k in $x.Controls) { $stack.Push($k) } }
+                $boxes = @($all | Where-Object { $_ -is [System.Windows.Forms.TextBox] -and $_.AccessibleName })
+                $sidebar = $boxes | Where-Object { $_.AccessibleName -eq 'Show or hide the session list' } | Select-Object -First 1
+                [void](& $press $sidebar ([System.Windows.Forms.Keys]'Control, Shift, F9'))
+                if ($sidebar.Text -ne 'Ctrl+Shift+F9') { throw "the box shows '$($sidebar.Text)'" }
+                $palette = $boxes | Where-Object { $_.AccessibleName -eq 'Command palette' } | Select-Object -First 1
+                [void](& $press $palette ([System.Windows.Forms.Keys]::Delete))
+                if ($palette.Text) { throw 'Delete did not empty the box' }
+                $first = @(Import-PSTermSnippets -Root $state.Root)[0]
+                $snippetBox = $boxes | Where-Object { $_.AccessibleName -eq [string]$first.name } | Select-Object -First 1
+                [void](& $press $snippetBox ([System.Windows.Forms.Keys]'Alt, F2'))
+            }
+            $saved = Import-PSTermSettings -Root $state.Root
+            Assert-Equal 'Ctrl+Shift+F9' $saved.keyBindings.sidebar
+            Assert-Equal '' $saved.keyBindings.palette
+            Assert-Equal 1 @($saved.snippetKeys).Count
+            $map = Get-PSTermKeyMap -Settings $saved
+            $snippetId = @($saved.snippetKeys)[0].id
+            Assert-Equal "snippet:$snippetId" $map[[int][System.Windows.Forms.Keys]'Alt, F2']
+            Assert-True (@(Import-PSTermSnippets -Root $state.Root) | Where-Object { $_.id -eq $snippetId }) 'the snippet with that key is not kept'
+            Assert-True (-not $map.ContainsKey([int][System.Windows.Forms.Keys]'Control, Shift, P')) 'the emptied command still has its key'
+
+            $before = $state.Split.Panel1Collapsed
+            $e = New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]'Control, Shift, F9')
+            Invoke-PSTermShortcut -State $state -EventArgs $e
+            Assert-True ($e.SuppressKeyPress -and $state.Split.Panel1Collapsed -ne $before) 'the new key did nothing'
+            Set-PSTermSidebar -State $state -Visible $true
+
+            # Ctrl+B again, by default: it toggles outside a terminal, and is left to a terminal that has the focus.
+            $saved.keyBindings = [pscustomobject]@{}; Save-PSTermSettings -Root $state.Root -Settings $saved; $state.KeyMap = $null
+            $term = New-Object PSTerm.Render.TerminalControl
+            $state.TabHost.Controls.Add($term)
+            try {
+                $term.Focus() | Out-Null; Pump 100
+                $e = New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]'Control, B')
+                Invoke-PSTermShortcut -State $state -EventArgs $e
+                Assert-True (-not $e.SuppressKeyPress) 'Ctrl+B was taken from the terminal'
+            }
+            finally { $state.TabHost.Controls.Remove($term); $term.Dispose() }
+            $state.QuickBox.Focus() | Out-Null; Pump 100
+            $e = New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]'Control, B')
+            Invoke-PSTermShortcut -State $state -EventArgs $e
+            Assert-True $e.SuppressKeyPress 'Ctrl+B did nothing outside the terminal'
+            Set-PSTermSidebar -State $state -Visible $true
+        }
+        finally {
+            Save-PSTermSettings -Root $state.Root -Settings $settingsBefore
+            if (-not $hadSnippets) { Remove-Item -LiteralPath $snippetFile -Force -ErrorAction SilentlyContinue }
+            $state.KeyMap = $null
+        }
+    }
+
     Test-Case 'the colour picker keeps the wheel, the numbers and the box in step' {
         $got = @{}
         $t = New-Object System.Windows.Forms.Timer; $t.Interval = 400

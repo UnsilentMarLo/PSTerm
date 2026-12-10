@@ -79,6 +79,8 @@ function New-PSTermMainWindow {
         KnownPorts  = @{}
         PortsReady  = $false
         PendingSidebarWidth = 0
+        # Keys -> what they do (Settings, Keys page); made on the first key press, dropped when Settings is saved.
+        KeyMap      = $null
         DetectedPorts = @()
     }
 
@@ -901,83 +903,74 @@ function Update-PSTermStatus {
 function Invoke-PSTermShortcut {
     param($State, $EventArgs)
 
-    $ctrl = $EventArgs.Control
-    $shift = $EventArgs.Shift
-    $alt = $EventArgs.Alt
-
-    # Ctrl+B toggles the session list. It has no use in a terminal that Ctrl+Shift
-    # does not cover, but plain Ctrl+letter belongs to the device, so it is only
-    # claimed when focus is not in a terminal (where ^B is cursor-left on a shell).
-    if ($ctrl -and -not $shift -and -not $alt -and $EventArgs.KeyCode -eq [System.Windows.Forms.Keys]::B) {
-        $focused = $State.Form.ActiveControl
-        if (-not ($focused -is [PSTerm.Render.TerminalControl])) {
-            $EventArgs.SuppressKeyPress = $true
-            Set-PSTermSidebar -State $State -Toggle
-            return
-        }
+    # Keys for commands and snippets come from Settings (the Keys page). The table is kept until Settings is saved.
+    if (-not ($State.PSObject.Properties['KeyMap'] -and $State.KeyMap)) {
+        $State | Add-Member -NotePropertyName KeyMap -NotePropertyValue (Get-PSTermKeyMap -Settings (Import-PSTermSettings -Root $State.Root)) -Force
     }
-
-    # Application commands live on Ctrl+Shift, the way Windows Terminal does it.
-    # Plain Ctrl+letter belongs to the device: Ctrl+R is reverse search, Ctrl+W
-    # deletes a word, Ctrl+L clears the screen, Ctrl+K kills to end of line. A
-    # terminal that claims them is unusable for exactly the work it exists for.
-    # Ctrl+Shift+C/V are left alone because the terminal handles copy and paste.
-    if ($ctrl -and $shift -and -not $alt) {
-        switch ($EventArgs.KeyCode) {
-            ([System.Windows.Forms.Keys]::P) {
-                $EventArgs.SuppressKeyPress = $true
-                Show-PSTermCommandPalette -State $State
-                return
-            }
-            ([System.Windows.Forms.Keys]::T) {
-                $EventArgs.SuppressKeyPress = $true
-                $State.QuickBox.Focus() | Out-Null
-                $State.QuickBox.SelectAll()
-                return
-            }
-            ([System.Windows.Forms.Keys]::W) {
-                $EventArgs.SuppressKeyPress = $true
-                Close-PSTermTab -State $State
-                return
-            }
-            ([System.Windows.Forms.Keys]::R) {
-                $EventArgs.SuppressKeyPress = $true
-                Restart-PSTermTab -State $State
-                return
-            }
-            ([System.Windows.Forms.Keys]::L) {
-                $EventArgs.SuppressKeyPress = $true
-                $tab = Get-PSTermActiveTab -State $State
-                if ($tab) { $tab.Control.ClearScrollback() }
-                return
-            }
-            ([System.Windows.Forms.Keys]::F) {
-                $EventArgs.SuppressKeyPress = $true
-                Show-PSTermFind -State $State
-                return
-            }
-            ([System.Windows.Forms.Keys]::Tab) {
-                $EventArgs.SuppressKeyPress = $true
-                Select-PSTermNextTab -State $State -Delta -1
-                return
-            }
-        }
-
-        # Ctrl+Shift+1..9 jumps straight to a tab.
-        if ($EventArgs.KeyCode -ge [System.Windows.Forms.Keys]::D1 -and $EventArgs.KeyCode -le [System.Windows.Forms.Keys]::D9) {
-            $index = [int]$EventArgs.KeyCode - [int][System.Windows.Forms.Keys]::D1
-            if ($index -lt $State.TabStrip.Count) {
-                $EventArgs.SuppressKeyPress = $true
-                $State.TabStrip.SelectedIndex = $index
-            }
-        }
+    $keys = $EventArgs.KeyData
+    if ($State.KeyMap.ContainsKey([int]$keys)) {
+        # Plain Ctrl+letter belongs to the device (Ctrl+R reverse search, Ctrl+W deletes a word, Ctrl+B
+        # cursor-left): such a key only does its command where the focus is not in a terminal.
+        $mods = $keys -band [System.Windows.Forms.Keys]::Modifiers
+        $code = $keys -band [System.Windows.Forms.Keys]::KeyCode
+        $deviceKey = $mods -eq [System.Windows.Forms.Keys]::Control -and $code -ge [System.Windows.Forms.Keys]::A -and $code -le [System.Windows.Forms.Keys]::Z
+        if ($deviceKey -and (Get-PSTermFocusedControl -State $State) -is [PSTerm.Render.TerminalControl]) { return }
+        $EventArgs.SuppressKeyPress = $true
+        $EventArgs.Handled = $true
+        Invoke-PSTermKeyAction -State $State -Action $State.KeyMap[[int]$keys]
         return
     }
 
-    # Ctrl+Tab cycles tabs. It has no control code, so nothing is taken from the device.
-    if ($ctrl -and -not $shift -and -not $alt -and $EventArgs.KeyCode -eq [System.Windows.Forms.Keys]::Tab) {
-        $EventArgs.SuppressKeyPress = $true
-        Select-PSTermNextTab -State $State -Delta 1
+    # Ctrl+Shift+1..9 jumps straight to a tab.
+    if ($EventArgs.Control -and $EventArgs.Shift -and -not $EventArgs.Alt -and
+        $EventArgs.KeyCode -ge [System.Windows.Forms.Keys]::D1 -and $EventArgs.KeyCode -le [System.Windows.Forms.Keys]::D9) {
+        $index = [int]$EventArgs.KeyCode - [int][System.Windows.Forms.Keys]::D1
+        if ($index -lt $State.TabStrip.Count) {
+            $EventArgs.SuppressKeyPress = $true
+            $State.TabStrip.SelectedIndex = $index
+        }
+    }
+}
+
+function Get-PSTermFocusedControl {
+    <# The control that has the keyboard: Form.ActiveControl stops at the first container (the split view). #>
+    param([Parameter(Mandatory)]$State)
+    $control = $State.Form.ActiveControl
+    while ($control -is [System.Windows.Forms.ContainerControl] -and $control.ActiveControl) { $control = $control.ActiveControl }
+    $control
+}
+
+function Invoke-PSTermKeyAction {
+    <# Do what a key is set to do: a command from Settings' Keys page, or "snippet:<id>". #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Action)
+
+    if ($Action -like 'snippet:*') {
+        $id = $Action.Substring(8)
+        $snippet = @(Import-PSTermSnippets -Root $State.Root -WarningAction SilentlyContinue) | Where-Object { $_.id -eq $id } | Select-Object -First 1
+        if (-not $snippet) { Set-PSTermStatusMessage -State $State -Message 'The snippet on that key no longer exists.' -Level Warning; return }
+        Invoke-PSTermSnippet -State $State -Snippet $snippet -FromKey
+        return
+    }
+    $tab = Get-PSTermActiveTab -State $State
+    switch ($Action) {
+        'palette' { Show-PSTermCommandPalette -State $State }
+        'quickconnect' { $State.QuickBox.Focus() | Out-Null; $State.QuickBox.SelectAll() }
+        'newconnection' { Invoke-PSTermNewConnection -State $State }
+        'duplicate' { if ($tab) { [void](New-PSTermSessionTab -State $State -Profile $tab.Profile -Temporary:([bool]$tab.Temp)) } }
+        'reconnect' { Restart-PSTermTab -State $State }
+        'closetab' { Close-PSTermTab -State $State }
+        'nexttab' { Select-PSTermNextTab -State $State -Delta 1 }
+        'prevtab' { Select-PSTermNextTab -State $State -Delta -1 }
+        'find' { Show-PSTermFind -State $State }
+        'clearscrollback' { if ($tab) { $tab.Control.ClearScrollback() } }
+        'break' { Invoke-PSTermSendBreak -State $State }
+        'broadcast' { Show-PSTermBroadcastDialog -State $State }
+        'snippets' {
+            $at = $(if ($tab) { $tab.Control.PointToScreen((New-Object System.Drawing.Point(20, 20))) } else { [System.Windows.Forms.Cursor]::Position })
+            Show-PSTermSnippetMenu -State $State -Location $at
+        }
+        'sidebar' { Set-PSTermSidebar -State $State -Toggle }
+        'settings' { Show-PSTermSettings -State $State }
     }
 }
 

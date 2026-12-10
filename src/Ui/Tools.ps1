@@ -553,7 +553,12 @@ function Invoke-PSTermSnippet {
     .SYNOPSIS
         Fill in a snippet's variables, show exactly what will be sent, and send it to the active tab.
     #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Snippet)
+    param(
+        [Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Snippet,
+        # Sent with its key: it goes out without the question, unless it holds a command that can take the device
+        # out of service.
+        [switch]$FromKey
+    )
 
     $tab = Get-PSTermActiveTab -State $State
     if (-not $tab -or -not $tab.Session -or $tab.Closed) {
@@ -590,8 +595,8 @@ function Invoke-PSTermSnippet {
     $shown = @($lines | Select-Object -First 14)
     $preview = ($shown -join "`r`n") + $(if ($lines.Count -gt $shown.Count) { "`r`n... and $($lines.Count - $shown.Count) more lines" } else { '' })
     $warning = Get-PSTermPasteWarning -Text ($lines -join "`n")
-    $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title ([string]$Snippet.name) -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
-        -Message ("Send $($lines.Count) line$(if ($lines.Count -ne 1) { 's' }) to '$($tab.Profile.name)'? Each one is typed and run, as if you had entered it.`r`n`r`n$preview" + $(if ($warning) { "`r`n`r`n$warning" } else { '' }))
+    $answer = $(if ($FromKey -and -not $warning) { 'Yes' } else { Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title ([string]$Snippet.name) -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
+        -Message ("Send $($lines.Count) line$(if ($lines.Count -ne 1) { 's' }) to '$($tab.Profile.name)'? Each one is typed and run, as if you had entered it.`r`n`r`n$preview" + $(if ($warning) { "`r`n`r`n$warning" } else { '' })) })
     if ($answer -ne 'Yes') { return }
 
     $text = ($lines -join "`r") + "`r"
@@ -1723,9 +1728,9 @@ function Show-PSTermColorPicker {
 function Show-PSTermSettings {
     <#
     .SYNOPSIS
-        Everything that applies to PSTerm as a whole, on three pages.
+        Everything that applies to PSTerm as a whole, on four pages.
     #>
-    param([Parameter(Mandatory)]$State, [ValidateSet('General', 'Terminal', 'Window')][string]$Page = 'General')
+    param([Parameter(Mandatory)]$State, [ValidateSet('General', 'Terminal', 'Window', 'Keys')][string]$Page = 'General')
 
     $settings = Import-PSTermSettings -Root $State.Root
     $theme = $State.Theme
@@ -1911,12 +1916,40 @@ function Show-PSTermSettings {
     & $showWindow
     & $showTerminal
 
+    # ---- keys ------------------------------------------------------------------------
+    $keysGrid = New-PSTermFieldGrid
+    $keyBoxes = [ordered]@{}
+    $ownKeys = $(if ($settings.keyBindings) { $settings.keyBindings } else { [pscustomobject]@{} })
+    & $addHeading $keysGrid 'Commands'
+    foreach ($keyAction in Get-PSTermKeyActions) {
+        $keyValue = $(if ($ownKeys.PSObject.Properties[$keyAction.Name]) { [string]$ownKeys.($keyAction.Name) } else { $keyAction.Default })
+        $keyBox = Add-PSTermField $keysGrid $keyAction.Label (New-PSTermKeyField -Value $keyValue) $theme -Tips $shell.Tips `
+            -Tip "Click here and press the keys for: $($keyAction.Label). Delete or Backspace leaves it without a key.$(if ($keyAction.Default) { " Default: $($keyAction.Default)." })"
+        $keyBox.AccessibleName = $keyAction.Label
+        $keyBoxes[$keyAction.Name] = $keyBox
+    }
+    $snippetBoxes = [ordered]@{}
+    $snippetList = @(Import-PSTermSnippets -Root $State.Root -WarningAction SilentlyContinue)
+    & $addHeading $keysGrid 'Snippets'
+    if (-not $snippetList.Count) { [void](Add-PSTermField $keysGrid '' (& $newNote 'No snippets saved yet (Snippets > Manage snippets).') $theme) }
+    foreach ($keySnippet in $snippetList) {
+        $keyOwn = @($settings.snippetKeys) | Where-Object { $_ -and $_.PSObject.Properties['id'] -and $_.id -eq $keySnippet.id } | Select-Object -First 1
+        $keyLabel = [string]$keySnippet.name
+        if ($keyLabel.Length -gt 30) { $keyLabel = $keyLabel.Substring(0, 28) + '...' }
+        $keyBox = Add-PSTermField $keysGrid $keyLabel (New-PSTermKeyField -Value $(if ($keyOwn) { [string]$keyOwn.keys } else { '' })) $theme -Tips $shell.Tips `
+            -Tip "Click here and press the keys that send '$($keySnippet.name)' to the active tab. It is sent at once, without the question; one that holds a command such as reload or erase is still asked about."
+        $keyBox.AccessibleName = [string]$keySnippet.name
+        $snippetBoxes[[string]$keySnippet.id] = $keyBox
+    }
+    $keysNote = & $newNote 'Click a box and press the keys; Delete or Backspace empties it. Keys with Ctrl and Shift, Alt, or F1 to F12 work everywhere. Plain Ctrl+letter keys belong to the device: in a terminal they are sent to it, and only do their command elsewhere in the window.'
+
     # ---- pages -----------------------------------------------------------------------
-    $pageNames = @('General', 'Terminal', 'Window')
+    $pageNames = @('General', 'Terminal', 'Window', 'Keys')
     $pages = @(
         (New-PSTermPage -Scale $scale -Contents @($general, $filesNote))
         (New-PSTermPage -Scale $scale -Contents @($terminal))
         (New-PSTermPage -Scale $scale -Contents @($window))
+        (New-PSTermPage -Scale $scale -Contents @($keysGrid, $keysNote))
     )
     $strip = New-PSTermPageStrip -Titles $pageNames -Scale $scale -Font $shell.Form.Font
     $pageHost = New-Object PSTerm.Render.ThemedPanel
@@ -1931,6 +1964,11 @@ function Show-PSTermSettings {
     $shell.Tips.SetTip($reset, 'Empty the colour boxes on this page, for PSTerm''s own colours. Applied when you press Save.')
     $shell.Flow.Controls.Add($reset)
     $reset.Add_Click({
+        if ($strip.SelectedIndex -eq 3) {
+            foreach ($action in Get-PSTermKeyActions) { $keyBoxes[$action.Name].Text = $action.Default }
+            foreach ($box in $snippetBoxes.Values) { $box.Text = '' }
+            return
+        }
         if ($strip.SelectedIndex -eq 1) {
             $scheme.SelectedIndex = 0
             foreach ($key in 'terminalForeground', 'terminalBackground', 'terminalCursor') { $rows[$key].Tag.Text = '' }
@@ -1943,6 +1981,8 @@ function Show-PSTermSettings {
         for ($i = 0; $i -lt $pages.Count; $i++) { $pages[$i].Visible = ($i -eq $index) }
         if ($index -ge 0) { $pages[$index].BringToFront() }
         $reset.Visible = ($index -gt 0)
+        $reset.Text = $(if ($index -eq 3) { 'Reset keys' } else { 'Reset colours' })
+        $shell.Tips.SetTip($reset, $(if ($index -eq 3) { 'Put every command back on its own keys and take the keys off the snippets. Applied when you press Save.' } else { 'Empty the colour boxes on this page, for PSTerm''s own colours. Applied when you press Save.' }))
     }.GetNewClosure()
     $strip.Add_SelectedChanged({ param($sender, $e) & $showPage $e.Index }.GetNewClosure())
     $strip.SelectedIndex = [array]::IndexOf($pageNames, $Page)
@@ -1970,6 +2010,28 @@ function Show-PSTermSettings {
                 }
             }
         }
+        if (-not $wrong) {
+            # Keys: each readable, allowed, and on one thing only.
+            $taken = @{}
+            $all = @(foreach ($name in $keyBoxes.Keys) { ,@($keyBoxes[$name]) }) + @(foreach ($id in $snippetBoxes.Keys) { ,@($snippetBoxes[$id]) })
+            foreach ($pair in $all) {
+                $box = $pair[0]
+                $text = $box.Text.Trim()
+                if (-not $text) { continue }
+                $keys = ConvertFrom-PSTermKeys -Text $text
+                $why = $(if ($keys -eq [System.Windows.Forms.Keys]::None) { 'these keys cannot be read' } else { Test-PSTermKeysAllowed -Keys $keys })
+                if (-not $why -and $taken.ContainsKey([int]$keys)) { $why = "$text is already on $($taken[[int]$keys])" }
+                if ($why) { $wrong = @(3, "$($box.AccessibleName)", '', "$($box.AccessibleName): $why."); break }
+                $taken[[int]$keys] = [string]$box.AccessibleName
+            }
+        }
+        if ($wrong -and $wrong.Count -gt 3) {
+            $e.Cancel = $true
+            $sender.DialogResult = 'None'
+            $strip.SelectedIndex = 3
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Settings' -Level Warning -Message $wrong[3])
+            return
+        }
         if ($wrong) {
             $e.Cancel = $true
             $sender.DialogResult = 'None'
@@ -1987,6 +2049,9 @@ function Show-PSTermSettings {
         $width = ConvertTo-PSTermColumns -Text $columns.Text
         $chosen.Columns = $(if ($width -gt 0) { [string]$width } else { 'Fit' })
         $chosen.Dns = $dnsDomain.Text.Trim().Trim('.')
+        $chosen.Keys = [pscustomobject]@{}
+        foreach ($name in $keyBoxes.Keys) { $chosen.Keys | Add-Member -NotePropertyName $name -NotePropertyValue $keyBoxes[$name].Text.Trim() }
+        $chosen.SnippetKeys = @(foreach ($id in $snippetBoxes.Keys) { if ($snippetBoxes[$id].Text.Trim()) { [pscustomobject]@{ id = $id; keys = $snippetBoxes[$id].Text.Trim() } } })
     }.GetNewClosure())
 
     if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
@@ -2001,6 +2066,12 @@ function Show-PSTermSettings {
     $settings.checkForUpdates = $updates.Checked
     $settings.reopenSessions = $reopen.Checked
     $settings.dnsDomain = $chosen.Dns
+    $settings.keyBindings = $chosen.Keys
+    # Keys of snippets this window did not list (another PC's file, say) are kept.
+    $listed = @($snippetBoxes.Keys)
+    $settings.snippetKeys = @(@($settings.snippetKeys) | Where-Object { $_ -and $_.PSObject.Properties['id'] -and $listed -notcontains [string]$_.id }) + @($chosen.SnippetKeys)
+    # The examples shown before any snippet was saved get new ids each time they are made up: keep them, so a key stays on one.
+    if (@($chosen.SnippetKeys).Count -and -not (Test-Path -LiteralPath (Get-PSTermSnippetPath -Root $State.Root))) { Save-PSTermSnippets -Root $State.Root -Snippet $snippetList }
     $settings.rightClick = $chosen.RightClick
     $settings.copyOnSelect = $copySelect.Checked
     $settings.terminalColumns = $chosen.Columns
@@ -2018,6 +2089,7 @@ function Show-PSTermSettings {
     Apply-PSTermTheme -State $State
     Update-PSTermHighlights -State $State
     Update-PSTermTerminalOptions -State $State
+    if ($State.PSObject.Properties['KeyMap']) { $State.KeyMap = $null }
     Set-PSTermStatusMessage -State $State -Message 'Settings saved. The serial port setting applies the next time PSTerm starts.'
 
     # Last, because it reads everything again from the folder it moves to.

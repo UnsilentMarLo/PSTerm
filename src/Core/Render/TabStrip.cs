@@ -276,6 +276,18 @@ namespace PSTerm.Render
             }
         }
 
+        // The selected tab is scrolled into view when it is chosen, which can be before the strip has its
+        // real width: a dialog opened on its fourth page then showed no tabs at all. Look again when it grows.
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            int viewport = Math.Max(0, Width - TrailingWidth);
+            int maxScroll = Math.Max(0, _items.Count * TabWidth - viewport);
+            if (_scrollOffset > maxScroll) _scrollOffset = maxScroll;
+            if (_selectedIndex >= 0) EnsureVisible(_selectedIndex);
+            Invalidate();
+        }
+
         private void EnsureVisible(int index)
         {
             if (index < 0 || index >= _items.Count) return;

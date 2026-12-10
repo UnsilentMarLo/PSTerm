@@ -1193,6 +1193,7 @@ function Show-PSTermCommandPalette {
     Add-Command 'Settings...'            'Default user, profile folder' { Show-PSTermSettings -State $State }.GetNewClosure()
     Add-Command 'Terminal settings...'   'Colours, paste, highlighting' { Show-PSTermSettings -State $State -Page Terminal }.GetNewClosure()
     Add-Command 'Window colours...'      'Theme and its colours'        { Show-PSTermSettings -State $State -Page Window }.GetNewClosure()
+    Add-Command 'Keys...'                'Keys for commands and snippets' { Show-PSTermSettings -State $State -Page Keys }.GetNewClosure()
     Add-Command 'Master password...'     'Share passwords between PCs' { Show-PSTermMasterPassword -State $State }.GetNewClosure()
     Add-Command 'Close tab'              'Ctrl+Shift+W' { Close-PSTermTab -State $State }.GetNewClosure()
     Add-Command 'Reconnect tab'          'Ctrl+Shift+R' { Restart-PSTermTab -State $State }.GetNewClosure()

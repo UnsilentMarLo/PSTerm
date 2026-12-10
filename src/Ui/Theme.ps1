@@ -556,6 +556,32 @@ function New-PSTermWindowPreview {
     $panel
 }
 
+function New-PSTermKeyField {
+    <#
+    .SYNOPSIS
+        A box that takes the keys pressed in it ("Ctrl+Shift+P") instead of text. Delete or Backspace empties it;
+        Tab, Enter and Escape on their own keep their usual meaning in the dialog.
+    #>
+    param([string]$Value = '')
+
+    $box = New-PSTermTextField $Value
+    $box.ShortcutsEnabled = $false
+    $box.Add_PreviewKeyDown({
+        param($sender, $e)
+        $plain = $e.Modifiers -eq [System.Windows.Forms.Keys]::None
+        if (-not ($plain -and $e.KeyCode -in @([System.Windows.Forms.Keys]::Tab, [System.Windows.Forms.Keys]::Enter, [System.Windows.Forms.Keys]::Escape))) { $e.IsInputKey = $true }
+    })
+    $box.Add_KeyDown({
+        param($sender, $e)
+        $e.SuppressKeyPress = $true
+        $e.Handled = $true
+        if ($e.Modifiers -eq [System.Windows.Forms.Keys]::None -and $e.KeyCode -in @([System.Windows.Forms.Keys]::Delete, [System.Windows.Forms.Keys]::Back)) { $sender.Text = ''; return }
+        $text = Format-PSTermKeys -Keys $e.KeyData
+        if ($text) { $sender.Text = $text; $sender.SelectionStart = $sender.Text.Length }
+    })
+    $box
+}
+
 function New-PSTermPage {
     <# One page of a tabbed dialog: the controls stacked from the top, scrolling when they do not fit. #>
     param([Parameter(Mandatory)][System.Windows.Forms.Control[]]$Contents, [double]$Scale = 1.0)

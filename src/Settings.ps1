@@ -155,7 +155,115 @@ function New-PSTermDefaultSettings {
         lastSessions     = @()
         # DNS domain for short host names, for connections and folders that set none. '' = Windows' own search list.
         dnsDomain        = ''
+        # Keys for commands: command -> keys as written in Settings ("Ctrl+Shift+P"; '' = none). Missing ones have
+        # their default (Get-PSTermKeyActions).
+        keyBindings      = [pscustomobject]@{}
+        # Snippets on keys: @{ id; keys }.
+        snippetKeys      = @()
     }
+}
+
+# =============================================================================
+# Keys
+# =============================================================================
+
+function Get-PSTermKeyActions {
+    <# The commands that can be put on a key, in the order Settings lists them: Name, Label and the default keys. #>
+    @(
+        @{ Name = 'palette'; Label = 'Command palette'; Default = 'Ctrl+Shift+P' }
+        @{ Name = 'quickconnect'; Label = 'Go to the connect bar'; Default = 'Ctrl+Shift+T' }
+        @{ Name = 'newconnection'; Label = 'New connection'; Default = '' }
+        @{ Name = 'duplicate'; Label = 'Duplicate the tab'; Default = '' }
+        @{ Name = 'reconnect'; Label = 'Reconnect'; Default = 'Ctrl+Shift+R' }
+        @{ Name = 'closetab'; Label = 'Close the tab'; Default = 'Ctrl+Shift+W' }
+        @{ Name = 'nexttab'; Label = 'Next tab'; Default = 'Ctrl+Tab' }
+        @{ Name = 'prevtab'; Label = 'Previous tab'; Default = 'Ctrl+Shift+Tab' }
+        @{ Name = 'find'; Label = 'Find'; Default = 'Ctrl+Shift+F' }
+        @{ Name = 'clearscrollback'; Label = 'Clear the scrollback'; Default = 'Ctrl+Shift+L' }
+        @{ Name = 'break'; Label = 'Send break'; Default = '' }
+        @{ Name = 'broadcast'; Label = 'Broadcast'; Default = '' }
+        @{ Name = 'snippets'; Label = 'Snippets menu'; Default = '' }
+        @{ Name = 'sidebar'; Label = 'Show or hide the session list'; Default = 'Ctrl+B' }
+        @{ Name = 'settings'; Label = 'Settings'; Default = '' }
+    ) | ForEach-Object { [pscustomobject]$_ }
+}
+
+function Format-PSTermKeys {
+    <# Keys (with modifiers) as Settings writes them: "Ctrl+Shift+P", "Alt+F5", "Ctrl+1". Nothing for a modifier alone. #>
+    param([System.Windows.Forms.Keys]$Keys)
+    $code = $Keys -band [System.Windows.Forms.Keys]::KeyCode
+    if ($code -in @([System.Windows.Forms.Keys]::None, [System.Windows.Forms.Keys]::ControlKey, [System.Windows.Forms.Keys]::ShiftKey, [System.Windows.Forms.Keys]::Menu,
+            [System.Windows.Forms.Keys]::LControlKey, [System.Windows.Forms.Keys]::RControlKey, [System.Windows.Forms.Keys]::LShiftKey, [System.Windows.Forms.Keys]::RShiftKey,
+            [System.Windows.Forms.Keys]::LMenu, [System.Windows.Forms.Keys]::RMenu, [System.Windows.Forms.Keys]::LWin, [System.Windows.Forms.Keys]::RWin)) { return '' }
+    $parts = @()
+    if ($Keys -band [System.Windows.Forms.Keys]::Control) { $parts += 'Ctrl' }
+    if ($Keys -band [System.Windows.Forms.Keys]::Shift) { $parts += 'Shift' }
+    if ($Keys -band [System.Windows.Forms.Keys]::Alt) { $parts += 'Alt' }
+    $name = [string]$code
+    if ($name -match '^D(\d)$') { $name = $Matches[1] }
+    ($parts + $name) -join '+'
+}
+
+function ConvertFrom-PSTermKeys {
+    <# "Ctrl+Shift+P" back to Keys; None when it cannot be read. #>
+    param([string]$Text)
+    $keys = [System.Windows.Forms.Keys]::None
+    $parts = @(([string]$Text).Split('+') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if (-not $parts.Count) { return $keys }
+    foreach ($part in @($parts | Select-Object -First ($parts.Count - 1))) {
+        switch -regex ($part) {
+            '^(Ctrl|Control)$' { $keys = $keys -bor [System.Windows.Forms.Keys]::Control }
+            '^Shift$' { $keys = $keys -bor [System.Windows.Forms.Keys]::Shift }
+            '^Alt$' { $keys = $keys -bor [System.Windows.Forms.Keys]::Alt }
+            default { return [System.Windows.Forms.Keys]::None }
+        }
+    }
+    $last = $parts[-1]
+    if ($last -match '^\d$') { $last = "D$last" }
+    $code = [System.Windows.Forms.Keys]::None
+    if ($last -match '^(Control|ControlKey|Shift|ShiftKey|Alt|Menu|None)$' -or -not [Enum]::TryParse($last, $true, [ref]$code)) { return [System.Windows.Forms.Keys]::None }
+    $keys -bor $code
+}
+
+function Test-PSTermKeysAllowed {
+    <# '' when the keys can carry a command or a snippet, else why not. #>
+    param([System.Windows.Forms.Keys]$Keys)
+    $code = $Keys -band [System.Windows.Forms.Keys]::KeyCode
+    $mods = $Keys -band [System.Windows.Forms.Keys]::Modifiers
+    if ($code -eq [System.Windows.Forms.Keys]::None) { return 'no key was pressed' }
+    $isF = $code -ge [System.Windows.Forms.Keys]::F1 -and $code -le [System.Windows.Forms.Keys]::F24
+    if ($mods -eq [System.Windows.Forms.Keys]::None -and -not $isF) { return 'a key without Ctrl or Alt is needed for typing' }
+    if ($mods -eq [System.Windows.Forms.Keys]::Shift -and -not $isF) { return 'Shift alone types capitals' }
+    $ctrlShift = [System.Windows.Forms.Keys]::Control -bor [System.Windows.Forms.Keys]::Shift
+    if ($mods -eq $ctrlShift -and $code -in @([System.Windows.Forms.Keys]::C, [System.Windows.Forms.Keys]::V)) { return 'Ctrl+Shift+C and V copy and paste in the terminal' }
+    if ($mods -eq $ctrlShift -and $code -ge [System.Windows.Forms.Keys]::D1 -and $code -le [System.Windows.Forms.Keys]::D9) { return 'Ctrl+Shift+1 to 9 go to a tab' }
+    if ($mods -eq [System.Windows.Forms.Keys]::Alt -and $code -eq [System.Windows.Forms.Keys]::F4) { return 'Alt+F4 closes the window' }
+    ''
+}
+
+function Get-PSTermKeyMap {
+    <#
+    .SYNOPSIS
+        Keys -> what they do: a command's name, or "snippet:<id>". Keys that cannot be read or are not allowed
+        are left out; where two share keys, the first in Settings' order wins.
+    #>
+    param([Parameter(Mandatory)]$Settings)
+
+    $map = @{}
+    $own = $(if ($Settings.PSObject.Properties['keyBindings'] -and $Settings.keyBindings) { $Settings.keyBindings } else { [pscustomobject]@{} })
+    foreach ($action in Get-PSTermKeyActions) {
+        $text = $(if ($own.PSObject.Properties[$action.Name]) { [string]$own.($action.Name) } else { $action.Default })
+        $keys = ConvertFrom-PSTermKeys -Text $text
+        if ($keys -eq [System.Windows.Forms.Keys]::None -or (Test-PSTermKeysAllowed -Keys $keys)) { continue }
+        if (-not $map.ContainsKey([int]$keys)) { $map[[int]$keys] = $action.Name }
+    }
+    foreach ($entry in @($(if ($Settings.PSObject.Properties['snippetKeys']) { $Settings.snippetKeys } else { @() }))) {
+        if (-not $entry -or -not $entry.PSObject.Properties['id'] -or -not $entry.PSObject.Properties['keys']) { continue }
+        $keys = ConvertFrom-PSTermKeys -Text ([string]$entry.keys)
+        if ($keys -eq [System.Windows.Forms.Keys]::None -or (Test-PSTermKeysAllowed -Keys $keys)) { continue }
+        if (-not $map.ContainsKey([int]$keys)) { $map[[int]$keys] = "snippet:$($entry.id)" }
+    }
+    $map
 }
 
 function Import-PSTermSettings {

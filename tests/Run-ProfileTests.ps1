@@ -725,6 +725,34 @@ Test-Case 'trusting new host keys follows the folder: connections already there 
     Assert-True ([object]::ReferenceEquals($p, (Get-PSTermConnectProfile -Store $store -Profile $p))) 'copied for nothing'
 }
 
+Test-Case 'keys are written and read back, refused where they belong to typing or the terminal, and mapped' {
+    Add-Type -AssemblyName System.Windows.Forms
+    foreach ($text in 'Ctrl+Shift+P', 'Alt+F5', 'F7', 'Ctrl+1', 'Ctrl+Shift+Tab', 'Ctrl+Alt+Delete') {
+        Assert-Equal $text (Format-PSTermKeys -Keys (ConvertFrom-PSTermKeys -Text $text))
+    }
+    Assert-Equal 'None' ([string](ConvertFrom-PSTermKeys -Text 'Ctrl+Nonsense'))
+    Assert-Equal 'None' ([string](ConvertFrom-PSTermKeys -Text 'Ctrl+'))
+    Assert-Equal '' (Format-PSTermKeys -Keys ([System.Windows.Forms.Keys]'Control, ControlKey'))
+    foreach ($bad in 'P', 'Shift+P', 'Ctrl+Shift+C', 'Ctrl+Shift+V', 'Ctrl+Shift+3', 'Alt+F4') {
+        Assert-True ([bool](Test-PSTermKeysAllowed -Keys (ConvertFrom-PSTermKeys -Text $bad))) "$bad was allowed"
+    }
+    foreach ($good in 'F5', 'Shift+F5', 'Ctrl+Shift+K', 'Alt+K', 'Ctrl+B') {
+        Assert-Equal '' (Test-PSTermKeysAllowed -Keys (ConvertFrom-PSTermKeys -Text $good)) $good
+    }
+    $settings = New-PSTermDefaultSettings
+    $map = Get-PSTermKeyMap -Settings $settings
+    Assert-Equal 'palette' $map[[int](ConvertFrom-PSTermKeys -Text 'Ctrl+Shift+P')]
+    Assert-Equal 'sidebar' $map[[int](ConvertFrom-PSTermKeys -Text 'Ctrl+B')]
+    $settings.keyBindings = [pscustomobject]@{ palette = 'F1'; find = 'F1'; reconnect = 'Ctrl+Shift+C'; closetab = '' }
+    $settings.snippetKeys = @([pscustomobject]@{ id = 'abc'; keys = 'Alt+1' }, [pscustomobject]@{ id = 'dup'; keys = 'F1' })
+    $map = Get-PSTermKeyMap -Settings $settings
+    Assert-Equal 'palette' $map[[int](ConvertFrom-PSTermKeys -Text 'F1')] 'the first one on a key should win'
+    Assert-Equal 'snippet:abc' $map[[int](ConvertFrom-PSTermKeys -Text 'Alt+1')]
+    Assert-True (-not ($map.Values -contains 'reconnect')) 'a refused key was mapped'
+    Assert-True (-not ($map.Values -contains 'closetab')) 'an emptied command kept its key'
+    Assert-Equal 'nexttab' $map[[int](ConvertFrom-PSTermKeys -Text 'Ctrl+Tab')] 'a command not in the file lost its default'
+}
+
 Test-Case 'a DNS domain comes from the connection, its folders or the settings, and completes a short host name' {
     $store = New-TestStore
     $site = Add-PSTermFolder -Store $store -Path 'Site A'
