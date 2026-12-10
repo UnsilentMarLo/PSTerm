@@ -57,6 +57,37 @@ namespace PSTerm.Render
         public TreeButtonEventArgs(TreeNode node, string button) { Node = node; Button = button; }
     }
 
+    /// <summary>Sort keys that put "sw2" before "sw10": every run of digits padded to one width.</summary>
+    public static class NaturalOrder
+    {
+        public static string Key(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            System.Text.StringBuilder key = new System.Text.StringBuilder(text.Length + 16);
+            int i = 0;
+            while (i < text.Length)
+            {
+                char c = text[i];
+                if (c >= '0' && c <= '9')
+                {
+                    int start = i;
+                    while (i < text.Length && text[i] >= '0' && text[i] <= '9') i++;
+                    int first = start;
+                    while (first < i - 1 && text[first] == '0') first++;
+                    int digits = i - first;
+                    if (digits < 12) key.Append('0', 12 - digits);
+                    key.Append(text, first, digits);
+                }
+                else
+                {
+                    key.Append(char.ToLowerInvariant(c));
+                    i++;
+                }
+            }
+            return key.ToString();
+        }
+    }
+
     public class ThemedTreeView : TreeView
     {
         private const int TVS_NOHSCROLL = 0x8000;

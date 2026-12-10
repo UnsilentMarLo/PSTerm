@@ -316,8 +316,11 @@ function New-PSTermFolderMarks {
     if ($UserBox) { $rows['sshUser'] = @($UserBox.Parent, $UserBox) }
     $n = 0
     foreach ($panel in $marks.PasswordPanels) { $rows["password$n"] = @($panel.Parent, $panel); $n++ }
+    # The grids are laid out already: without this every mark added would lay its grid out again.
+    $held = @{}
     foreach ($key in @($rows.Keys)) {
         $grid = $rows[$key][0]; $control = $rows[$key][1]
+        if (-not $held.ContainsKey($grid.GetHashCode())) { $grid.SuspendLayout(); $held[$grid.GetHashCode()] = $grid }
         if (-not $marks.Grids.ContainsKey($grid.GetHashCode())) {
             $grid.ColumnCount = 3
             $style = New-Object System.Windows.Forms.ColumnStyle('Absolute', 0)
@@ -327,9 +330,10 @@ function New-PSTermFolderMarks {
         $label = New-PSTermLabel -Text '' -Theme $Theme
         $label.BackColor = [System.Drawing.Color]::Transparent
         $label.Visible = $false
-        $grid.Controls.Add($label, 2, $grid.GetPositionFromControl($control).Row)
+        $grid.Controls.Add($label, 2, $grid.GetRow($control))
         $marks.Labels[$key] = $label
     }
+    foreach ($grid in $held.Values) { $grid.ResumeLayout($true) }
 
     $changed = { Update-PSTermFolderMarks -Marks $marks }.GetNewClosure()
     $watch = @($Fields.Values | ForEach-Object { if ($_[1] -is [System.Windows.Forms.TableLayoutPanel]) { $_[1].Tag } else { $_[1] } }) + @($UserBox, $TrustBox, $FolderBox) + @($marks.PasswordPanels | ForEach-Object { $_.Tag }) + $marks.LoginBoxes

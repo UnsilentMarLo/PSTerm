@@ -112,19 +112,14 @@ function Update-PSTermTree {
             })
         }
 
-        $label = {
-            param($profile)
+        $addProfileNode = {
+            param($collection, $profile)
             $text = [string]$profile.name
             $target = Get-PSTermProfileTarget -Profile $profile
             if ($target -and $target -ne $text) { $text = "$text   -   $target" }
-            $text
-        }
-
-        $addProfileNode = {
-            param($collection, $profile)
-            $node = $collection.Add((& $label $profile))
+            $node = $collection.Add($text)
             $node.Tag = "p:$($profile.id)"
-            $node.ToolTipText = "$($profile.type): $(Get-PSTermProfileTarget -Profile $profile)"
+            $node.ToolTipText = "$($profile.type): $target"
             $cloud = Get-PSTermCloudSummary -Profile $profile
             if ($cloud) {
                 $node.ToolTipText += "`n$cloud"
@@ -171,36 +166,35 @@ function Update-PSTermTree {
         # Each folder's folders, connections and separator lines, in the order chosen for it (Store.ps1).
         $folderSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
         foreach ($path in $folderPaths) { [void]$folderSet.Add($path) }
-        $contents = @{}
-        $put = {
-            param([string]$folder, $entry)
-            $key = $folder.ToLowerInvariant()
-            if (-not $contents.ContainsKey($key)) { $contents[$key] = New-Object System.Collections.ArrayList }
-            [void]$contents[$key].Add($entry)
-        }
+        # Filled in plain loops, not through a helper: a call costs more than the work, a few hundred times over.
+        $contents = New-Object 'System.Collections.Generic.Dictionary[string,System.Collections.ArrayList]' ([StringComparer]::OrdinalIgnoreCase)
         $records = @{}
         foreach ($record in @($State.Store.folders)) { if ($record) { $records[([string]$record.path).ToLowerInvariant()] = $record } }
         foreach ($path in $folderPaths) {
-            & $put (Get-PSTermParentFolder -Path $path) (New-PSTermEntry -Kind f -Value $path -Object $records[$path.ToLowerInvariant()] -Name @(Split-PSTermFolderPath -Path $path)[-1])
+            $cut = $path.LastIndexOf('/')
+            $key = $(if ($cut -gt 0) { $path.Substring(0, $cut) } else { '' })
+            if (-not $contents.ContainsKey($key)) { $contents[$key] = New-Object System.Collections.ArrayList }
+            [void]$contents[$key].Add([pscustomobject]@{ Kind = 'f'; Value = $path; Object = $records[$path.ToLowerInvariant()]; Name = $path.Substring($cut + 1) })
         }
         foreach ($profile in $profiles) {
-            $folder = [string]$profile.folder
-            if (-not $folderSet.Contains($folder)) { $folder = '' }
-            & $put $folder (New-PSTermEntry -Kind p -Value ([string]$profile.id) -Object $profile -Name ([string]$profile.name))
+            $key = [string]$profile.folder
+            if (-not $folderSet.Contains($key)) { $key = '' }
+            if (-not $contents.ContainsKey($key)) { $contents[$key] = New-Object System.Collections.ArrayList }
+            [void]$contents[$key].Add([pscustomobject]@{ Kind = 'p'; Value = [string]$profile.id; Object = $profile; Name = [string]$profile.name })
         }
         # A search shows only what matches: no separators then.
         if (-not $pattern) {
             foreach ($separator in @(Get-PSTermSeparators -Store $State.Store)) {
-                $folder = [string]$separator.folder
-                if ($folder -and -not $folderSet.Contains($folder)) { continue }
-                & $put $folder (New-PSTermEntry -Kind s -Value ([string]$separator.id) -Object $separator -Name ([string]$separator.label))
+                $key = [string]$separator.folder
+                if ($key -and -not $folderSet.Contains($key)) { continue }
+                if (-not $contents.ContainsKey($key)) { $contents[$key] = New-Object System.Collections.ArrayList }
+                [void]$contents[$key].Add([pscustomobject]@{ Kind = 's'; Value = [string]$separator.id; Object = $separator; Name = [string]$separator.label })
             }
         }
         $addLevel = {
             param($collection, [string]$folder)
-            $key = $folder.ToLowerInvariant()
-            if (-not $contents.ContainsKey($key)) { return }
-            foreach ($entry in @(Sort-PSTermEntries -Store $State.Store -Path $folder -Entries @($contents[$key]))) {
+            if (-not $contents.ContainsKey($folder)) { return }
+            foreach ($entry in @(Sort-PSTermEntries -Store $State.Store -Path $folder -Entries @($contents[$folder]))) {
                 switch ($entry.Kind) {
                     'f' {
                         $node = $collection.Add($entry.Name)

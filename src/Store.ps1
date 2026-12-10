@@ -42,7 +42,8 @@ function Test-PSTermTextContains {
 
 function Get-PSTermFolderRecord {
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Path)
-    @($Store.folders) | Where-Object { $_.path -eq $Path } | Select-Object -First 1
+    # A loop, not a pipeline: the session list asks this for every folder each time it is built.
+    foreach ($record in @($Store.folders)) { if ($record -and $record.path -eq $Path) { return $record } }
 }
 
 function Split-PSTermFolderPath {
@@ -1021,7 +1022,7 @@ function Get-PSTermSortChoices {
 function Get-PSTermNaturalKey {
     <# Text that sorts "sw2" before "sw10": every run of digits padded to the same width. #>
     param([AllowEmptyString()][AllowNull()][string]$Text)
-    [regex]::Replace(([string]$Text).ToLowerInvariant(), '\d+', [System.Text.RegularExpressions.MatchEvaluator] { param($m) $m.Value.TrimStart('0').PadLeft(12, '0') })
+    [PSTerm.Render.NaturalOrder]::Key([string]$Text)
 }
 
 function Get-PSTermHostSortKey {
@@ -1091,7 +1092,7 @@ function Sort-PSTermEntries {
     #>
     param([Parameter(Mandatory)]$Store, [AllowEmptyString()][string]$Path, [AllowEmptyCollection()][object[]]$Entries)
 
-    $Entries = @($Entries | Where-Object { $_ })
+    $Entries = @(foreach ($entry in $Entries) { if ($entry) { $entry } })
     if ($Entries.Count -lt 2) { return $Entries }
     $sort = Get-PSTermFolderSort -Store $Store -Path $Path
     $kindRank = @{ f = 0; p = 1; s = 2 }
@@ -1099,13 +1100,14 @@ function Sort-PSTermEntries {
         return @($Entries | Sort-Object @{ Expression = { Get-PSTermEntryOrder $_.Object } }, @{ Expression = { $kindRank[$_.Kind] } }, @{ Expression = { Get-PSTermNaturalKey $_.Name } })
     }
 
-    $separators = @($Entries | Where-Object { $_.Kind -eq 's' } | Sort-Object @{ Expression = { Get-PSTermEntryOrder $_.Object } }, Value)
+    $separators = @(foreach ($entry in $Entries) { if ($entry.Kind -eq 's') { $entry } })
+    if ($separators.Count -gt 1) { $separators = @($separators | Sort-Object @{ Expression = { Get-PSTermEntryOrder $_.Object } }, Value) }
     $limits = @($separators | ForEach-Object { Get-PSTermEntryOrder $_.Object })
     $parts = @(for ($i = 0; $i -le $separators.Count; $i++) { , (New-Object System.Collections.ArrayList) })
     foreach ($entry in $Entries) {
         if ($entry.Kind -eq 's') { continue }
-        $order = Get-PSTermEntryOrder $entry.Object
         $part = 0
+        $order = $(if ($limits.Count) { Get-PSTermEntryOrder $entry.Object } else { 0 })
         while ($part -lt $limits.Count -and $limits[$part] -lt $order) { $part++ }
         [void]$parts[$part].Add($entry)
     }
@@ -1118,7 +1120,7 @@ function Sort-PSTermEntries {
     for ($i = 0; $i -lt $parts.Count; $i++) {
         $part = @($parts[$i])
         foreach ($kind in 'f', 'p') {
-            $these = @($part | Where-Object { $_.Kind -eq $kind })
+            $these = @(foreach ($entry in $part) { if ($entry.Kind -eq $kind) { $entry } })
             if ($these.Count) { [void]$sorted.AddRange(@($these | Sort-Object -Property @{ Expression = $key; Descending = $sort.Descending })) }
         }
         if ($i -lt $separators.Count) { [void]$sorted.Add($separators[$i]) }

@@ -355,35 +355,45 @@ function Merge-PSTermProfileDefaults {
     #>
     param([Parameter(Mandatory)]$Profile)
 
-    $merged = New-PSTermProfile
-    foreach ($prop in $Profile.PSObject.Properties) {
-        $name = $prop.Name
-        if (-not ($merged.PSObject.Properties.Name -contains $name)) {
-            Add-Member -InputObject $merged -NotePropertyName $name -NotePropertyValue $prop.Value -Force
+    # The fields a profile has, and those of its sections, worked out once: building a whole default profile
+    # for every connection read made loading a few hundred of them take a second.
+    if (-not (Test-Path variable:script:PSTermProfileShape)) {
+        $shape = [ordered]@{}
+        $template = New-PSTermProfile
+        foreach ($prop in $template.PSObject.Properties) {
+            $shape[$prop.Name] = $(if ($prop.Value -is [pscustomobject]) { @($prop.Value.PSObject.Properties | ForEach-Object { $_.Name }) } else { $null })
+        }
+        $script:PSTermProfileShape = $shape
+    }
+
+    # What the profile lacks is added to it from a fresh default profile, made only when something is missing
+    # (a file from an older version); what it has, including fields this version does not know, stays as it is.
+    # Callers pass objects just read from a file, so it is filled in where it is.
+    $fresh = $null
+    $have = @{}
+    foreach ($prop in $Profile.PSObject.Properties) { $have[$prop.Name] = $prop.Value }
+    foreach ($name in $script:PSTermProfileShape.Keys) {
+        if (-not $have.ContainsKey($name)) {
+            if (-not $fresh) { $fresh = New-PSTermProfile }
+            Add-Member -InputObject $Profile -NotePropertyName $name -NotePropertyValue $fresh.$name -Force
             continue
         }
-
-        $default = $merged.$name
-        if ($default -is [pscustomobject] -and $prop.Value -is [pscustomobject]) {
-            # Nested section: merge field by field so new fields keep their default.
-            foreach ($sub in $prop.Value.PSObject.Properties) {
-                if ($default.PSObject.Properties.Name -contains $sub.Name) {
-                    $default.($sub.Name) = $sub.Value
-                }
-                else {
-                    Add-Member -InputObject $default -NotePropertyName $sub.Name -NotePropertyValue $sub.Value -Force
-                }
-            }
-        }
-        else {
-            $merged.$name = $prop.Value
+        $fields = $script:PSTermProfileShape[$name]
+        $section = $have[$name]
+        if ($null -eq $fields -or $section -isnot [pscustomobject]) { continue }
+        $present = @{}
+        foreach ($sub in $section.PSObject.Properties) { $present[$sub.Name] = $true }
+        foreach ($field in $fields) {
+            if ($present.ContainsKey($field)) { continue }
+            if (-not $fresh) { $fresh = New-PSTermProfile }
+            Add-Member -InputObject $section -NotePropertyName $field -NotePropertyValue $fresh.$name.$field -Force
         }
     }
 
-    if ([string]::IsNullOrWhiteSpace([string]$merged.id)) {
-        $merged.id = [guid]::NewGuid().ToString('N')
+    if ([string]::IsNullOrWhiteSpace([string]$Profile.id)) {
+        $Profile.id = [guid]::NewGuid().ToString('N')
     }
-    $merged
+    $Profile
 }
 
 function Convert-PSTermV1Profiles {
