@@ -136,6 +136,49 @@ Test-Case 'Update: the package is downloaded through the redirect, checked again
     finally { Stop-MockWeb $server }
 }
 
+Test-Case 'Update: the download, unpacking and install say how far they are, and a cancel before the install leaves nothing' {
+    $server = Start-MockWeb
+    try {
+        $files = @{ 'PSTerm.ps1' = 'new'; 'src\version.txt' = '9.8.7'; 'src\Extra.ps1' = ('x' * 200000) }
+        $url = Set-MockRelease $server $files
+        $release = Get-PSTermLatestRelease -Url $url -AllowInsecure
+        $progress = [hashtable]::Synchronized(@{ Step = ''; Done = 0L; Total = 0L; Cancel = $false })
+        $got = Get-PSTermUpdatePackage -Release $release -AllowInsecure -Progress $progress
+        try {
+            Assert-Equal 'Unpack' $progress.Step
+            Assert-Equal 3 $progress.Total
+            Assert-Equal 3 $progress.Done
+            $root = New-UpdateFolder @{ 'PSTerm.ps1' = 'old'; 'src\version.txt' = '2.0.0' }
+            try {
+                $r = Install-PSTermUpdate -Package $got.Folder -Root $root -Progress $progress
+                Assert-Equal 'Install' $progress.Step
+                Assert-Equal "$($r.Files)/$($r.Files)" "$($progress.Done)/$($progress.Total)"
+            }
+            finally { Remove-Item -LiteralPath $root -Recurse -Force }
+        }
+        finally { Remove-Item -LiteralPath $got.Work -Recurse -Force }
+
+        $before = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'psterm-update-*').Count
+        $progress = [hashtable]::Synchronized(@{ Step = ''; Done = 0L; Total = 0L; Cancel = $true })
+        $m = Get-ThrownMessage { Get-PSTermUpdatePackage -Release $release -AllowInsecure -Progress $progress }
+        Assert-True ($m -match 'Cancelled') $m
+        Assert-Equal $before @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'psterm-update-*').Count 'a cancelled download left its folder'
+    }
+    finally { Stop-MockWeb $server }
+}
+
+Test-Case 'Update: the new version is started once without a window to compile its core; a failure is no error' {
+    $good = New-UpdateFolder @{ 'PSTerm.ps1' = "param([switch]`$NoWindow) if (-not `$NoWindow) { exit 5 }; Set-Content -LiteralPath (Join-Path `$PSScriptRoot 'ran.txt') -Value 'yes'; exit 0" }
+    $bad = New-UpdateFolder @{ 'PSTerm.ps1' = 'exit 3' }
+    try {
+        Assert-True (Initialize-PSTermUpdatedCore -Root $good) 'a good run was reported as failed'
+        Assert-Equal 'yes' (Read-UpdateFile $good 'ran.txt').Trim()
+        Assert-True (-not (Initialize-PSTermUpdatedCore -Root $bad)) 'a failed run was reported as good'
+        Assert-True (-not (Initialize-PSTermUpdatedCore -Root (Join-Path $bad 'missing'))) 'no PSTerm.ps1 was reported as good'
+    }
+    finally { Remove-Item -LiteralPath $good, $bad -Recurse -Force }
+}
+
 Test-Case 'Update: installing replaces the program, keeps what is yours and keeps the old files' {
     $root = New-UpdateFolder @{ 'PSTerm.ps1' = 'old'; 'src\version.txt' = '2.0.0'; 'src\Mine.ps1' = 'mine'; 'Profiles\profiles.json' = 'my connections'; 'Plugins\own\plugin.ps1' = 'own' }
     $package = New-UpdateFolder @{ 'PSTerm.ps1' = 'new'; 'src\version.txt' = '9.8.7'; 'src\Added\New.ps1' = 'added'; 'Profiles\profiles.json' = 'from the package'; 'bin\core.dll' = 'dll' }

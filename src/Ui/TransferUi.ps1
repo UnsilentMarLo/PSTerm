@@ -150,9 +150,9 @@ function Show-PSTermTransferProgress {
     $line.Dock = 'Top'; $line.Height = [int]($form.Font.Height * 1.8); $line.ForeColor = $theme.TextMuted; $line.Tag = 'muted'
     $line.Text = 'Waiting for the device...'
     $track = New-Object System.Windows.Forms.Panel
-    $track.Dock = 'Top'; $track.Height = [int](12 * $scale); $track.BackColor = $theme.Field; $track.Visible = $false
+    $track.Dock = 'Top'; $track.Height = [int](12 * $scale); $track.BackColor = $theme.Field; $track.Tag = 'progress-track'; $track.Visible = $false
     $fill = New-Object System.Windows.Forms.Panel
-    $fill.Dock = 'Left'; $fill.Width = 0; $fill.BackColor = $theme.Accent
+    $fill.Dock = 'Left'; $fill.Width = 0; $fill.BackColor = $theme.Accent; $fill.Tag = 'progress-fill'
     $track.Controls.Add($fill)
     $gap = New-Object System.Windows.Forms.Panel; $gap.Dock = 'Top'; $gap.Height = [int](10 * $scale)
     $shell.Body.Controls.Add($line)

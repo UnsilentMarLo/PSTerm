@@ -160,20 +160,120 @@ function Invoke-PSTermUpdate {
         if ($answer -ne 'Yes') { return }
     }
 
-    try {
-        $got = Invoke-PSTermCloudFetch -State $State -Library 'Update.ps1' -Title $title -Message "Downloading PSTerm $version..." -Function 'Get-PSTermUpdatePackage' -Arguments @{ Release = $release; AllowInsecure = [bool]$AllowInsecure }
-        if ($got.Cancelled) { return }
-        $package = @($got.Result) | Select-Object -First 1
-        try { $installed = Install-PSTermUpdate -Package $package.Folder -Root $State.Root }
-        finally { Remove-Item -LiteralPath $package.Work -Recurse -Force -ErrorAction SilentlyContinue }
-    }
-    catch { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Level Danger -Message $_.Exception.Message); return }
+    $installed = Show-PSTermUpdateProgress -State $State -Release $release -AllowInsecure:$AllowInsecure
+    if (-not $installed) { return }
 
     Set-PSTermUpdateState -Root $State.Root -Version ''
     [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title `
         -Message "PSTerm $version is installed ($($installed.Files) files). PSTerm now starts again.`r`n`r`nThe replaced files are in:`r`n$($installed.Backup)")
     $State.RestartRequested = $true
     $State.Form.Close()
+}
+
+function Show-PSTermUpdateProgress {
+    <#
+    .SYNOPSIS
+        Download, check, unpack and install a release, and compile its core, on a worker thread while a window
+        shows how far it is. Returns Files and Backup when it is installed, nothing when it was cancelled or
+        failed (a failure is said in a message).
+    .DESCRIPTION
+        Cancel works until the files start being copied; from then on it is all or nothing and the window stays.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Release, [switch]$AllowInsecure)
+
+    $theme = $State.Theme
+    $version = [string]$Release.Version
+    $progress = [hashtable]::Synchronized(@{ Step = 'Start'; Done = 0L; Total = 0L; Cancel = $false })
+    $library = Get-Content -Raw -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'Update.ps1')
+    $worker = [powershell]::Create()
+    [void]$worker.AddScript($library).AddStatement().AddScript({
+        param($release, $root, $insecure, $progress)
+        $ErrorActionPreference = 'Stop'
+        $package = Get-PSTermUpdatePackage -Release $release -AllowInsecure:$insecure -Progress $progress
+        try { $installed = Install-PSTermUpdate -Package $package.Folder -Root $root -Progress $progress }
+        finally { Remove-Item -LiteralPath $package.Work -Recurse -Force -ErrorAction SilentlyContinue }
+        $progress.Step = 'Prepare'; $progress.Done = 0L; $progress.Total = 0L
+        $ready = Initialize-PSTermUpdatedCore -Root $root
+        [pscustomobject]@{ Files = $installed.Files; Backup = $installed.Backup; Ready = $ready }
+    }).AddArgument($Release).AddArgument($State.Root).AddArgument([bool]$AllowInsecure).AddArgument($progress)
+
+    $shell = New-PSTermDialogShell -State $State -Title 'PSTerm update' -Width 520 -Height 170 -OkText 'Close' -CancelText 'Cancel'
+    $form = $shell.Form; $scale = $shell.Scale
+    $shell.Ok.Visible = $false
+    $heading = New-Object System.Windows.Forms.Label
+    $heading.Dock = 'Top'; $heading.Height = [int]($form.Font.Height * 1.8); $heading.AutoEllipsis = $true
+    $heading.Text = "Updating to PSTerm $version"
+    $line = New-Object System.Windows.Forms.Label
+    $line.Dock = 'Top'; $line.Height = [int]($form.Font.Height * 1.8); $line.ForeColor = $theme.TextMuted; $line.Tag = 'muted'; $line.AutoEllipsis = $true
+    $line.Text = 'Starting...'
+    $track = New-Object System.Windows.Forms.Panel
+    $track.Dock = 'Top'; $track.Height = [int](12 * $scale); $track.BackColor = $theme.Field; $track.Tag = 'progress-track'
+    $fill = New-Object System.Windows.Forms.Panel
+    $fill.Location = New-Object System.Drawing.Point(0, 0); $fill.Size = New-Object System.Drawing.Size(0, $track.Height)
+    $fill.BackColor = $theme.Accent; $fill.Tag = 'progress-fill'
+    $track.Controls.Add($fill)
+    $shell.Body.Controls.Add($line)
+    $shell.Body.Controls.Add((& { $g = New-Object System.Windows.Forms.Panel; $g.Dock = 'Top'; $g.Height = [int](10 * $scale); $g }))
+    $shell.Body.Controls.Add($track)
+    $shell.Body.Controls.Add((& { $g = New-Object System.Windows.Forms.Panel; $g.Dock = 'Top'; $g.Height = [int](10 * $scale); $g }))
+    $shell.Body.Controls.Add($heading)
+
+    $handle = $worker.BeginInvoke()
+    $ctx = @{ Tick = 0 }
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 100
+    $timer.Add_Tick({
+        if ($handle.IsCompleted) { $timer.Stop(); $form.DialogResult = 'OK'; $form.Close(); return }
+        $ctx.Tick++
+        $done = [long]$progress.Done; $total = [long]$progress.Total
+        $width = $track.ClientSize.Width
+        $part = $(if ($total -gt 0) { [Math]::Min(1.0, $done / [double]$total) } else { -1 })
+        switch ([string]$progress.Step) {
+            'Download' {
+                $line.Text = "Downloading: $(Format-PSTermBytes $done)$(if ($total -gt 0) { ' of ' + (Format-PSTermBytes $total) })"
+            }
+            'Check' { $line.Text = 'Checking the download against its checksum...' }
+            'Unpack' { $line.Text = "Unpacking: $done of $total files" }
+            'Install' { $line.Text = "Installing: $done of $total files (the replaced ones are kept under Logs)" }
+            'Prepare' { $line.Text = 'Preparing the new version for its first start...' }
+            default { $line.Text = 'Asking GitHub for the package...' }
+        }
+        if ($progress.Cancel) { $line.Text = 'Cancelling...' }
+        $installing = [string]$progress.Step -in @('Install', 'Prepare')
+        $shell.Cancel.Enabled = -not $installing -and -not $progress.Cancel
+        if ($part -ge 0) { $fill.Left = 0; $fill.Width = [int]($width * $part) }
+        else {
+            # Length not known: a block that moves, so it is plain that something is happening.
+            $block = [int]($width / 4)
+            $fill.Width = $block
+            $fill.Left = [int](($ctx.Tick * $width / 30) % ($width + $block)) - $block
+        }
+    }.GetNewClosure())
+
+    $shell.Cancel.DialogResult = 'None'
+    $shell.Cancel.Add_Click({ $progress.Cancel = $true }.GetNewClosure())
+    $form.Add_FormClosing({
+        param($s, $e)
+        # The window goes when the work has ended; until then closing it means Cancel, which is only listened
+        # to before the files are copied.
+        if (-not $handle.IsCompleted) {
+            if ([string]$progress.Step -notin @('Install', 'Prepare')) { $progress.Cancel = $true }
+            $e.Cancel = $true
+        }
+    }.GetNewClosure())
+    $timer.Start()
+    try { [void](Show-PSTermDialogShell -Shell $shell -State $State) }
+    finally { $timer.Stop(); $timer.Dispose() }
+
+    try { $result = @($worker.EndInvoke($handle)) | Select-Object -Last 1 }
+    catch {
+        $why = $_.Exception.GetBaseException().Message
+        if ($progress.Cancel -and $why -match 'Cancelled') { Set-PSTermStatusMessage -State $State -Message 'The update was cancelled. Nothing was changed.'; return }
+        [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'PSTerm update' -Level Danger -Message $why)
+        return
+    }
+    finally { $worker.Dispose() }
+    $result
 }
 
 function Show-PSTermShortcutDialog {

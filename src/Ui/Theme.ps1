@@ -403,7 +403,8 @@ function Set-PSTermFormTheme {
             $Control.Panel2.BackColor = $Theme.Background
         }
         ($Control -is [System.Windows.Forms.Panel]) {
-            $Control.BackColor = $Theme.Background
+            # A progress bar is two panels: the track and the part that is done.
+            $Control.BackColor = $(if ($Control.Tag -eq 'progress-track') { $Theme.Field } elseif ($Control.Tag -eq 'progress-fill') { $Theme.Accent } else { $Theme.Background })
             $Control.ForeColor = $Theme.Text
         }
         default {
