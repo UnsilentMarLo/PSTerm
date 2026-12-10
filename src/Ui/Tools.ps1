@@ -978,18 +978,61 @@ function Invoke-PSTermImportCsv {
     Set-PSTermStatusMessage -State $State -Message "Imported $added connection(s) from $(Split-Path -Leaf $Path)$(if ($skipped -gt 0) { "; $skipped already existed" })."
 }
 
+function Select-PSTermImportFolder {
+    <#
+    .SYNOPSIS
+        Ask where imported connections go: a folder (an existing one, a new name, or none for the top level), and
+        whether the source's own subfolders are kept. Returns Folder and Flatten, or nothing on Cancel.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Default, [Parameter(Mandatory)]$Profiles)
+
+    $theme = $State.Theme
+    $profiles = @($Profiles)
+    $subfolders = @($profiles | ForEach-Object { [string]$_.folder } | Where-Object { $_ -and $_ -ne $Default } | Sort-Object -Unique)
+    $shell = New-PSTermDialogShell -State $State -Title "Import from $Source" -Width 560 -Height $(if ($subfolders.Count) { 180 } else { 145 }) -OkText 'Import'
+    $grid = New-PSTermFieldGrid
+    $grid.Dock = 'Top'
+    $top = '(top level)'
+    $folderBox = Add-PSTermField $grid 'Into folder' (New-PSTermComboField -Items (@($top) + @(Get-PSTermAllFolderPaths -Store $State.Store)) -Value $Default -Editable) $theme -Tips $shell.Tips `
+        -Tip 'The folder the imported connections go into: one that exists, or a new name to create it. (top level): not in a folder. New connections take that folder''s default settings.'
+    $keep = $null
+    if ($subfolders.Count) {
+        $keep = Add-PSTermField $grid '' (New-PSTermCheckField "Keep the $($subfolders.Count) subfolder(s) from $Source" $true) $theme -Tips $shell.Tips `
+            -Tip 'On: the folders of the source are made inside the chosen folder. Off: every connection goes straight into the chosen folder.'
+    }
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Dock = 'Fill'
+    $hint.ForeColor = $theme.TextMuted; $hint.Tag = 'muted'
+    $hint.Text = "$($profiles.Count) connection(s) found. Ones that are already in that folder under the same name are left as they are."
+    $shell.Body.Controls.Add($hint)
+    $shell.Body.Controls.Add($grid)
+    if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    $folder = $folderBox.Text.Trim()
+    if ($folder -eq $top) { $folder = '' }
+    [pscustomobject]@{ Folder = (Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path $folder)); Flatten = ($keep -and -not $keep.Checked) }
+}
+
 function Complete-PSTermInventoryImport {
     <#
     .SYNOPSIS
         Add what an importer read to the connections, save, and tell the user what happened and what was left out.
     #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)]$Result, [string]$Note = '')
+    param(
+        [Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)]$Result, [string]$Note = '',
+        # The importer's own folder: asks which folder the connections go into, and moves them there.
+        [string]$AskFolder = ''
+    )
 
     $profiles = @($Result.Profiles)
     if ($profiles.Count -eq 0) {
         [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title "Import from $Source" -Level Warning -Message (
             "No connections were found.$(if (@($Result.Left).Count -gt 0) { "`r`n`r`nLeft out:`r`n" + ((@($Result.Left) | ForEach-Object { "  - $_" }) -join "`r`n") })"))
         return
+    }
+    if ($AskFolder) {
+        $target = Select-PSTermImportFolder -State $State -Source $Source -Default $AskFolder -Profiles $profiles
+        if (-not $target) { return }
+        Set-PSTermImportFolder -Profiles $profiles -From $AskFolder -To $target.Folder -Flatten:$target.Flatten
     }
     $added = Merge-PSTermImported -State $State -Profiles $profiles
     $skipped = $profiles.Count - $added
@@ -1015,7 +1058,7 @@ function Invoke-PSTermImportSecureCrt {
     }
     try { $result = Import-PSTermSecureCrt -Path $Path }
     catch { [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Import from SecureCRT' -Level Danger -Message $_.Exception.Message); return }
-    Complete-PSTermInventoryImport -State $State -Source 'SecureCRT' -Result $result -Note 'Passwords were not imported: SecureCRT keeps them encrypted with its own key. Set them again in each connection, or in a folder''s settings.'
+    Complete-PSTermInventoryImport -State $State -Source 'SecureCRT' -Result $result -AskFolder 'SecureCRT' -Note 'Passwords were not imported: SecureCRT keeps them encrypted with its own key. Set them again in each connection, or in a folder''s settings.'
 }
 
 function Invoke-PSTermImportMobaXterm {
@@ -1034,7 +1077,7 @@ function Invoke-PSTermImportMobaXterm {
     }
     try { $result = Import-PSTermMobaXterm -Path $Path }
     catch { [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Import from MobaXterm' -Level Danger -Message $_.Exception.Message); return }
-    Complete-PSTermInventoryImport -State $State -Source 'MobaXterm' -Result $result -Note 'Passwords were not imported. Only SSH sessions are read.'
+    Complete-PSTermInventoryImport -State $State -Source 'MobaXterm' -Result $result -AskFolder 'MobaXterm' -Note 'Passwords were not imported. Only SSH sessions are read.'
 }
 
 function Invoke-PSTermImportNetBox {
@@ -1295,7 +1338,16 @@ function Invoke-PSTermImportSessions {
         return
     }
 
-    $added = Merge-PSTermImportedSessions -Store $State.Store -Profiles $imported.Profiles -Folders $imported.Folders
+    $folders = @($imported.Folders)
+    if (@($imported.Profiles).Count -gt 0) {
+        $target = Select-PSTermImportFolder -State $State -Source ([System.IO.Path]::GetFileName($Path)) -Default '(top level)' -Profiles $imported.Profiles
+        if (-not $target) { return }
+        Set-PSTermImportFolder -Profiles $imported.Profiles -To $target.Folder -Flatten:$target.Flatten
+        # The file's folders (with their settings) move along, or go when everything is put into one folder.
+        $folders = $(if ($target.Flatten) { @() } else {
+                @(foreach ($record in $folders) { $record.path = Join-PSTermFolderPath -Segments (@(Split-PSTermFolderPath -Path $target.Folder) + @(Split-PSTermFolderPath -Path ([string]$record.path))); $record }) })
+    }
+    $added = Merge-PSTermImportedSessions -Store $State.Store -Profiles $imported.Profiles -Folders $folders
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
     Update-PSTermTree -State $State
     $skipped = @($imported.Profiles).Count - $added

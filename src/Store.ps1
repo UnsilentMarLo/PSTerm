@@ -880,6 +880,26 @@ function Protect-PSTermImportedProfile {
     }
 }
 
+function Set-PSTermImportFolder {
+    <#
+    .SYNOPSIS
+        Move what an importer read from its own folder (-From, e.g. 'PuTTY') into the one chosen (-To, '' = the
+        top level). With -Flatten the source's subfolders go and everything lands in -To itself.
+    #>
+    param([Parameter(Mandatory)]$Profiles, [string]$From = '', [string]$To = '', [switch]$Flatten)
+
+    $fromSegments = @(Split-PSTermFolderPath -Path $From)
+    $toSegments = @(Split-PSTermFolderPath -Path $To)
+    foreach ($profile in @($Profiles)) {
+        $segments = @(Split-PSTermFolderPath -Path ([string]$profile.folder))
+        $same = $segments.Count -ge $fromSegments.Count
+        for ($i = 0; $same -and $i -lt $fromSegments.Count; $i++) { $same = $segments[$i] -eq $fromSegments[$i] }
+        $rest = $(if ($same) { @($segments | Select-Object -Skip $fromSegments.Count) } else { $segments })
+        if ($Flatten) { $rest = @() }
+        $profile.folder = Join-PSTermFolderPath -Segments (@($toSegments) + @($rest))
+    }
+}
+
 function Merge-PSTermImportedSessions {
     <#
     .SYNOPSIS

@@ -219,3 +219,49 @@ Test-Case 'NetBox: plain http is refused without the explicit allowance, and a b
     try { Get-PSTermNetBoxDevices -Url 'netbox.example.com' -Token 't' | Out-Null } catch { $msg = $_.Exception.Message }
     Assert-True ($msg -match 'not a web address') "message: $msg"
 }
+
+Test-Case 'PuTTY .reg file: sessions are read without touching the registry; folders, user@host and .ppk keys are handled' {
+    $file = Join-Path ([System.IO.Path]::GetTempPath()) ('psterm-putty-' + [guid]::NewGuid().ToString('N') + '.reg')
+    $reg = @(
+        'Windows Registry Editor Version 5.00', '',
+        '[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions]', '',
+        '[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\Default%20Settings]', '"HostName"=""', '',
+        '[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\core%20sw1]',
+        '"HostName"="netops@192.0.2.21"', '"PortNumber"=dword:00000816', '"Protocol"="ssh"',
+        '"PublicKeyFile"="C:\\Keys\\ops.ppk"', '"Colour0"=hex:01,02,03,\', '  04,05,06', '"Folder"="Lab\\Core"', '',
+        '[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\old router]',
+        '"HostName"="192.0.2.22"', '"Protocol"="telnet"', '"PortNumber"=dword:00000017', '"BackspaceIsDelete"=dword:00000000', '',
+        '[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\con]',
+        '"Protocol"="serial"', '"SerialLine"="COM5"', '"SerialSpeed"=dword:00002580', '"SerialParity"=dword:00000002', '',
+        '[HKEY_CURRENT_USER\Software\Other\Thing]', '"HostName"="203.0.113.1"'
+    )
+    [System.IO.File]::WriteAllText($file, ($reg -join "`r`n"), [System.Text.Encoding]::Unicode)
+    try {
+        $r = Import-PuttySessions -Path $file
+        $by = @{}; foreach ($p in @($r.Profiles)) { $by[$p.name] = $p }
+        Assert-Equal 'con,core sw1,old router' ((@($by.Keys) | Sort-Object) -join ',')
+        $core = $by['core sw1']
+        Assert-Equal '192.0.2.21|netops|2070|PuTTY/Lab/Core' "$($core.ssh.host)|$($core.ssh.user)|$($core.ssh.port)|$($core.folder)"
+        Assert-Equal '' ([string]$core.ssh.identityFile) 'a .ppk key was taken over'
+        Assert-True (@($r.Left) -match 'ops\.ppk') "left: $(@($r.Left) -join '; ')"
+        Assert-Equal 'Telnet|192.0.2.22|23|Backspace' "$($by['old router'].type)|$($by['old router'].telnet.host)|$($by['old router'].telnet.port)|$($by['old router'].terminal.backspace)"
+        Assert-Equal 'Serial|COM5|9600|Even' "$($by['con'].type)|$($by['con'].serial.portName)|$($by['con'].serial.baudRate)|$($by['con'].serial.parity)"
+
+        [System.IO.File]::WriteAllText($file, 'just some text')
+        $m = try { Import-PuttySessions -Path $file | Out-Null; 'no error' } catch { $_.Exception.Message }
+        Assert-True ($m -match 'not a registry file') $m
+    }
+    finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+}
+
+Test-Case 'Import folder: into another folder or the top level, with or without the source''s subfolders' {
+    $make = { @(foreach ($f in 'PuTTY', 'PuTTY/Lab/Core', 'Elsewhere') { $p = New-PSTermProfile -Name $f; $p.folder = $f; $p }) }
+    $ps = & $make; Set-PSTermImportFolder -Profiles $ps -From 'PuTTY' -To 'Sites/Old'
+    Assert-Equal 'Sites/Old|Sites/Old/Lab/Core|Sites/Old/Elsewhere' (($ps | ForEach-Object folder) -join '|')
+    $ps = & $make; Set-PSTermImportFolder -Profiles $ps -From 'PuTTY' -To ''
+    Assert-Equal '|Lab/Core|Elsewhere' (($ps | ForEach-Object folder) -join '|')
+    $ps = & $make; Set-PSTermImportFolder -Profiles $ps -From 'PuTTY' -To 'Flat' -Flatten
+    Assert-Equal 'Flat|Flat|Flat' (($ps | ForEach-Object folder) -join '|')
+    $ps = & $make; Set-PSTermImportFolder -Profiles $ps -From '' -To 'Base'
+    Assert-Equal 'Base/PuTTY|Base/PuTTY/Lab/Core|Base/Elsewhere' (($ps | ForEach-Object folder) -join '|')
+}

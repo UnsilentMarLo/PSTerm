@@ -1618,16 +1618,23 @@ function Invoke-PSTermSendBreak {
 }
 
 function Invoke-PSTermImportPutty {
-    param([Parameter(Mandatory)]$State)
+    <# PuTTY's sessions on this PC, or (-File) from a .reg file exported with regedit on another. #>
+    param([Parameter(Mandatory)]$State, [switch]$File, [string]$Path = '')
 
-    $imported = @(Import-PuttySessions)
-    if ($imported.Count -eq 0) {
-        Set-PSTermStatusMessage -State $State -Message 'No saved PuTTY sessions were found.' -Level Warning
+    if ($File -and -not $Path) {
+        $picker = New-Object System.Windows.Forms.OpenFileDialog
+        $picker.Title = 'Import PuTTY sessions from a .reg file'
+        $picker.Filter = 'Registry files (*.reg)|*.reg|All files (*.*)|*.*'
+        if ($picker.ShowDialog($State.Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $Path = $picker.FileName
+    }
+    try { $result = Import-PuttySessions -Path $Path }
+    catch { [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Import from PuTTY' -Level Danger -Message $_.Exception.Message); return }
+    if (@($result.Profiles).Count -eq 0 -and -not $Path) {
+        Set-PSTermStatusMessage -State $State -Message 'No saved PuTTY sessions were found on this PC.' -Level Warning
         return
     }
-
-    $added = Merge-PSTermImported -State $State -Profiles $imported
-    Set-PSTermStatusMessage -State $State -Message "Imported $added PuTTY session(s)."
+    Complete-PSTermInventoryImport -State $State -Source 'PuTTY' -Result $result -AskFolder 'PuTTY' -Note $(if ($Path) { 'Only the file was read; nothing was written to the registry. Passwords are not part of PuTTY sessions.' } else { '' })
 }
 
 function Invoke-PSTermImportSshConfig {
@@ -1638,9 +1645,7 @@ function Invoke-PSTermImportSshConfig {
         Set-PSTermStatusMessage -State $State -Message 'No hosts were found in ~/.ssh/config.' -Level Warning
         return
     }
-
-    $added = Merge-PSTermImported -State $State -Profiles $imported
-    Set-PSTermStatusMessage -State $State -Message "Imported $added host(s) from ssh_config."
+    Complete-PSTermInventoryImport -State $State -Source 'ssh_config' -Result ([pscustomobject]@{ Profiles = $imported; Left = @() }) -AskFolder 'ssh_config'
 }
 
 function Merge-PSTermImported {
