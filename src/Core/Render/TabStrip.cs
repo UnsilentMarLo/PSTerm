@@ -38,6 +38,10 @@ namespace PSTerm.Render
         public Color Mark = Color.Empty;
         /// <summary>Output has arrived in this tab since it was last in front.</summary>
         public bool Activity;
+        /// <summary>Output arrived a moment ago: the activity light is drawn lit up.</summary>
+        public bool Busy;
+        // On screen in a pane other than the active one (split view): marked more faintly than the selected tab.
+        public bool Shown;
         /// <summary>Anything the host wants to associate with this tab.</summary>
         public object Tag;
 
@@ -80,6 +84,8 @@ namespace PSTerm.Render
         public Color ConnectedColor = Color.FromArgb(111, 224, 111);
         public Color DisconnectedColor = Color.FromArgb(140, 148, 162);
         public Color FailedColor = Color.FromArgb(255, 85, 85);
+        /// <summary>The light on a background tab that has printed something.</summary>
+        public Color ActivityColor = Color.FromArgb(255, 176, 32);
 
         public int MaxTabWidth = 220;
         public int MinTabWidth = 90;
@@ -91,6 +97,8 @@ namespace PSTerm.Render
         public bool ShowNewTabButton = true;
         /// <summary>Show the connection-state dot.</summary>
         public bool ShowStateDots = true;
+        /// <summary>Repainted whenever the strip is (the split view's title bars).</summary>
+        public Control Companion;
         /// <summary>Size tabs to their widest label instead of filling the strip.</summary>
         public bool SizeToContent = false;
 
@@ -101,6 +109,8 @@ namespace PSTerm.Render
 
         public event EventHandler<TabStripEventArgs> SelectedChanged;
         public event EventHandler<TabStripEventArgs> CloseRequested;
+        /// <summary>A click on the tab that is selected already (the split view puts it in the active pane).</summary>
+        public event EventHandler<TabStripEventArgs> SelectedTabClicked;
         public event EventHandler NewTabRequested;
         /// <summary>Right-click on a tab (Index) or on empty strip (Index -1).</summary>
         public event EventHandler<TabStripMenuEventArgs> ContextRequested;
@@ -184,6 +194,11 @@ namespace PSTerm.Render
             {
                 _selectedIndex = _items.Count - 1;
             }
+
+            // Fewer tabs need less room: without this the row stayed scrolled, with the first tab cut off.
+            int viewport = Math.Max(0, Width - TrailingWidth);
+            int maxScroll = Math.Max(0, _items.Count * TabWidth - viewport);
+            if (_scrollOffset > maxScroll) _scrollOffset = maxScroll;
 
             // Re-announce the selection: the tab at this index is a different one now.
             EventHandler<TabStripEventArgs> h = SelectedChanged;
@@ -272,6 +287,18 @@ namespace PSTerm.Render
             }
         }
 
+        // The selected tab is scrolled into view when it is chosen, which can be before the strip has its
+        // real width: a dialog opened on its fourth page then showed no tabs at all. Look again when it grows.
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            int viewport = Math.Max(0, Width - TrailingWidth);
+            int maxScroll = Math.Max(0, _items.Count * TabWidth - viewport);
+            if (_scrollOffset > maxScroll) _scrollOffset = maxScroll;
+            if (_selectedIndex >= 0) EnsureVisible(_selectedIndex);
+            Invalidate();
+        }
+
         private void EnsureVisible(int index)
         {
             if (index < 0 || index >= _items.Count) return;
@@ -333,6 +360,9 @@ namespace PSTerm.Render
 
             using (Pen border = new Pen(BorderColor))
                 g.DrawLine(border, 0, Height - 1, Width, Height - 1);
+
+            // The panes' title bars show the same titles and dots: whatever changed here changed there.
+            if (Companion != null && !Companion.IsDisposed) Companion.Invalidate(false);
         }
 
         private void DrawTab(Graphics g, TabStripItem item, int index)
@@ -349,6 +379,11 @@ namespace PSTerm.Render
             if (selected)
             {
                 using (SolidBrush accent = new SolidBrush(AccentColor))
+                    g.FillRectangle(accent, item.Bounds.Left, 0, item.Bounds.Width, 2);
+            }
+            else if (item.Shown)
+            {
+                using (SolidBrush accent = new SolidBrush(Color.FromArgb(120, AccentColor)))
                     g.FillRectangle(accent, item.Bounds.Left, 0, item.Bounds.Width, 2);
             }
 
@@ -392,6 +427,26 @@ namespace PSTerm.Render
             }
 
             int textRight = ShowCloseButtons ? (item.CloseBounds.Left - 4) : (item.Bounds.Right - 10);
+
+            // The activity light: like the LED on a switch port, lit while output is arriving and
+            // steady until the tab is looked at. It sits where the close cross would be, or left of it.
+            if (item.Activity && !selected)
+            {
+                float scale = NativeTheme.GetScale(Font);
+                int size = Math.Max(6, (int)Math.Round(8 * scale));
+                Rectangle slot = item.CloseBounds;
+                int right = (ShowCloseButtons && hovered) ? slot.Left - 2 : slot.Right - (slot.Width - size) / 2;
+                Rectangle led = new Rectangle(right - size, (Height - size) / 2, size, size);
+                if (item.Busy)
+                {
+                    int glow = Math.Max(2, size / 2);
+                    using (SolidBrush halo = new SolidBrush(Color.FromArgb(70, ActivityColor)))
+                        g.FillEllipse(halo, Rectangle.Inflate(led, glow, glow));
+                }
+                using (SolidBrush brush = new SolidBrush(item.Busy ? ActivityColor : Color.FromArgb(210, ActivityColor)))
+                    g.FillEllipse(brush, led);
+                textRight = Math.Min(textRight, led.Left - 6);
+            }
             if (textRight > textLeft)
             {
                 using (StringFormat format = new StringFormat())
@@ -558,7 +613,16 @@ namespace PSTerm.Render
                 return;
             }
 
-            if (e.Button == MouseButtons.Left) SelectedIndex = index;
+            if (e.Button == MouseButtons.Left)
+            {
+                bool again = index == _selectedIndex;
+                SelectedIndex = index;
+                if (again)
+                {
+                    EventHandler<TabStripEventArgs> clicked = SelectedTabClicked;
+                    if (clicked != null) clicked(this, new TabStripEventArgs(_items[index], index));
+                }
+            }
         }
 
         private void RaiseClose(int index)

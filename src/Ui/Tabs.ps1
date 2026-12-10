@@ -18,21 +18,142 @@ function Update-PSTermTabActivity {
     param([Parameter(Mandatory)]$State)
 
     $selected = $State.TabStrip.SelectedItem
+    # In the split view every tab on screen is being looked at, not only the selected one.
+    $paneHost = $(if ($State -is [System.Collections.IDictionary]) { $State['PaneHost'] } elseif ($State.PSObject.Properties['PaneHost']) { $State.PaneHost } else { $null })
     $changed = $false
     foreach ($tab in @($State.Tabs)) {
         # A timer tick must never throw: skip anything that is not a complete tab.
         if (-not $tab -or -not $tab.PSObject.Properties['Control'] -or -not $tab.Control -or -not $tab.PSObject.Properties['Item'] -or -not $tab.PSObject.Properties['SeenBytes']) { continue }
         $bytes = [long]$tab.Control.BytesFed
-        if ($tab.Item -eq $selected) {
+        $busy = $false
+        if ($tab.Item -eq $selected -or ($paneHost -and $paneHost.IsShown($tab.Control))) {
             $tab.SeenBytes = $bytes
             if ($tab.Item.Activity) { $tab.Item.Activity = $false; $changed = $true }
         }
         elseif ($bytes -ne $tab.SeenBytes) {
             $tab.SeenBytes = $bytes
+            $busy = $true
             if (-not $tab.Item.Activity) { $tab.Item.Activity = $true; $changed = $true }
         }
+        # The light flickers while output keeps coming and stays on, dimmer, once it stops.
+        if ($tab.Item.Busy -ne $busy) { $tab.Item.Busy = $busy; $changed = $true }
     }
-    if ($changed) { $State.TabStrip.Invalidate() }
+    if ($changed) {
+        $State.TabStrip.Invalidate()
+        Update-PSTermWindowTitle -State $State
+    }
+}
+
+function Get-PSTermOpenSessionList {
+    <#
+    .SYNOPSIS
+        The sessions open now, in tab order, as they are kept for the next start: a saved connection by its id,
+        one that was typed in (or a serial port that was detected) as its settings, without any password.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    foreach ($item in @($State.TabStrip.Items)) {
+        $tab = @($State.Tabs | Where-Object { $_.Item -eq $item }) | Select-Object -First 1
+        if (-not $tab -or -not $tab.Profile) { continue }
+        $id = [string]$tab.Profile.id
+        if ($id -and (Get-PSTermProfileById -Store $State.Store -Id $id)) { [pscustomobject]@{ id = $id }; continue }
+        $copy = Copy-PSTermObject -Value $tab.Profile
+        $copy.credentialKey = ''
+        foreach ($name in 'askPassword') { if ($copy.PSObject.Properties[$name]) { $copy.PSObject.Properties.Remove($name) } }
+        [pscustomobject]@{ profileJson = ($copy | ConvertTo-Json -Depth 10 -Compress) }
+    }
+}
+
+function Restore-PSTermLastSessions {
+    <# Open the sessions that were open when PSTerm was last closed, if Settings asks for that. #>
+    param([Parameter(Mandatory)]$State)
+
+    $settings = Import-PSTermSettings -Root $State.Root
+    if (-not $settings.reopenSessions) { return }
+    $opened = 0
+    $failed = 0
+    $why = ''
+    foreach ($entry in @($settings.lastSessions)) {
+        if (-not $entry) { continue }
+        try {
+            $profile = $null
+            if ($entry.PSObject.Properties['id'] -and $entry.id) { $profile = Get-PSTermProfileById -Store $State.Store -Id ([string]$entry.id) }
+            elseif ($entry.PSObject.Properties['profileJson'] -and $entry.profileJson) { $profile = Merge-PSTermProfileDefaults -Profile ([string]$entry.profileJson | ConvertFrom-Json) }
+            if ($profile) { [void](New-PSTermSessionTab -State $State -Profile $profile -Temporary:(-not ($entry.PSObject.Properties['id'] -and $entry.id))); $opened++ }
+        }
+        catch { $failed++; $why = $_.Exception.Message }
+    }
+    if ($failed) { Set-PSTermStatusMessage -State $State -Message "$failed session$(if ($failed -ne 1) { 's' }) from last time could not be opened again: $why" -Level Warning; return }
+    if ($opened) {
+        $State.TabStrip.SelectedIndex = 0
+        Set-PSTermStatusMessage -State $State -Message "Reopened $opened session$(if ($opened -ne 1) { 's' }) from last time."
+    }
+}
+
+function Set-PSTermMouseOptions {
+    <# What a right click and a selection do in a terminal, from the settings. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, $Settings)
+
+    if (-not $Settings) { $Settings = Import-PSTermSettings -Root $State.Root }
+    $Terminal.CopyOnSelect = [bool]$Settings.copyOnSelect
+    $action = [PSTerm.Render.RightClickAction]::CopyOrPaste
+    if (-not [Enum]::TryParse([string]$Settings.rightClick, $true, [ref]$action)) { $action = [PSTerm.Render.RightClickAction]::CopyOrPaste }
+    $Terminal.RightClick = $action
+    if (-not ($Terminal.PSObject.Properties['PSTermMenuWired'] -and $Terminal.PSTermMenuWired)) {
+        $Terminal | Add-Member -NotePropertyName PSTermMenuWired -NotePropertyValue $true -Force
+        $Terminal.Add_MenuRequested({ param($sender, $e) Show-PSTermTerminalMenu -State $State -Terminal $sender -Location $sender.PointToScreen($e.Location) }.GetNewClosure())
+    }
+}
+
+function Show-PSTermTerminalMenu {
+    <# The menu of a right click in the terminal, when Settings asks for a menu. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, [System.Drawing.Point]$Location)
+
+    $menu = New-PSTermMenu -Theme $State.Theme
+    $add = {
+        param([string]$Text, [scriptblock]$Do, [bool]$Enabled = $true)
+        $entry = $menu.Items.Add($Text)
+        $entry.Enabled = $Enabled
+        $entry.Add_Click($Do)
+    }
+    & $add 'Copy' { $Terminal.CopySelection(); $Terminal.ClearSelection() }.GetNewClosure() $Terminal.HasSelection
+    & $add 'Paste' { $Terminal.PasteClipboard() }.GetNewClosure() ([System.Windows.Forms.Clipboard]::ContainsText())
+    & $add 'Copy and paste' { $text = $Terminal.GetSelectedText(); $Terminal.CopySelection(); $Terminal.ClearSelection(); if ($text) { $Terminal.PasteText($text) } }.GetNewClosure() $Terminal.HasSelection
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    & $add 'Select all' { $Terminal.SelectAll() }.GetNewClosure()
+    & $add 'Find...' { Show-PSTermFind -State $State }.GetNewClosure()
+    & $add 'Clear scrollback' { $Terminal.ClearScrollback() }.GetNewClosure()
+    $menu.Add_Closed({ $Terminal.Focus() | Out-Null }.GetNewClosure())
+    $menu.Show($Location)
+}
+
+function Update-PSTermTerminalOptions {
+    <# After Settings is saved: what the open terminals take from it (mouse, width). #>
+    param([Parameter(Mandatory)]$State)
+    $settings = Import-PSTermSettings -Root $State.Root
+    foreach ($tab in @($State.Tabs)) {
+        if (-not $tab -or -not $tab.Control) { continue }
+        Set-PSTermMouseOptions -State $State -Terminal $tab.Control -Settings $settings
+        $look = Get-PSTermTerminalLook -Store $State.Store -Profile $tab.Profile -Settings $settings
+        $tab.Control.FixedColumns = [int]$look.Columns
+    }
+}
+
+function Get-PSTermActivityCount {
+    <# How many tabs have printed something nobody has looked at yet. #>
+    param([Parameter(Mandatory)]$State)
+    @($State.Tabs | Where-Object { $_ -and $_.PSObject.Properties['Item'] -and $_.Item -and $_.Item.Activity }).Count
+}
+
+function Update-PSTermWindowTitle {
+    <# Put the number of tabs with unseen output in front of the window title, as "(2) ...", where the taskbar shows it. #>
+    param([Parameter(Mandatory)]$State)
+    $form = $(if ($State -is [System.Collections.IDictionary]) { $State['Form'] } elseif ($State.PSObject.Properties['Form']) { $State.Form } else { $null })
+    if (-not $form) { return }
+    $plain = $form.Text -replace '^\(\d+\) ', ''
+    $count = Get-PSTermActivityCount -State $State
+    $text = $(if ($count -gt 0) { "($count) $plain" } else { $plain })
+    if ($form.Text -ne $text) { $form.Text = $text }
 }
 
 function Complete-PSTermTab {
@@ -138,11 +259,19 @@ function Restart-PSTermTab {
     if ($tab.AutoPort) { $profile = Copy-PSTermObject -Value $profile; $profile.serial.portName = $script:PSTermAutoPort }
     $temporary = [bool]$tab.Temp
     $position = $State.TabStrip.IndexOf($tab.Item)
+    $panes = @($State.Panes)
+    $activePane = $State.PaneHost.ActivePane
     Close-PSTermTab -State $State -Index $position -Force
-    [void](New-PSTermSessionTab -State $State -Profile $profile -Temporary:$temporary)
+    $new = New-PSTermSessionTab -State $State -Profile $profile -Temporary:$temporary
 
-    # The new tab is appended; put it back where the old one was.
+    # The new tab is appended; put it back where the old one was, in the tab row and in the split view.
     $State.TabStrip.MoveItem($State.TabStrip.Count - 1, [Math]::Min($position, $State.TabStrip.Count - 1))
+    if ($new) {
+        for ($i = 0; $i -lt $panes.Count; $i++) { if ($panes[$i] -and [object]::ReferenceEquals($panes[$i].Item, $tab.Item)) { $panes[$i] = $new } }
+        $State.Panes = $panes
+        $State.PaneHost.ActivePane = $activePane
+        Show-PSTermTabContent -State $State
+    }
 }
 
 # =============================================================================
@@ -167,18 +296,159 @@ function Show-PSTermTabContent {
     param([Parameter(Mandatory)]$State)
 
     $active = Get-PSTermActiveTab -State $State
-    foreach ($tab in @($State.Tabs)) {
-        $visible = ($tab -eq $active)
-        if ($tab.Control.Visible -ne $visible) { $tab.Control.Visible = $visible }
-    }
+    Update-PSTermPanes -State $State
     if ($active) {
-        $active.Control.BringToFront()
         $active.Control.Focus() | Out-Null
         $active.SeenBytes = [long]$active.Control.BytesFed
         $active.Item.Activity = $false
         $State.TabStrip.Invalidate()
     }
     Update-PSTermStatus -State $State
+}
+
+# =============================================================================
+# Split view
+# =============================================================================
+
+function Get-PSTermPaneTab {
+    <# The tab shown in one pane of the split view, or nothing. #>
+    param([Parameter(Mandatory)]$State, [int]$Index)
+    $panes = @($State.Panes)
+    if ($Index -lt 0 -or $Index -ge $panes.Count) { return $null }
+    $panes[$Index]
+}
+
+function Update-PSTermPanes {
+    <#
+    .SYNOPSIS
+        Decide which tab each pane of the split view shows.
+    .DESCRIPTION
+        The selected tab goes into the active pane, or, when it is on screen already, its pane becomes the
+        active one (when the active pane is empty it moves there instead). The other panes keep their tabs,
+        and an empty pane takes the first tab that is not on screen, in tab order. With one pane this is
+        simply: the selected tab is shown.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $paneHost = $State.PaneHost
+    if (-not $paneHost) { return }
+    $count = $paneHost.PaneCount
+    $panes = New-Object object[] $count
+    $old = @($State.Panes)
+    for ($i = 0; $i -lt $count -and $i -lt $old.Count; $i++) {
+        if ($old[$i] -and $State.Tabs.Contains($old[$i])) { $panes[$i] = $old[$i] }
+    }
+    $paneOf = {
+        param($tab)
+        for ($j = 0; $j -lt $count; $j++) { if ($panes[$j] -and [object]::ReferenceEquals($panes[$j].Item, $tab.Item)) { return $j } }
+        -1
+    }
+
+    $selected = Get-PSTermActiveTab -State $State
+    if ($selected) {
+        $activePane = $paneHost.ActivePane
+        $at = & $paneOf $selected
+        if ($at -lt 0) { $panes[$activePane] = $selected }
+        elseif ($at -ne $activePane) {
+            if (-not $panes[$activePane]) { $panes[$activePane] = $selected; $panes[$at] = $null }
+            else { $paneHost.ActivePane = $at }
+        }
+    }
+    foreach ($item in @($State.TabStrip.Items)) {
+        $slot = [Array]::IndexOf($panes, $null)
+        if ($slot -lt 0) { break }
+        $tab = @($State.Tabs) | Where-Object { $_.Item -eq $item } | Select-Object -First 1
+        if ($tab -and (& $paneOf $tab) -lt 0) { $panes[$slot] = $tab }
+    }
+
+    $State.Panes = $panes
+    $controls = New-Object 'System.Windows.Forms.Control[]' $count
+    $items = New-Object 'PSTerm.Render.TabStripItem[]' $count
+    for ($i = 0; $i -lt $count; $i++) { if ($panes[$i]) { $controls[$i] = $panes[$i].Control; $items[$i] = $panes[$i].Item } }
+    $paneHost.SetPanes($controls, $items)
+}
+
+function Get-PSTermPaneLayouts {
+    <# The layouts of the split view: name, menu text, tooltip. #>
+    ,@('Single', 'One tab', 'Show one tab at a time.')
+    ,@('Columns', 'Two side by side', 'Show two tabs next to each other.')
+    ,@('Rows', 'Two, one above the other', 'Show two tabs, one above the other: for long lines.')
+    ,@('Grid', 'Four', 'Show four tabs at once, one in each quarter.')
+}
+
+function Set-PSTermPaneLayout {
+    <# Show one, two or four tabs at once; remembered for the next start. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][ValidateSet('Single', 'Columns', 'Rows', 'Grid')][string]$Layout, [switch]$NoSave)
+
+    $State.PaneHost.PaneLayout = [PSTerm.Render.PaneLayout]$Layout
+    Show-PSTermTabContent -State $State
+    if ($NoSave) { return }
+    $settings = Import-PSTermSettings -Root $State.Root
+    if ([string]$settings.paneLayout -ne $Layout) {
+        $settings.paneLayout = $Layout
+        Save-PSTermSettings -Root $State.Root -Settings $settings
+    }
+}
+
+function Select-PSTermNextPane {
+    <# Bring the tab in the next pane of the split view forward (the next one that shows a tab). #>
+    param([Parameter(Mandatory)]$State, [int]$Delta = 1)
+
+    $paneHost = $State.PaneHost
+    $count = $paneHost.PaneCount
+    if ($count -lt 2) { return }
+    for ($step = 1; $step -le $count; $step++) {
+        $index = (($paneHost.ActivePane + $Delta * $step) % $count + $count) % $count
+        $tab = Get-PSTermPaneTab -State $State -Index $index
+        if (-not $tab) { continue }
+        $paneHost.ActivePane = $index
+        $position = $State.TabStrip.IndexOf($tab.Item)
+        if ($State.TabStrip.SelectedIndex -ne $position) { $State.TabStrip.SelectedIndex = $position }
+        else { Show-PSTermTabContent -State $State }
+        return
+    }
+}
+
+function Add-PSTermLayoutItems {
+    <# The layouts, the one in use ticked, and Next pane, into a menu or submenu's items. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Items)
+
+    $current = [string]$State.PaneHost.PaneLayout
+    foreach ($entry in @(Get-PSTermPaneLayouts)) {
+        $one = $entry
+        $item = $Items.Add([string]$one[1])
+        $item.ToolTipText = [string]$one[2]
+        $item.Checked = ($current -eq $one[0])
+        $item.Add_Click({ Set-PSTermPaneLayout -State $State -Layout ([string]$one[0]) }.GetNewClosure())
+    }
+    [void]$Items.Add('-')
+    $next = $Items.Add('Next pane')
+    $next.ToolTipText = 'Bring the tab in the next pane forward.'
+    $next.Enabled = ($State.PaneHost.PaneCount -gt 1)
+    $next.Add_Click({ Select-PSTermNextPane -State $State }.GetNewClosure())
+}
+
+function Add-PSTermLayoutSubmenu {
+    <# A "Layout" entry with the layouts under it, for the tab menu. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Menu)
+
+    $layout = $Menu.Items.Add('Layout')
+    $layout.ToolTipText = 'Show one, two or four tabs at once.'
+    $layout.DropDown.Renderer = $Menu.Renderer
+    $layout.DropDown.BackColor = $State.Theme.Surface
+    $layout.DropDown.ForeColor = $State.Theme.Text
+    Add-PSTermLayoutItems -State $State -Items $layout.DropDownItems
+}
+
+function Show-PSTermLayoutMenu {
+    <# The toolbar's Layout menu. #>
+    param([Parameter(Mandatory)]$State, [System.Drawing.Point]$Location)
+
+    $menu = New-PSTermMenu -Theme $State.Theme
+    # Room for the tick beside the layout in use (menus leave the margin out by default).
+    $menu.ShowCheckMargin = $true
+    Add-PSTermLayoutItems -State $State -Items $menu.Items
+    $menu.Show($Location)
 }
 
 function Close-PSTermTab {
@@ -208,7 +478,7 @@ function Close-PSTermTab {
         # once the transport has delivered the last of it.
         if ($tab.Session) { try { $tab.Session.DisposeInBackground() } catch { } }
         elseif ($tab.Logger) { try { $tab.Logger.Close() } catch { } }
-        $State.TabHost.Controls.Remove($tab.Control)
+        if ($tab.Control.Parent) { $tab.Control.Parent.Controls.Remove($tab.Control) }
         $tab.Control.Dispose()
         [void]$State.Tabs.Remove($tab)
     }
@@ -248,6 +518,8 @@ function Show-PSTermTabContext {
     if ($Index -lt 0) {
         [void](Add-PSTermMenuItem $menu 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure())
         [void](Add-PSTermMenuItem $menu 'Close all tabs' { Close-PSTermTabs -State $State -Indexes @(0..($count - 1)) }.GetNewClosure() 'Close every session.' ($count -gt 0))
+        [void]$menu.Items.Add('-')
+        Add-PSTermLayoutSubmenu -State $State -Menu $menu
         $menu.Show($Location)
         return
     }
@@ -292,6 +564,8 @@ function Show-PSTermTabContext {
     [void](Add-PSTermMenuItem $menu 'Close tabs to the right' {
         Close-PSTermTabs -State $State -Indexes @(($Index + 1)..($count - 1))
     }.GetNewClosure() '' ($Index -lt ($count - 1)))
+    [void]$menu.Items.Add('-')
+    Add-PSTermLayoutSubmenu -State $State -Menu $menu
     $menu.Show($Location)
 }
 

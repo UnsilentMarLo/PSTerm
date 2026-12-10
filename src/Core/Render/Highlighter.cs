@@ -70,6 +70,8 @@ namespace PSTerm.Render
         /// Which rule colours each character of a row: map[i] is the index of the rule, or -1. Where rules
         /// overlap, the earlier one wins. Returns false when nothing matched (the map is then all -1).
         /// </summary>
+        private bool[] _off;
+
         public bool Map(string text, int[] map)
         {
             int n = Math.Min(text.Length, map.Length);
@@ -82,8 +84,10 @@ namespace PSTerm.Render
             if (blank) return false;
 
             bool any = false;
+            if (_off == null || _off.Length != _rx.Length) _off = new bool[_rx.Length];
             for (int r = 0; r < _rx.Length; r++)
             {
+                if (_off[r]) continue;
                 try
                 {
                     Match m = _rx[r].Match(text);
@@ -99,7 +103,9 @@ namespace PSTerm.Render
                 }
                 catch (RegexMatchTimeoutException)
                 {
-                    // A pattern that runs away on this row just does not colour it.
+                    // A pattern that runs away once would cost its timeout on every row of every paint:
+                    // it is left out from then on (until the rules are set again).
+                    _off[r] = true;
                 }
             }
             return any;

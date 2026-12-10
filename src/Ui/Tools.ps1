@@ -553,7 +553,12 @@ function Invoke-PSTermSnippet {
     .SYNOPSIS
         Fill in a snippet's variables, show exactly what will be sent, and send it to the active tab.
     #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Snippet)
+    param(
+        [Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Snippet,
+        # Sent with its key: it goes out without the question, unless it holds a command that can take the device
+        # out of service.
+        [switch]$FromKey
+    )
 
     $tab = Get-PSTermActiveTab -State $State
     if (-not $tab -or -not $tab.Session -or $tab.Closed) {
@@ -590,8 +595,8 @@ function Invoke-PSTermSnippet {
     $shown = @($lines | Select-Object -First 14)
     $preview = ($shown -join "`r`n") + $(if ($lines.Count -gt $shown.Count) { "`r`n... and $($lines.Count - $shown.Count) more lines" } else { '' })
     $warning = Get-PSTermPasteWarning -Text ($lines -join "`n")
-    $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title ([string]$Snippet.name) -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
-        -Message ("Send $($lines.Count) line$(if ($lines.Count -ne 1) { 's' }) to '$($tab.Profile.name)'? Each one is typed and run, as if you had entered it.`r`n`r`n$preview" + $(if ($warning) { "`r`n`r`n$warning" } else { '' }))
+    $answer = $(if ($FromKey -and -not $warning) { 'Yes' } else { Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title ([string]$Snippet.name) -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
+        -Message ("Send $($lines.Count) line$(if ($lines.Count -ne 1) { 's' }) to '$($tab.Profile.name)'? Each one is typed and run, as if you had entered it.`r`n`r`n$preview" + $(if ($warning) { "`r`n`r`n$warning" } else { '' })) })
     if ($answer -ne 'Yes') { return }
 
     $text = ($lines -join "`r") + "`r"
@@ -978,18 +983,61 @@ function Invoke-PSTermImportCsv {
     Set-PSTermStatusMessage -State $State -Message "Imported $added connection(s) from $(Split-Path -Leaf $Path)$(if ($skipped -gt 0) { "; $skipped already existed" })."
 }
 
+function Select-PSTermImportFolder {
+    <#
+    .SYNOPSIS
+        Ask where imported connections go: a folder (an existing one, a new name, or none for the top level), and
+        whether the source's own subfolders are kept. Returns Folder and Flatten, or nothing on Cancel.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Default, [Parameter(Mandatory)]$Profiles)
+
+    $theme = $State.Theme
+    $profiles = @($Profiles)
+    $subfolders = @($profiles | ForEach-Object { [string]$_.folder } | Where-Object { $_ -and $_ -ne $Default } | Sort-Object -Unique)
+    $shell = New-PSTermDialogShell -State $State -Title "Import from $Source" -Width 560 -Height $(if ($subfolders.Count) { 180 } else { 145 }) -OkText 'Import'
+    $grid = New-PSTermFieldGrid
+    $grid.Dock = 'Top'
+    $top = '(top level)'
+    $folderBox = Add-PSTermField $grid 'Into folder' (New-PSTermComboField -Items (@($top) + @(Get-PSTermAllFolderPaths -Store $State.Store)) -Value $Default -Editable) $theme -Tips $shell.Tips `
+        -Tip 'The folder the imported connections go into: one that exists, or a new name to create it. (top level): not in a folder. New connections take that folder''s default settings.'
+    $keep = $null
+    if ($subfolders.Count) {
+        $keep = Add-PSTermField $grid '' (New-PSTermCheckField "Keep the $($subfolders.Count) subfolder(s) from $Source" $true) $theme -Tips $shell.Tips `
+            -Tip 'On: the folders of the source are made inside the chosen folder. Off: every connection goes straight into the chosen folder.'
+    }
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Dock = 'Fill'
+    $hint.ForeColor = $theme.TextMuted; $hint.Tag = 'muted'
+    $hint.Text = "$($profiles.Count) connection(s) found. Ones that are already in that folder under the same name are left as they are."
+    $shell.Body.Controls.Add($hint)
+    $shell.Body.Controls.Add($grid)
+    if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    $folder = $folderBox.Text.Trim()
+    if ($folder -eq $top) { $folder = '' }
+    [pscustomobject]@{ Folder = (Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path $folder)); Flatten = ($keep -and -not $keep.Checked) }
+}
+
 function Complete-PSTermInventoryImport {
     <#
     .SYNOPSIS
         Add what an importer read to the connections, save, and tell the user what happened and what was left out.
     #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)]$Result, [string]$Note = '')
+    param(
+        [Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)]$Result, [string]$Note = '',
+        # The importer's own folder: asks which folder the connections go into, and moves them there.
+        [string]$AskFolder = ''
+    )
 
     $profiles = @($Result.Profiles)
     if ($profiles.Count -eq 0) {
         [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title "Import from $Source" -Level Warning -Message (
             "No connections were found.$(if (@($Result.Left).Count -gt 0) { "`r`n`r`nLeft out:`r`n" + ((@($Result.Left) | ForEach-Object { "  - $_" }) -join "`r`n") })"))
         return
+    }
+    if ($AskFolder) {
+        $target = Select-PSTermImportFolder -State $State -Source $Source -Default $AskFolder -Profiles $profiles
+        if (-not $target) { return }
+        Set-PSTermImportFolder -Profiles $profiles -From $AskFolder -To $target.Folder -Flatten:$target.Flatten
     }
     $added = Merge-PSTermImported -State $State -Profiles $profiles
     $skipped = $profiles.Count - $added
@@ -1015,7 +1063,7 @@ function Invoke-PSTermImportSecureCrt {
     }
     try { $result = Import-PSTermSecureCrt -Path $Path }
     catch { [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Import from SecureCRT' -Level Danger -Message $_.Exception.Message); return }
-    Complete-PSTermInventoryImport -State $State -Source 'SecureCRT' -Result $result -Note 'Passwords were not imported: SecureCRT keeps them encrypted with its own key. Set them again in each connection, or in a folder''s settings.'
+    Complete-PSTermInventoryImport -State $State -Source 'SecureCRT' -Result $result -AskFolder 'SecureCRT' -Note 'Passwords were not imported: SecureCRT keeps them encrypted with its own key. Set them again in each connection, or in a folder''s settings.'
 }
 
 function Invoke-PSTermImportMobaXterm {
@@ -1034,7 +1082,7 @@ function Invoke-PSTermImportMobaXterm {
     }
     try { $result = Import-PSTermMobaXterm -Path $Path }
     catch { [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Import from MobaXterm' -Level Danger -Message $_.Exception.Message); return }
-    Complete-PSTermInventoryImport -State $State -Source 'MobaXterm' -Result $result -Note 'Passwords were not imported. Only SSH sessions are read.'
+    Complete-PSTermInventoryImport -State $State -Source 'MobaXterm' -Result $result -AskFolder 'MobaXterm' -Note 'Passwords were not imported. Only SSH sessions are read.'
 }
 
 function Invoke-PSTermImportNetBox {
@@ -1295,7 +1343,17 @@ function Invoke-PSTermImportSessions {
         return
     }
 
-    $added = Merge-PSTermImportedSessions -Store $State.Store -Profiles $imported.Profiles -Folders $imported.Folders
+    $folders = @($imported.Folders)
+    if (@($imported.Profiles).Count -gt 0) {
+        $target = Select-PSTermImportFolder -State $State -Source ([System.IO.Path]::GetFileName($Path)) -Default '(top level)' -Profiles $imported.Profiles
+        if (-not $target) { return }
+        Set-PSTermImportFolder -Profiles $imported.Profiles -To $target.Folder -Flatten:$target.Flatten
+        # The file's folders (with their settings) move along, or go when everything is put into one folder.
+        # Assigned in each branch: $(...) turns an empty list into $null, which the merge then read as a folder.
+        if ($target.Flatten) { $folders = @() }
+        else { $folders = @(foreach ($record in $folders) { $record.path = Join-PSTermFolderPath -Segments (@(Split-PSTermFolderPath -Path $target.Folder) + @(Split-PSTermFolderPath -Path ([string]$record.path))); $record }) }
+    }
+    $added = Merge-PSTermImportedSessions -Store $State.Store -Profiles $imported.Profiles -Folders $folders
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
     Update-PSTermTree -State $State
     $skipped = @($imported.Profiles).Count - $added
@@ -1465,7 +1523,9 @@ function Switch-PSTermProfileFolder {
     .PARAMETER Copy
         Take the connections, credentials, settings and snippets along (what the folder lacks).
     #>
-    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '', [switch]$Copy)
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '', [switch]$Copy,
+        # The name it has in Menu > Profile; a folder not on that list yet is added with this one (or its own name).
+        [string]$Name = '')
 
     $old = Get-PSTermProfileFolder -Root $State.Root
     $default = Join-Path $State.Root 'Profiles'
@@ -1476,6 +1536,12 @@ function Switch-PSTermProfileFolder {
     if (-not (Test-Path -LiteralPath $new)) { New-Item -ItemType Directory -Path $new -Force -ErrorAction Stop | Out-Null }
     if ($Copy) { Copy-PSTermProfileFiles -From $old -To $new }
     Set-PSTermProfileFolder -Root $State.Root -Folder $(if ($new.TrimEnd('\') -eq $default.TrimEnd('\')) { '' } else { $text })
+    # Every folder used is on the list in Menu > Profile, to come back to in one click.
+    $saved = @(Get-PSTermProfileList -Root $State.Root -Saved -WarningAction SilentlyContinue | Where-Object { $_.Folder })
+    if ($text -and -not ($saved | Where-Object { (Resolve-PSTermProfileFolderText -Root $State.Root -Folder $_.Folder).TrimEnd('\') -eq $new.TrimEnd('\') })) {
+        try { Save-PSTermProfileList -Root $State.Root -List ($saved + [pscustomobject]@{ Name = $(if ($Name) { $Name } else { Split-Path -Leaf $new }); Folder = $text }) } catch { }
+    }
+    $State.ProfileName = Get-PSTermProfileName -Root $State.Root
 
     # Everything held in memory is read again, so nothing from the old folder is saved into the new one.
     $State.Store = Import-PSTermProfiles -Root $State.Root
@@ -1483,10 +1549,15 @@ function Switch-PSTermProfileFolder {
     $State.Collapsed.Clear()
     foreach ($tag in @($settings.collapsedFolders)) { if ($tag) { $State.Collapsed[[string]$tag] = $true } }
     $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
+    # The keys and the split view of the profile switched to, not the one left.
+    $State.KeyMap = $null
+    $layout = $(if ([string]$settings.paneLayout -in @('Columns', 'Rows', 'Grid')) { [string]$settings.paneLayout } else { 'Single' })
+    if ($State.PSObject.Properties['PaneHost'] -and $State.PaneHost -and [string]$State.PaneHost.PaneLayout -ne $layout) { Set-PSTermPaneLayout -State $State -Layout $layout -NoSave }
     Apply-PSTermTheme -State $State
     Update-PSTermTree -State $State
     Update-PSTermHighlights -State $State
-    Set-PSTermStatusMessage -State $State -Message "Profile folder: $new"
+    Update-PSTermStatus -State $State
+    Set-PSTermStatusMessage -State $State -Message "Profile$(if ($State.ProfileName) { " '$($State.ProfileName)'" }): $new"
 }
 
 function Set-PSTermNewProfileFolder {
@@ -1494,7 +1565,9 @@ function Set-PSTermNewProfileFolder {
     .SYNOPSIS
         Move to the profile folder typed into Settings, asking whether the files go along.
     #>
-    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '')
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '', [string]$Name = '',
+        # From Menu > Profile: a folder that holds connections is switched to without a word.
+        [switch]$Quiet)
 
     $theme = $State.Theme
     $current = Get-PSTermProfileFolder -Root $State.Root
@@ -1504,12 +1577,12 @@ function Set-PSTermNewProfileFolder {
 
     $copy = $false
     if (Test-Path -LiteralPath (Join-Path $new 'profiles.json')) {
-        [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Profile folder' -Message "That folder already holds connections, and PSTerm switches to them.`r`n`r`nThe ones you have now stay in:`r`n$current")
+        if (-not $Quiet) { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Profile folder' -Message "That folder already holds connections, and PSTerm switches to them.`r`n`r`nThe ones you have now stay in:`r`n$current") }
     }
     else {
         $copy = (Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Profile folder' -Buttons YesNo -Message "Copy your connections, saved credentials, settings and snippets to the new folder?`r`n`r`nNo: start there with an empty list. Either way the files stay where they are now too.") -eq 'Yes'
     }
-    try { Switch-PSTermProfileFolder -State $State -Folder $text -Copy:$copy }
+    try { Switch-PSTermProfileFolder -State $State -Folder $text -Copy:$copy -Name $Name }
     catch {
         [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Profile folder' -Level Warning -Message "That folder cannot be used:`r`n$($_.Exception.Message)")
         return
@@ -1671,9 +1744,9 @@ function Show-PSTermColorPicker {
 function Show-PSTermSettings {
     <#
     .SYNOPSIS
-        Everything that applies to PSTerm as a whole, on three pages.
+        Everything that applies to PSTerm as a whole, on four pages.
     #>
-    param([Parameter(Mandatory)]$State, [ValidateSet('General', 'Terminal', 'Window')][string]$Page = 'General')
+    param([Parameter(Mandatory)]$State, [ValidateSet('General', 'Terminal', 'Window', 'Keys')][string]$Page = 'General')
 
     $settings = Import-PSTermSettings -Root $State.Root
     $theme = $State.Theme
@@ -1727,6 +1800,10 @@ function Show-PSTermSettings {
         -Tip 'Shows each COM port that appears under Detected serial ports so a console cable can be opened with a double-click. Nothing is saved.'
     $baud = Add-PSTermField $general 'Detected port speed' (New-PSTermComboField -Items @('1200','2400','4800','9600','19200','38400','57600','115200') -Value ([string]$settings.detectedPortBaud) -Editable) $theme -Tips $shell.Tips `
         -Tip 'The baud rate used when a detected port is opened. Cisco consoles use 9600.'
+    $dnsDomain = Add-PSTermField $general 'DNS domain' (New-PSTermTextField ([string]$settings.dnsDomain)) $theme -Tips $shell.Tips `
+        -Tip 'Added to short host names (sw1 becomes sw1.corp.example) when connecting and when checking names in DNS, for connections and folders that set no domain of their own. Empty: Windows'' own DNS search list.'
+    $reopen = Add-PSTermField $general '' (New-PSTermCheckField 'Open the sessions again that were open when PSTerm closed' ([bool]$settings.reopenSessions)) $theme -Tips $shell.Tips `
+        -Tip 'PSTerm remembers which tabs were open when you close it, and connects them again at the next start. Passwords are not kept with them.'
     $updates = Add-PSTermField $general '' (New-PSTermCheckField 'Check for a new version once a day' ([bool]$settings.checkForUpdates)) $theme -Tips $shell.Tips `
         -Tip 'Asks GitHub whether there is a newer release of PSTerm and shows an Update button beside Menu when there is. Nothing but the question is sent. Menu > Check for updates asks at any time.'
 
@@ -1766,6 +1843,21 @@ function Show-PSTermSettings {
     $blockCurrent = switch ([int]$settings.pacePasteLines) { 5 { $blockChoices[1] } 10 { $blockChoices[2] } 20 { $blockChoices[3] } 50 { $blockChoices[4] } default { $blockChoices[0] } }
     $paceLines = Add-PSTermField $terminal 'Paste in blocks of' (New-PSTermComboField -Items $blockChoices -Value $blockCurrent) $theme -Tips $shell.Tips `
         -Tip 'How many lines go out together before PSTerm waits for the device. Line by line is the safest and slowest; larger blocks are quicker. Only used when paced paste is on.'
+
+    & $addHeading $terminal 'Mouse and size'
+    $clickChoices = [ordered]@{
+        CopyOrPaste  = 'Copy the selection, or paste'
+        CopyAndPaste = 'Copy the selection and paste it in'
+        Paste        = 'Paste'
+        Menu         = 'Show a menu'
+    }
+    $rightClick = Add-PSTermField $terminal 'Right click' (New-PSTermComboField -Items @($clickChoices.Values) -Value $(if ($clickChoices.Contains([string]$settings.rightClick)) { $clickChoices[[string]$settings.rightClick] } else { $clickChoices.CopyOrPaste })) $theme -Tips $shell.Tips `
+        -Tip 'Copy the selection, or paste: as in Windows Terminal - with text selected a right click copies it, without, it pastes. Copy the selection and paste it in: as in PuTTY or SecureCRT, the selected text is typed straight into the terminal. Paste: always paste. Show a menu: Copy, Paste, Select all, Find and more.'
+    $copySelect = Add-PSTermField $terminal '' (New-PSTermCheckField 'Copy text as soon as it is selected' ([bool]$settings.copyOnSelect)) $theme -Tips $shell.Tips `
+        -Tip 'Puts the selected text on the clipboard when you let go of the mouse button, without Ctrl+C.'
+    $widthChoices = @('Fit the window', '80', '132', '160', '200', '250')
+    $columns = Add-PSTermField $terminal 'Width (columns)' (New-PSTermComboField -Items $widthChoices -Value $(if ((ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) -gt 0) { [string](ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) } else { 'Fit the window' }) -Editable) $theme -Tips $shell.Tips `
+        -Tip 'How many columns the device is told the terminal has, for connections and folders that set none. Fit the window: as many as fit, changing with the window. A number (20 to 500) keeps long lines from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways.'
 
     # Every colour box on both colour pages, by its settings key.
     $rows = [ordered]@{}
@@ -1840,12 +1932,40 @@ function Show-PSTermSettings {
     & $showWindow
     & $showTerminal
 
+    # ---- keys ------------------------------------------------------------------------
+    $keysGrid = New-PSTermFieldGrid
+    $keyBoxes = [ordered]@{}
+    $ownKeys = $(if ($settings.keyBindings) { $settings.keyBindings } else { [pscustomobject]@{} })
+    & $addHeading $keysGrid 'Commands'
+    foreach ($keyAction in Get-PSTermKeyActions) {
+        $keyValue = $(if ($ownKeys.PSObject.Properties[$keyAction.Name]) { [string]$ownKeys.($keyAction.Name) } else { $keyAction.Default })
+        $keyBox = Add-PSTermField $keysGrid $keyAction.Label (New-PSTermKeyField -Value $keyValue) $theme -Tips $shell.Tips `
+            -Tip "Click here and press the keys for: $($keyAction.Label). Delete or Backspace leaves it without a key.$(if ($keyAction.Default) { " Default: $($keyAction.Default)." })"
+        $keyBox.AccessibleName = $keyAction.Label
+        $keyBoxes[$keyAction.Name] = $keyBox
+    }
+    $snippetBoxes = [ordered]@{}
+    $snippetList = @(Import-PSTermSnippets -Root $State.Root -WarningAction SilentlyContinue)
+    & $addHeading $keysGrid 'Snippets'
+    if (-not $snippetList.Count) { [void](Add-PSTermField $keysGrid '' (& $newNote 'No snippets saved yet (Snippets > Manage snippets).') $theme) }
+    foreach ($keySnippet in $snippetList) {
+        $keyOwn = @($settings.snippetKeys) | Where-Object { $_ -and $_.PSObject.Properties['id'] -and $_.id -eq $keySnippet.id } | Select-Object -First 1
+        $keyLabel = [string]$keySnippet.name
+        if ($keyLabel.Length -gt 30) { $keyLabel = $keyLabel.Substring(0, 28) + '...' }
+        $keyBox = Add-PSTermField $keysGrid $keyLabel (New-PSTermKeyField -Value $(if ($keyOwn) { [string]$keyOwn.keys } else { '' })) $theme -Tips $shell.Tips `
+            -Tip "Click here and press the keys that send '$($keySnippet.name)' to the active tab. It is sent at once, without the question; one that holds a command such as reload or erase is still asked about."
+        $keyBox.AccessibleName = [string]$keySnippet.name
+        $snippetBoxes[[string]$keySnippet.id] = $keyBox
+    }
+    $keysNote = & $newNote 'Click a box and press the keys; Delete or Backspace empties it. Keys with Ctrl and Shift, Alt, or F1 to F12 work everywhere. Plain Ctrl+letter keys belong to the device: in a terminal they are sent to it, and only do their command elsewhere in the window.'
+
     # ---- pages -----------------------------------------------------------------------
-    $pageNames = @('General', 'Terminal', 'Window')
+    $pageNames = @('General', 'Terminal', 'Window', 'Keys')
     $pages = @(
         (New-PSTermPage -Scale $scale -Contents @($general, $filesNote))
         (New-PSTermPage -Scale $scale -Contents @($terminal))
         (New-PSTermPage -Scale $scale -Contents @($window))
+        (New-PSTermPage -Scale $scale -Contents @($keysGrid, $keysNote))
     )
     $strip = New-PSTermPageStrip -Titles $pageNames -Scale $scale -Font $shell.Form.Font
     $pageHost = New-Object PSTerm.Render.ThemedPanel
@@ -1860,6 +1980,11 @@ function Show-PSTermSettings {
     $shell.Tips.SetTip($reset, 'Empty the colour boxes on this page, for PSTerm''s own colours. Applied when you press Save.')
     $shell.Flow.Controls.Add($reset)
     $reset.Add_Click({
+        if ($strip.SelectedIndex -eq 3) {
+            foreach ($action in Get-PSTermKeyActions) { $keyBoxes[$action.Name].Text = $action.Default }
+            foreach ($box in $snippetBoxes.Values) { $box.Text = '' }
+            return
+        }
         if ($strip.SelectedIndex -eq 1) {
             $scheme.SelectedIndex = 0
             foreach ($key in 'terminalForeground', 'terminalBackground', 'terminalCursor') { $rows[$key].Tag.Text = '' }
@@ -1872,11 +1997,16 @@ function Show-PSTermSettings {
         for ($i = 0; $i -lt $pages.Count; $i++) { $pages[$i].Visible = ($i -eq $index) }
         if ($index -ge 0) { $pages[$index].BringToFront() }
         $reset.Visible = ($index -gt 0)
+        $reset.Text = $(if ($index -eq 3) { 'Reset keys' } else { 'Reset colours' })
+        $shell.Tips.SetTip($reset, $(if ($index -eq 3) { 'Put every command back on its own keys and take the keys off the snippets. Applied when you press Save.' } else { 'Empty the colour boxes on this page, for PSTerm''s own colours. Applied when you press Save.' }))
     }.GetNewClosure()
     $strip.Add_SelectedChanged({ param($sender, $e) & $showPage $e.Index }.GetNewClosure())
     $strip.SelectedIndex = [array]::IndexOf($pageNames, $Page)
     & $showPage $strip.SelectedIndex
 
+    # The choices of the drop-down lists, taken while the window is still there: once it is closed
+    # and disposed, a list that was never shown has lost its items and says nothing was chosen.
+    $chosen = @{}
     $shell.Form.Add_FormClosing({
         param($sender, $e)
         if ($sender.DialogResult -ne 'OK') { return }
@@ -1896,13 +2026,48 @@ function Show-PSTermSettings {
                 }
             }
         }
+        if (-not $wrong) {
+            # Keys: each readable, allowed, and on one thing only.
+            $taken = @{}
+            $all = @(foreach ($name in $keyBoxes.Keys) { ,@($keyBoxes[$name]) }) + @(foreach ($id in $snippetBoxes.Keys) { ,@($snippetBoxes[$id]) })
+            foreach ($pair in $all) {
+                $box = $pair[0]
+                $text = $box.Text.Trim()
+                if (-not $text) { continue }
+                $keys = ConvertFrom-PSTermKeys -Text $text
+                $why = $(if ($keys -eq [System.Windows.Forms.Keys]::None) { 'these keys cannot be read' } else { Test-PSTermKeysAllowed -Keys $keys })
+                if (-not $why -and $taken.ContainsKey([int]$keys)) { $why = "$text is already on $($taken[[int]$keys])" }
+                if ($why) { $wrong = @(3, "$($box.AccessibleName)", '', "$($box.AccessibleName): $why."); break }
+                $taken[[int]$keys] = [string]$box.AccessibleName
+            }
+        }
+        if ($wrong -and $wrong.Count -gt 3) {
+            $e.Cancel = $true
+            $sender.DialogResult = 'None'
+            $strip.SelectedIndex = 3
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Settings' -Level Warning -Message $wrong[3])
+            return
+        }
         if ($wrong) {
             $e.Cancel = $true
             $sender.DialogResult = 'None'
             $strip.SelectedIndex = $wrong[0]
             if ($wrong[2]) { $themeBox.SelectedItem = $wrong[2] }
             [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Settings' -Level Warning -Message "$($wrong[1]): write the colour as #RRGGBB, for example #1E2A3C, or leave it empty.")
+            return
         }
+        $chosen.Theme = $(if ([string]$themeBox.SelectedItem -eq 'Light') { 'Light' } else { 'Dark' })
+        $chosen.Pace = $(if ($pace.SelectedItem) { [string]$pace.SelectedItem } else { 'Auto' })
+        $chosen.PaceLines = [int]$paceLines.SelectedIndex
+        $chosen.Scheme = $(if ($scheme.SelectedIndex -gt 0) { [string]$scheme.SelectedItem } else { '' })
+        $chosen.Baud = [string]$baud.Text
+        $chosen.RightClick = [string]@($clickChoices.Keys)[[Math]::Max(0, $rightClick.SelectedIndex)]
+        $width = ConvertTo-PSTermColumns -Text $columns.Text
+        $chosen.Columns = $(if ($width -gt 0) { [string]$width } else { 'Fit' })
+        $chosen.Dns = $dnsDomain.Text.Trim().Trim('.')
+        $chosen.Keys = [pscustomobject]@{}
+        foreach ($name in $keyBoxes.Keys) { $chosen.Keys | Add-Member -NotePropertyName $name -NotePropertyValue $keyBoxes[$name].Text.Trim() }
+        $chosen.SnippetKeys = @(foreach ($id in $snippetBoxes.Keys) { if ($snippetBoxes[$id].Text.Trim()) { [pscustomobject]@{ id = $id; keys = $snippetBoxes[$id].Text.Trim() } } })
     }.GetNewClosure())
 
     if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
@@ -1911,24 +2076,94 @@ function Show-PSTermSettings {
     $settings = Import-PSTermSettings -Root $State.Root
     $settings.defaultSshUser = $user.Text.Trim()
     $settings.detectSerialPorts = $detect.Checked
-    $settings.detectedPortBaud = ConvertTo-PSTermInt $baud.Text 9600
+    $settings.detectedPortBaud = ConvertTo-PSTermInt $chosen.Baud 9600
     $settings.confirmMultilinePaste = $paste.Checked
     $settings.highlightKeywords = $highlight.Checked
     $settings.checkForUpdates = $updates.Checked
+    $settings.reopenSessions = $reopen.Checked
+    $settings.dnsDomain = $chosen.Dns
+    $settings.keyBindings = $chosen.Keys
+    # Keys of snippets this window did not list (another PC's file, say) are kept.
+    $listed = @($snippetBoxes.Keys)
+    $settings.snippetKeys = @(@($settings.snippetKeys) | Where-Object { $_ -and $_.PSObject.Properties['id'] -and $listed -notcontains [string]$_.id }) + @($chosen.SnippetKeys)
+    # The examples shown before any snippet was saved get new ids each time they are made up: keep them, so a key stays on one.
+    if (@($chosen.SnippetKeys).Count -and -not (Test-Path -LiteralPath (Get-PSTermSnippetPath -Root $State.Root))) { Save-PSTermSnippets -Root $State.Root -Snippet $snippetList }
+    $settings.rightClick = $chosen.RightClick
+    $settings.copyOnSelect = $copySelect.Checked
+    $settings.terminalColumns = $chosen.Columns
+    if (-not $reopen.Checked) { $settings.lastSessions = @() }
     if (-not $updates.Checked) { Show-PSTermUpdateNotice -State $State }
-    $settings.pacePaste = [string]$pace.SelectedItem
-    $settings.pacePasteLines = switch ([int]$paceLines.SelectedIndex) { 1 { 5 } 2 { 10 } 3 { 20 } 4 { 50 } default { 1 } }
-    $settings.terminalScheme = $(if ($scheme.SelectedIndex -gt 0) { [string]$scheme.SelectedItem } else { '' })
+    $settings.pacePaste = $chosen.Pace
+    $settings.pacePasteLines = switch ($chosen.PaceLines) { 1 { 5 } 2 { 10 } 3 { 20 } 4 { 50 } default { 1 } }
+    $settings.terminalScheme = $chosen.Scheme
     foreach ($key in 'terminalForeground', 'terminalBackground', 'terminalCursor') { $settings.$key = Format-PSTermColorText -Text $rows[$key].Tag.Text }
     foreach ($key in @($own.Keys)) { $settings.$key = Format-PSTermColorText -Text $own[$key] }
-    $settings.theme = [string]$themeBox.SelectedItem
+    $settings.theme = $chosen.Theme
     Save-PSTermSettings -Root $State.Root -Settings $settings
 
     $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
     Apply-PSTermTheme -State $State
     Update-PSTermHighlights -State $State
+    Update-PSTermTerminalOptions -State $State
+    if ($State.PSObject.Properties['KeyMap']) { $State.KeyMap = $null }
     Set-PSTermStatusMessage -State $State -Message 'Settings saved. The serial port setting applies the next time PSTerm starts.'
 
     # Last, because it reads everything again from the folder it moves to.
     Set-PSTermNewProfileFolder -State $State -Folder $folderBox.Text
+}
+
+# =============================================================================
+# Profiles: sets of connections, credentials and settings to switch between
+# =============================================================================
+
+function Add-PSTermProfileMenu {
+    <# Menu > Profile: the profile folders on the list, a tick on the one in use. #>
+    param($Menu, [Parameter(Mandatory)]$State)
+
+    $list = @(Get-PSTermProfileList -Root $State.Root -WarningAction SilentlyContinue)
+    $current = @($list | Where-Object { $_.Current })[0]
+    $item = $Menu.Items.Add($(if ($current -and $current.Folder) { "Profile: $($current.Name)" } else { 'Profile' }))
+    $item.ToolTipText = 'Switch to another set of connections, saved credentials, settings and snippets: a profile folder, on this PC or on a share.'
+    $item.DropDown.Renderer = $Menu.Renderer
+    $item.DropDown.BackColor = $State.Theme.Surface
+    $item.DropDown.ForeColor = $State.Theme.Text
+    foreach ($entry in $list) {
+        $one = $entry
+        $choice = $item.DropDownItems.Add($(if ($one.Folder) { [string]$one.Name } else { 'Default (Profiles beside PSTerm)' }))
+        $choice.Checked = [bool]$one.Current
+        $choice.ToolTipText = Resolve-PSTermProfileFolderText -Root $State.Root -Folder ([string]$one.Folder)
+        if (-not $one.Current) { $choice.Add_Click({ Set-PSTermNewProfileFolder -State $State -Folder ([string]$one.Folder) -Name ([string]$one.Name) -Quiet }.GetNewClosure()) }
+    }
+    [void]$item.DropDownItems.Add('-')
+    $add = $item.DropDownItems.Add('Add a profile folder...')
+    $add.ToolTipText = 'Pick a folder (an empty one, or one that already holds PSTerm files) and give it a name.'
+    $add.Add_Click({ Add-PSTermProfileEntry -State $State }.GetNewClosure())
+    $others = @($list | Where-Object { $_.Folder -and -not $_.Current })
+    if ($others.Count) {
+        $remove = $item.DropDownItems.Add('Take off the list')
+        $remove.ToolTipText = 'The folder and its files stay as they are.'
+        $remove.DropDown.Renderer = $Menu.Renderer
+        $remove.DropDown.BackColor = $State.Theme.Surface
+        $remove.DropDown.ForeColor = $State.Theme.Text
+        foreach ($entry in $others) {
+            $gone = $entry
+            $remove.DropDownItems.Add([string]$gone.Name).Add_Click({
+                    $keep = @(Get-PSTermProfileList -Root $State.Root -Saved -WarningAction SilentlyContinue | Where-Object { $_.Folder -and $_.Folder -ne $gone.Folder })
+                    Save-PSTermProfileList -Root $State.Root -List $keep
+                }.GetNewClosure())
+        }
+    }
+}
+
+function Add-PSTermProfileEntry {
+    <# Add a profile folder to Menu > Profile, and switch to it. #>
+    param([Parameter(Mandatory)]$State)
+    $folder = Select-PSTermFolder -Owner $State.Form -Title 'A folder for another set of connections, credentials, settings and snippets'
+    if (-not $folder) { return }
+    $answer = Show-PSTermInputDialog -State $State -Title 'Profile' -Prompt 'Name for this profile (shown in the menu and the window title):' -Value (Split-Path -Leaf $folder)
+    if (-not $answer -or -not $answer.Value.Trim()) { return }
+    $name = $answer.Value.Trim()
+    $list = @(Get-PSTermProfileList -Root $State.Root -Saved -WarningAction SilentlyContinue | Where-Object { $_.Folder -and $_.Folder -ne $folder }) + [pscustomobject]@{ Name = $name; Folder = $folder }
+    Save-PSTermProfileList -Root $State.Root -List $list
+    Set-PSTermNewProfileFolder -State $State -Folder $folder -Name $name
 }

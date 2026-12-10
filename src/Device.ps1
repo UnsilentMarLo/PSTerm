@@ -152,7 +152,15 @@ function Resolve-PSTermDeviceLogin {
     }
     # Looked up here, where the store is: the session may be opened in a worker thread that has none.
     $passphrase = Get-PSTermKeyPassphrase -Store $Store -Root $Root -Profile $Profile
-    [pscustomobject]@{ User = $user; Password = $password; EnablePassword = $enablePassword; KeyPassphrase = $passphrase; TrustHostKey = (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile) }
+    # The host as a tab would connect to it: a short name completed with the connection's or folder's DNS domain.
+    $hostName = ''
+    try {
+        $settings = $(if ($Root) { Import-PSTermSettings -Root $Root } else { $null })
+        $connect = Get-PSTermConnectProfile -Store $Store -Profile $Profile -Settings $settings
+        $hostName = switch ($Profile.type) { 'SSH' { [string]$connect.ssh.host } 'Telnet' { [string]$connect.telnet.host } default { '' } }
+    }
+    catch { }
+    [pscustomobject]@{ User = $user; Password = $password; EnablePassword = $enablePassword; KeyPassphrase = $passphrase; TrustHostKey = (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile); HostName = $hostName }
 }
 
 function Open-PSTermDeviceSession {
@@ -180,6 +188,13 @@ function Open-PSTermDeviceSession {
     )
 
     $user = [string]$Login.User
+    if ($Login.PSObject.Properties['HostName'] -and $Login.HostName) {
+        $current = switch ($Profile.type) { 'SSH' { [string]$Profile.ssh.host } 'Telnet' { [string]$Profile.telnet.host } default { '' } }
+        if ($current -and $current -ne $Login.HostName) {
+            $Profile = Copy-PSTermObject -Value $Profile
+            if ($Profile.type -eq 'SSH') { $Profile.ssh.host = [string]$Login.HostName } else { $Profile.telnet.host = [string]$Login.HostName }
+        }
+    }
     if ($Profile.type -eq 'SSH') {
         if (-not $user) { throw "No user name is known for '$($Profile.name)'." }
         if ($AcceptHostKey -or ($Login.PSObject.Properties['TrustHostKey'] -and $Login.TrustHostKey)) { $Profile = Copy-PSTermObject -Value $Profile; $Profile.ssh.autoAcceptHostKey = $true }

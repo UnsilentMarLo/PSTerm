@@ -725,6 +725,149 @@ Test-Case 'trusting new host keys follows the folder: connections already there 
     Assert-True ([object]::ReferenceEquals($p, (Get-PSTermConnectProfile -Store $store -Profile $p))) 'copied for nothing'
 }
 
+Test-Case 'the session list sorts naturally, by address or by hand, keeps to each side of a separator, and saves it' {
+    $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+    $add = { param($name, $hostName, $folder = '')
+        $p = New-PSTermProfile -Name $name; $p.ssh.host = $hostName; $p.folder = $folder
+        $store.profiles = @($store.profiles) + $p; $p }
+    $sw10 = & $add 'sw10' '10.0.0.9'
+    $sw2 = & $add 'sw2' '10.0.0.10'
+    $core = & $add 'Core' 'core.example'
+    [void](Add-PSTermFolder -Store $store -Path 'Lab')
+    $names = { @(Get-PSTermFolderEntries -Store $store -Path '' | ForEach-Object { if ($_.Kind -eq 's') { '|' } else { $_.Name } }) -join ',' }
+    Assert-Equal 'Lab,Core,sw2,sw10' (& $names) 'folders first, then names with sw2 before sw10'
+
+    Set-PSTermFolderSort -Store $store -Path '' -By host -Descending $false
+    Assert-Equal 'Lab,sw10,sw2,Core' (& $names) 'addresses by their numbers, then host names'
+    Set-PSTermFolderSort -Store $store -Path '' -By name -Descending $true
+    Assert-Equal 'Lab,sw10,sw2,Core' (& $names)
+
+    # A separator below sw10: sorting keeps to each side of it.
+    [void](Add-PSTermSeparator -Store $store -Folder '' -AfterKind p -AfterValue $sw10.id -Label 'Access')
+    Set-PSTermFolderSort -Store $store -Path '' -By name -Descending $false
+    Assert-Equal 'Lab,sw10,|,Core,sw2' (& $names)
+    Assert-Equal 'moved' (Move-PSTermEntry -Store $store -Kind p -Value $sw10.id -Delta 1) 'past a separator stays sorted'
+    Assert-Equal 'Lab,|,Core,sw2,sw10' (& $names)
+    Assert-Equal 'name' (Get-PSTermFolderSort -Store $store -Path '').By
+
+    # Moving past a neighbour in a sorted list keeps the order as shown, from then on by hand.
+    Assert-Equal 'manual' (Move-PSTermEntry -Store $store -Kind p -Value $sw10.id -Delta -1)
+    Assert-Equal 'Lab,|,Core,sw10,sw2' (& $names)
+    Assert-Equal '' (Move-PSTermEntry -Store $store -Kind f -Value 'Lab' -Delta -1) 'the first cannot move up'
+
+    # A drop before another entry in another folder moves it there; a subfolder inherits the order.
+    $moved = Move-PSTermEntryTo -Store $store -Kind p -Value $sw2.id -TargetKind f -TargetValue 'Lab' -Position Before
+    Assert-Equal 'moved' $moved.Result
+    Assert-Equal 'sw2,Lab,|,Core,sw10' (& $names)
+    $lab1 = & $add 'b-host' '' 'Lab'; $lab2 = & $add 'a-host' '' 'Lab'
+    Assert-Equal 'manual' (Get-PSTermFolderSort -Store $store -Path 'Lab').By
+    Assert-True (-not (Get-PSTermFolderSort -Store $store -Path 'Lab').Own)
+    $moved = Move-PSTermEntryTo -Store $store -Kind f -Value 'Lab' -TargetKind p -TargetValue $lab1.id -Position After
+    Assert-Equal '' $moved.Result 'a folder cannot go inside itself'
+
+    # It is all kept in the profile file.
+    $root = Join-Path ([System.IO.Path]::GetTempPath()) ('psterm-sort-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $root | Out-Null
+    try {
+        Save-PSTermProfiles -Root $root -Store $store
+        $again = Import-PSTermProfiles -Root $root
+        Assert-Equal 'manual' (Get-PSTermFolderSort -Store $again -Path '').By
+        Assert-Equal 'Access' @(Get-PSTermSeparators -Store $again)[0].label
+        Assert-Equal ((& $names)) (@(Get-PSTermFolderEntries -Store $again -Path '' | ForEach-Object { if ($_.Kind -eq 's') { '|' } else { $_.Name } }) -join ',')
+        [void](Rename-PSTermFolder -Store $again -OldPath 'Lab' -NewPath 'Site')
+        [void](Add-PSTermSeparator -Store $again -Folder 'Site')
+        [void](Remove-PSTermFolder -Store $again -Path 'Site')
+        Assert-Equal 1 @(Get-PSTermSeparators -Store $again).Count 'a deleted folder''s separators go with it'
+    }
+    finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+Test-Case 'profiles: Default first, the one in use marked, a folder in use shown before it is saved' {
+    $r = Join-Path $sandbox 'plist'; New-Item -ItemType Directory -Path $r -Force | Out-Null
+    $list = @(Get-PSTermProfileList -Root $r)
+    Assert-Equal 1 $list.Count
+    Assert-True $list[0].Current 'Default is not marked as in use'
+    Assert-Equal '' (Get-PSTermProfileName -Root $r)
+    Save-PSTermProfileList -Root $r -List @([pscustomobject]@{ Name = 'Lab'; Folder = 'LabProfiles' }, [pscustomobject]@{ Name = 'Twice'; Folder = 'LabProfiles\' }, [pscustomobject]@{ Name = 'Team'; Folder = '%TEMP%\psterm-team' })
+    Assert-Equal 3 @(Get-PSTermProfileList -Root $r).Count 'the same folder twice should be kept once'
+    Set-PSTermProfileFolder -Root $r -Folder 'LabProfiles'
+    Assert-Equal 'Lab' (Get-PSTermProfileName -Root $r)
+    Set-PSTermProfileFolder -Root $r -Folder 'Elsewhere'
+    $list = @(Get-PSTermProfileList -Root $r)
+    Assert-Equal 4 $list.Count 'the folder in use should be listed'
+    Assert-True $list[3].Current
+    Assert-Equal 3 @(Get-PSTermProfileList -Root $r -Saved).Count
+    Assert-Equal 'Elsewhere' (Get-PSTermProfileName -Root $r)
+    [IO.File]::WriteAllText((Join-Path $r 'profile-folders.json'), '{ broken')
+    Assert-Equal 2 @(Get-PSTermProfileList -Root $r -WarningAction SilentlyContinue).Count 'a broken list should still give Default and the folder in use'
+}
+
+Test-Case 'keys are written and read back, refused where they belong to typing or the terminal, and mapped' {
+    Add-Type -AssemblyName System.Windows.Forms
+    foreach ($text in 'Ctrl+Shift+P', 'Alt+F5', 'F7', 'Ctrl+1', 'Ctrl+Shift+Tab', 'Ctrl+Alt+Delete') {
+        Assert-Equal $text (Format-PSTermKeys -Keys (ConvertFrom-PSTermKeys -Text $text))
+    }
+    Assert-Equal 'None' ([string](ConvertFrom-PSTermKeys -Text 'Ctrl+Nonsense'))
+    Assert-Equal 'None' ([string](ConvertFrom-PSTermKeys -Text 'Ctrl+'))
+    Assert-Equal '' (Format-PSTermKeys -Keys ([System.Windows.Forms.Keys]'Control, ControlKey'))
+    foreach ($bad in 'P', 'Shift+P', 'Ctrl+Shift+C', 'Ctrl+Shift+V', 'Ctrl+Shift+3', 'Alt+F4') {
+        Assert-True ([bool](Test-PSTermKeysAllowed -Keys (ConvertFrom-PSTermKeys -Text $bad))) "$bad was allowed"
+    }
+    foreach ($good in 'F5', 'Shift+F5', 'Ctrl+Shift+K', 'Alt+K', 'Ctrl+B') {
+        Assert-Equal '' (Test-PSTermKeysAllowed -Keys (ConvertFrom-PSTermKeys -Text $good)) $good
+    }
+    $settings = New-PSTermDefaultSettings
+    $map = Get-PSTermKeyMap -Settings $settings
+    Assert-Equal 'palette' $map[[int](ConvertFrom-PSTermKeys -Text 'Ctrl+Shift+P')]
+    Assert-Equal 'sidebar' $map[[int](ConvertFrom-PSTermKeys -Text 'Ctrl+B')]
+    $settings.keyBindings = [pscustomobject]@{ palette = 'F1'; find = 'F1'; reconnect = 'Ctrl+Shift+C'; closetab = '' }
+    $settings.snippetKeys = @([pscustomobject]@{ id = 'abc'; keys = 'Alt+1' }, [pscustomobject]@{ id = 'dup'; keys = 'F1' })
+    $map = Get-PSTermKeyMap -Settings $settings
+    Assert-Equal 'palette' $map[[int](ConvertFrom-PSTermKeys -Text 'F1')] 'the first one on a key should win'
+    Assert-Equal 'snippet:abc' $map[[int](ConvertFrom-PSTermKeys -Text 'Alt+1')]
+    Assert-True (-not ($map.Values -contains 'reconnect')) 'a refused key was mapped'
+    Assert-True (-not ($map.Values -contains 'closetab')) 'an emptied command kept its key'
+    Assert-Equal 'nexttab' $map[[int](ConvertFrom-PSTermKeys -Text 'Ctrl+Tab')] 'a command not in the file lost its default'
+}
+
+Test-Case 'a DNS domain comes from the connection, its folders or the settings, and completes a short host name' {
+    $store = New-TestStore
+    $site = Add-PSTermFolder -Store $store -Path 'Site A'
+    $site.defaults = New-PSTermProfile; $site.defaults.dnsDomain = 'site-a.example.'
+    [void](Add-PSTermFolder -Store $store -Path 'Site A/Floor 2')
+    $p = New-PSTermProfile -Name 'sw1' -Type SSH; $p.ssh.host = 'sw1'; $p.folder = 'Site A/Floor 2'
+    $settings = New-PSTermDefaultSettings; $settings.dnsDomain = 'corp.example'
+    $d = Get-PSTermDnsDomain -Store $store -Profile $p -Settings $settings
+    Assert-Equal 'site-a.example|Site A' "$($d.Domain)|$($d.From)"
+    Assert-Equal 'sw1.site-a.example' (Get-PSTermConnectProfile -Store $store -Profile $p -Settings $settings).ssh.host
+    Assert-Equal 'sw1' $p.ssh.host 'the saved connection was changed'
+    $p.dnsDomain = 'own.example'
+    Assert-Equal 'sw1.own.example' (Get-PSTermConnectProfile -Store $store -Profile $p -Settings $settings).ssh.host
+    $q = New-PSTermProfile -Name 'r1' -Type Telnet; $q.telnet.host = 'r1'
+    Assert-Equal 'r1.corp.example' (Get-PSTermConnectProfile -Store $store -Profile $q -Settings $settings).telnet.host
+    foreach ($as in '192.0.2.1', 'r1.other.example', '2001:db8::1') {
+        $q.telnet.host = $as
+        Assert-True ([object]::ReferenceEquals($q, (Get-PSTermConnectProfile -Store $store -Profile $q -Settings $settings))) "changed $as"
+    }
+    $settings.dnsDomain = ''; $q.telnet.host = 'r1'
+    Assert-True ([object]::ReferenceEquals($q, (Get-PSTermConnectProfile -Store $store -Profile $q -Settings $settings))) 'no domain, yet copied'
+}
+
+Test-Case 'a DNS check offers renames and new addresses, and lists names DNS does not know' {
+    $mk = { param($name, $h) $x = New-PSTermProfile -Name $name -Type SSH; $x.ssh.host = $h; $x }
+    $entries = @(
+        [pscustomobject]@{ Profile = (& $mk '192.0.2.1' '192.0.2.1'); Host = '192.0.2.1'; Query = ''; Reverse = 'core-sw1'; Forward = '' }
+        [pscustomobject]@{ Profile = (& $mk 'CORE-SW2' '192.0.2.2'); Host = '192.0.2.2'; Query = 'CORE-SW2.x'; Reverse = 'core-sw2'; Forward = '192.0.2.2' }
+        [pscustomobject]@{ Profile = (& $mk 'edge1' '192.0.2.3'); Host = '192.0.2.3'; Query = 'edge1.x'; Reverse = ''; Forward = '192.0.2.30' }
+        [pscustomobject]@{ Profile = (& $mk 'gone' 'gone'); Host = 'gone'; Query = 'gone.x'; Reverse = ''; Forward = '' }
+        [pscustomobject]@{ Profile = (& $mk 'fine' 'fine'); Host = 'fine'; Query = 'fine.x'; Reverse = ''; Forward = '192.0.2.9' }
+        [pscustomobject]@{ Profile = (& $mk 'Lab box' '192.0.2.4'); Host = '192.0.2.4'; Query = ''; Reverse = ''; Forward = '' }
+    )
+    $found = @(Get-PSTermDnsProposals -Entries $entries)
+    Assert-Equal 'Rename:192.0.2.1>core-sw1|Address:edge1>192.0.2.30|NotFound:gone|NotFound:Lab box' (($found | ForEach-Object { "$($_.Kind):$($_.Profile.name)$(if ($_.To) { '>' + $_.To })" }) -join '|')
+    Assert-Equal 0 @(Get-PSTermDnsProposals -Entries @()).Count
+}
+
 Test-Case 'a new connection also takes the device kind and automatic reconnection from its folder' {
     $store = New-TestStore
     $rec = Add-PSTermFolder -Store $store -Path 'Edge'
@@ -1197,6 +1340,40 @@ Test-Case 'the Cisco highlight preset compiles, has colours for both themes, and
     }
 }
 
+Test-Case 'each kind of device has rules: counters that are not zero get a red or orange background' {
+    $paint = {
+        param([string]$driver, [string]$text, [bool]$dark = $true)
+        $rules = [PSTerm.Render.HighlightRule[]]@(ConvertTo-PSTermHighlightRule -Dark $dark -Rule @(Get-PSTermHighlightPreset -Dark $dark -Driver $driver))
+        $h = New-Object PSTerm.Render.Highlighter(,$rules)
+        if (@($h.Errors).Count) { throw "$driver : $(@($h.Errors) -join '; ')" }
+        $map = New-Object 'int[]' ($text.Length + 1)
+        if (-not $h.Map($text, $map)) { return 'none' }
+        $rule = $h.Rule(@($map | Where-Object { $_ -ge 0 })[0])
+        $(if (-not $rule.Back.IsEmpty) { if ($rule.Back.R -gt 200 -and $rule.Back.G -gt 120) { 'orange' } else { 'red' } } else { 'text' })
+    }
+    foreach ($driver in '', 'cisco-ios', 'cisco-nxos', 'cisco-asa', 'arista-eos', 'juniper-junos', 'vyos') {
+        foreach ($dark in $true, $false) { [void](& $paint $driver 'x' $dark) }
+    }
+    Assert-Equal 'red' (& $paint '' '     12 input errors, 3 CRC, 0 frame, 0 overrun, 0 ignored')
+    Assert-Equal 'none' (& $paint '' '     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored')
+    Assert-Equal 'orange' (& $paint '' '  Input queue: 0/375/12/0 (size/max/drops/flushes); Total output drops: 0')
+    Assert-Equal 'orange' (& $paint '' '  Input queue: 0/375/0/0 (size/max/drops/flushes); Total output drops: 731')
+    Assert-Equal 'orange' (& $paint '' '     5 interface resets')
+    Assert-Equal 'orange' (& $paint '' '  Half-duplex, 100Mb/s, media type is 10/100/1000BaseTX' $false)
+    Assert-Equal 'red' (& $paint '' 'Gi1/0/7   printer   err-disabled 10   auto   auto 10/100/1000BaseTX')
+    Assert-Equal 'text' (& $paint '' 'GigabitEthernet1/0/1 is up, line protocol is up (connected)')
+    Assert-Equal 'red' (& $paint 'cisco-nxos' '    3 input error  0 short frame  0 overrun   0 underrun  0 ignored')
+    Assert-Equal 'orange' (& $paint 'arista-eos' '     0 input errors, 0 CRC, 0 alignment, 0 symbol, 44 input discards')
+    Assert-Equal 'red' (& $paint 'juniper-junos' '    Errors: 0, Drops: 0, Framing errors: 9, Runts: 0, Policed discards: 0')
+    Assert-Equal 'orange' (& $paint 'juniper-junos' '    Errors: 0, Drops: 15, Framing errors: 0, Runts: 0')
+    Assert-Equal 'none' (& $paint 'juniper-junos' '    Errors: 0, Drops: 0, Framing errors: 0, Runts: 0, Policed discards: 0')
+    Assert-Equal 'orange' (& $paint 'vyos' '    RX errors 0 dropped 12 overrun 0 mcast 0')
+
+    $own = [pscustomobject]@{ pattern = 'BLK'; style = 'warning' }
+    $made = @(ConvertTo-PSTermHighlightRule -Rule @($own) -Dark $false)[0]
+    Assert-True (-not $made.Back.IsEmpty) 'a style in highlights.json gave no background'
+}
+
 Test-Case 'highlighting is off unless it is switched on, your own rules come first, and bad colours are dropped' {
     $r = Join-Path $sandbox 'hl'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
     $s = New-PSTermDefaultSettings
@@ -1413,6 +1590,104 @@ Test-Case 'an unreadable credential file is copied aside before it can be overwr
 }
 
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'SnippetScriptTests.ps1')
+
+    Write-Host "`nFound in the audit" -ForegroundColor Yellow
+
+    Test-Case 'a session file with no folders imports; a DNS domain in it is not taken over' {
+        $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+        $p = New-PSTermProfile -Name 'sw1'; $p.ssh.host = 'sw1'
+        Assert-Equal 1 (Merge-PSTermImportedSessions -Store $store -Profiles @($p) -Folders $null)
+        $left = [ordered]@{}
+        $q = New-PSTermProfile -Name 'sw2'; $q.dnsDomain = 'their.example'
+        Protect-PSTermImportedProfile -Profile $q -Left $left
+        Assert-Equal '' $q.dnsDomain
+        Assert-True ($left.Contains('DNS domains')) 'the dropped domain was not reported'
+    }
+
+    Test-Case 'a .reg dword with the top bit set is read, not the end of the import' {
+        $file = Join-Path $sandbox 'big-dword.reg'
+        $text = "Windows Registry Editor Version 5.00`r`n`r`n[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\sw1]`r`n" +
+            "`"HostName`"=`"192.0.2.1`"`r`n`"PortNumber`"=dword:00000016`r`n`"SomethingNew`"=dword:ffffffff`r`n"
+        [IO.File]::WriteAllText($file, $text, [Text.Encoding]::Unicode)
+        $sessions = @(Read-PSTermPuttyRegFile -Path $file)
+        Assert-Equal 1 $sessions.Count
+        Assert-Equal 22 $sessions[0].Values['PortNumber']
+        Assert-Equal -1 $sessions[0].Values['SomethingNew']
+    }
+
+    Test-Case 'no DNS domain is added to localhost, to an address or to a name with a dot' {
+        Assert-Equal 'localhost' (Get-PSTermDnsQueryName -Name 'localhost' -Domain 'site.example')
+        Assert-Equal '192.0.2.1' (Get-PSTermDnsQueryName -Name '192.0.2.1' -Domain 'site.example')
+        Assert-Equal 'sw1.other.example' (Get-PSTermDnsQueryName -Name 'sw1.other.example' -Domain 'site.example')
+        Assert-Equal 'sw1.site.example' (Get-PSTermDnsQueryName -Name 'sw1' -Domain 'site.example')
+    }
+
+    Test-Case 'a new connection follows its folder''s width instead of copying it' {
+        $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+        $record = Add-PSTermFolder -Store $store -Path 'Core'
+        $record.defaults = New-PSTermProfile
+        $record.defaults.terminal.columns = '200'
+        $p = New-PSTermProfileInFolder -Store $store -Folder 'Core'
+        Assert-Equal '' ([string]$p.terminal.columns)
+        Assert-Equal 0 (ConvertTo-PSTermColumns -Text '1000') 'wider than 500 columns is refused'
+        Assert-Equal 500 (ConvertTo-PSTermColumns -Text '500')
+    }
+
+    Test-Case 'Ctrl+Alt with a letter, digit or sign is refused for a command (AltGr types those)' {
+        foreach ($k in 'Q', 'D7', 'D0', 'Oem102', 'OemMinus') {
+            Assert-True ([bool](Test-PSTermKeysAllowed -Keys ([System.Windows.Forms.Keys]"Control, Alt, $k"))) "Ctrl+Alt+$k was allowed"
+        }
+        Assert-Equal '' (Test-PSTermKeysAllowed -Keys ([System.Windows.Forms.Keys]'Control, Alt, F5'))
+        Assert-Equal '' (Test-PSTermKeysAllowed -Keys ([System.Windows.Forms.Keys]'Control, Alt, Right'))
+        Assert-Equal '' (Test-PSTermKeysAllowed -Keys ([System.Windows.Forms.Keys]'Control, Shift, K'))
+    }
+
+    Test-Case 'an entry moved to another folder comes last there; a deleted folder''s subfolders keep settings and lines' {
+        $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @(); separators = @() }
+        $a = New-PSTermProfile -Name 'a'; $a.folder = 'Old'; $a | Add-Member -NotePropertyName order -NotePropertyValue 0 -Force
+        $b = New-PSTermProfile -Name 'b'; $b.folder = 'Old/Sub'; $b | Add-Member -NotePropertyName order -NotePropertyValue 1 -Force
+        $store.profiles = @($a, $b)
+        foreach ($f in 'Old', 'Old/Sub', 'Other') { [void](Add-PSTermFolder -Store $store -Path $f) }
+        $sub = Get-PSTermFolderRecord -Store $store -Path 'Old/Sub'
+        $sub.defaults = New-PSTermProfile; $sub.defaults.ssh.user = 'ops'
+        $line = Add-PSTermSeparator -Store $store -Folder 'Old/Sub' -Label 'spare'
+
+        [void](Move-PSTermProfileToFolder -Store $store -Id $a.id -Path 'Other')
+        Assert-True ($null -eq $a.order) 'the old place number came along'
+        [void](Move-PSTermProfileToFolder -Store $store -Id $a.id -Path 'Old')
+
+        [void](Remove-PSTermFolder -Store $store -Path 'Old')
+        Assert-Equal '' ([string]$a.folder)
+        Assert-True ($null -eq $a.order) 'a connection moved up kept its place number'
+        Assert-Equal 'Sub' ([string]$b.folder)
+        Assert-Equal 1 ([int]$b.order) 'a connection in a subfolder lost its place'
+        $moved = Get-PSTermFolderRecord -Store $store -Path 'Sub'
+        Assert-True ($moved -and $moved.defaults -and $moved.defaults.ssh.user -eq 'ops') 'the subfolder lost its settings'
+        Assert-Equal 'Sub' ([string]$line.folder)
+        Assert-Equal 1 @(Get-PSTermSeparators -Store $store).Count 'the subfolder''s separator was dropped'
+        Assert-True (-not (Get-PSTermFolderRecord -Store $store -Path 'Old')) 'the deleted folder is still there'
+    }
+
+    Test-Case 'a profile list with a character .NET refuses in paths does not stop PSTerm, and is kept before it is replaced' {
+        $r = Join-Path $sandbox 'badlist'; New-Item -ItemType Directory -Path $r -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $r 'profile-folders.json'), '[ { "name": "Team", "folder": "\\\\nas\\psterm|team" } ]')
+        $list = @(Get-PSTermProfileList -Root $r -WarningAction SilentlyContinue)
+        Assert-Equal 2 $list.Count
+        [IO.File]::WriteAllText((Join-Path $r 'profile-folders.json'), '[ { broken')
+        Save-PSTermProfileList -Root $r -List @([pscustomobject]@{ Name = 'Lab'; Folder = 'Lab' })
+        Assert-True (@(Get-ChildItem -LiteralPath $r -Filter 'profile-folders.json.corrupt-*').Count -ge 1) 'the unreadable list was not kept'
+    }
+
+    Test-Case 'a background session (plugin, rollout) connects to the same full host name as a tab' {
+        $r = Join-Path $sandbox 'dnsdevice'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+        $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+        $record = Add-PSTermFolder -Store $store -Path 'Site A'
+        $record.defaults = New-PSTermProfile; $record.defaults.dnsDomain = 'a.example'
+        $p = New-PSTermProfile -Name 'sw1'; $p.ssh.host = 'sw1'; $p.ssh.user = 'ops'; $p.folder = 'Site A'
+        $store.profiles = @($p)
+        $login = Resolve-PSTermDeviceLogin -Profile $p -Store $store -Root $r
+        Assert-Equal 'sw1.a.example' $login.HostName
+    }
 }
 finally {
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue

@@ -91,12 +91,15 @@ function New-PSTermSessionTab {
     $terminal.KeyMap = New-PSTermKeyEncoder -Profile $Profile
     $terminal.CtrlCAbort = $(if ($Profile.terminal.PSObject.Properties['ctrlCAbort']) { [bool]$Profile.terminal.ctrlCAbort } else { $true })
     $terminal.SetFont((New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)))
-    Set-PSTermTerminalHighlights -State $State -Terminal $terminal -On $look.Highlight
+    Set-PSTermTerminalHighlights -State $State -Terminal $terminal -On $look.Highlight -Driver ([string]$Profile.devicePreset)
+    $terminal.FixedColumns = [int]$look.Columns
+    Set-PSTermMouseOptions -State $State -Terminal $terminal
 
-    $State.TabHost.Controls.Add($terminal)
-    $terminal.BringToFront()
+    $State.PaneHost.Controls.Add($terminal)
 
     $item = $State.TabStrip.Add([string]$Profile.name, $null)
+    # On screen at once, in a free pane or the active one, so the control below is made at its real size.
+    $State.PaneHost.ShowNew($terminal, $item)
     $item.Tooltip = Get-PSTermProfileTarget -Profile $Profile
     $item.State = [PSTerm.Render.TabState]::Connecting
     if ($Profile.mark -and $script:PSTermMarkColours.Contains([string]$Profile.mark)) {
@@ -143,6 +146,16 @@ function New-PSTermSessionTab {
     $State.Tabs.Add($tab)
     $item.Tag = $tab
     Show-PSTermTabContent -State $State
+
+    # In the split view a click into a pane makes its tab the selected one, so the commands act on it.
+    # The click, not the focus: Windows moves the focus to a neighbour when a terminal is closed.
+    # Its pane becomes the active one first, so the tab stays where it is (an active empty pane would take it).
+    $terminal.Add_MouseDown({
+        if (-not $State.Tabs.Contains($tab)) { return }
+        $pane = $State.PaneHost.IndexOfPane($terminal)
+        if ($pane -ge 0 -and $State.PaneHost.ActivePane -ne $pane) { $State.PaneHost.ActivePane = $pane }
+        if ($State.TabStrip.SelectedItem -ne $tab.Item) { $State.TabStrip.SelectedIndex = $State.TabStrip.IndexOf($tab.Item) }
+    }.GetNewClosure())
 
     # Input, resize and the other handlers belong to the terminal, not to one
     # connection attempt, so they are wired once here.
@@ -301,9 +314,13 @@ function Start-PSTermConnection {
     # An unknown host key is asked about in a dialog, before the session exists, so
     # the question never lands in the middle of a login in the terminal.
     if (-not (Test-PSTermHostKeyTrust -Store $State.Store -Profile $profile) -and -not $profile.ssh.proxyJump) {
-        $Tab.Control.Feed("`r`n  Checking the host key of $($profile.ssh.host)...`r`n")
-        Set-PSTermStatusMessage -State $State -Message "Checking the host key of $($profile.ssh.host)..."
-        $probe = [PSTerm.Automation.HostKeyProbe]::Start((New-PSTermSshOptions -Profile $profile -User $user))
+        # The host as ssh will be given it: a short name with the folder's DNS domain added.
+        $hostName = [string](Get-PSTermConnectProfile -Store $State.Store -Profile $profile -Settings (Import-PSTermSettings -Root $State.Root)).ssh.host
+        $Tab.Control.Feed("`r`n  Checking the host key of $hostName...`r`n")
+        Set-PSTermStatusMessage -State $State -Message "Checking the host key of $hostName..."
+        $probeProfile = Copy-PSTermObject -Value $profile
+        $probeProfile.ssh.host = $hostName
+        $probe = [PSTerm.Automation.HostKeyProbe]::Start((New-PSTermSshOptions -Profile $probeProfile -User $user))
         $Tab.Probe = $probe
 
         $timer = New-Object System.Windows.Forms.Timer
@@ -315,14 +332,14 @@ function Start-PSTermConnection {
 
             $keys = @($probe.Keys)
             if (-not $probe.Known -and $keys.Count -gt 0) {
-                $decision = Show-PSTermHostKeyDialog -State $State -HostName ([string]$profile.ssh.host) -Keys $keys
+                $decision = Show-PSTermHostKeyDialog -State $State -HostName $hostName -Keys $keys
                 if ($decision -eq 'Reject') {
-                    Stop-PSTermConnectionAttempt -State $State -Tab $Tab -Message "Not connected: the host key of $($profile.ssh.host) was not trusted."
+                    Stop-PSTermConnectionAttempt -State $State -Tab $Tab -Message "Not connected: the host key of $hostName was not trusted."
                     return
                 }
                 # The window is painted again before the connection is set up, so the answered question
                 # does not seem to hang there while ssh is being started.
-                Set-PSTermStatusMessage -State $State -Message "Connecting to $($profile.ssh.host)..."
+                Set-PSTermStatusMessage -State $State -Message "Connecting to $hostName..."
                 $State.Form.Refresh()
                 [PSTerm.Automation.HostKeyProbe]::Trust($probe)
                 if ($decision -eq 'Always') {
@@ -386,7 +403,7 @@ function Complete-PSTermConnection {
     $item = $Tab.Item
 
     try {
-        $backend = New-PSTermBackend -Profile (Get-PSTermConnectProfile -Store $State.Store -Profile $Profile) -Cols $terminal.Cols -Rows $terminal.Rows -User $Tab.User
+        $backend = New-PSTermBackend -Profile (Get-PSTermConnectProfile -Store $State.Store -Profile $Profile -Settings (Import-PSTermSettings -Root $State.Root)) -Cols $terminal.Cols -Rows $terminal.Rows -User $Tab.User
         if ($Tab.AutoPort) { $backend.Settings.FollowNewPort = $true }
         $Tab.Backend = $backend
 

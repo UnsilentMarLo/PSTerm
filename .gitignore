@@ -19,6 +19,7 @@ Profiles/*.v1-backup
 Profiles/*.corrupt-*
 Profiles/settings.json
 profile-location.txt
+profile-folders.json
 Profiles/plugin-approvals.json
 
 # Saved connections hold real hostnames and usernames. The app creates a starter

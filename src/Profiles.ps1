@@ -49,6 +49,10 @@ function New-PSTermProfile {
         # connection"): the name is replaced by the device's own once it is known.
         autoName = $false
 
+        # DNS domain for short host names ("sw1" -> "sw1.site.example") and name checks: '' = the folder's, else
+        # the one in Settings, else Windows' own search list.
+        dnsDomain = ''
+
         # Tab marking: '' or one of Red, Orange, Yellow, Green, Blue, Purple, Grey.
         mark = ''
 
@@ -117,6 +121,8 @@ function New-PSTermProfile {
             cursor         = ''
             # Highlight keywords: '' (folder, else settings), 'On' or 'Off'.
             highlight      = ''
+            # Columns: '' (folder, else settings), 'Fit' (as many as the window holds), or a number.
+            columns        = ''
             encoding      = 'Utf8'
             scrollback    = 10000
             backspace     = 'Delete'
@@ -274,6 +280,13 @@ function Import-PSTermProfiles {
         credentials = @(if ($names -contains 'credentials') { @($data.credentials) | Where-Object { $_ } } else { @() })
         profiles    = $profiles
     }
+    # How the top level is ordered, and the separator lines in the session list (Store.ps1).
+    foreach ($name in 'sort', 'descending') { if ($names -contains $name) { $store | Add-Member -NotePropertyName $name -NotePropertyValue $data.$name } }
+    if ($names -contains 'separators') {
+        $separators = @(@($data.separators) | Where-Object { $_ -is [System.Management.Automation.PSCustomObject] -and $_.PSObject.Properties['id'] -and $_.id } | ForEach-Object {
+                [pscustomobject]@{ id = [string]$_.id; folder = [string]$_.folder; order = $(if ($_.PSObject.Properties['order']) { $_.order }); label = [string]$_.label } })
+        $store | Add-Member -NotePropertyName separators -NotePropertyValue $separators
+    }
     # A file written by an older version or edited by hand may hold two connections with one name.
     $renamed = @(Repair-PSTermDuplicateProfileNames -Store $store)
     if ($renamed.Count -gt 0) {
@@ -324,7 +337,12 @@ function ConvertTo-PSTermFolderRecord {
     if ($Value.PSObject.Properties.Name -contains 'defaults' -and $Value.defaults) {
         $defaults = Merge-PSTermProfileDefaults -Profile $Value.defaults
     }
-    [pscustomobject]@{ path = [string]$Value.path; defaults = $defaults }
+    $record = [pscustomobject]@{ path = [string]$Value.path; defaults = $defaults }
+    # Its place and how it is ordered in the session list (Store.ps1), when set.
+    foreach ($name in 'order', 'sort', 'descending') {
+        if ($Value.PSObject.Properties[$name]) { $record | Add-Member -NotePropertyName $name -NotePropertyValue $Value.$name }
+    }
+    $record
 }
 
 function Merge-PSTermProfileDefaults {
@@ -337,35 +355,45 @@ function Merge-PSTermProfileDefaults {
     #>
     param([Parameter(Mandatory)]$Profile)
 
-    $merged = New-PSTermProfile
-    foreach ($prop in $Profile.PSObject.Properties) {
-        $name = $prop.Name
-        if (-not ($merged.PSObject.Properties.Name -contains $name)) {
-            Add-Member -InputObject $merged -NotePropertyName $name -NotePropertyValue $prop.Value -Force
+    # The fields a profile has, and those of its sections, worked out once: building a whole default profile
+    # for every connection read made loading a few hundred of them take a second.
+    if (-not (Test-Path variable:script:PSTermProfileShape)) {
+        $shape = [ordered]@{}
+        $template = New-PSTermProfile
+        foreach ($prop in $template.PSObject.Properties) {
+            $shape[$prop.Name] = $(if ($prop.Value -is [pscustomobject]) { @($prop.Value.PSObject.Properties | ForEach-Object { $_.Name }) } else { $null })
+        }
+        $script:PSTermProfileShape = $shape
+    }
+
+    # What the profile lacks is added to it from a fresh default profile, made only when something is missing
+    # (a file from an older version); what it has, including fields this version does not know, stays as it is.
+    # Callers pass objects just read from a file, so it is filled in where it is.
+    $fresh = $null
+    $have = @{}
+    foreach ($prop in $Profile.PSObject.Properties) { $have[$prop.Name] = $prop.Value }
+    foreach ($name in $script:PSTermProfileShape.Keys) {
+        if (-not $have.ContainsKey($name)) {
+            if (-not $fresh) { $fresh = New-PSTermProfile }
+            Add-Member -InputObject $Profile -NotePropertyName $name -NotePropertyValue $fresh.$name -Force
             continue
         }
-
-        $default = $merged.$name
-        if ($default -is [pscustomobject] -and $prop.Value -is [pscustomobject]) {
-            # Nested section: merge field by field so new fields keep their default.
-            foreach ($sub in $prop.Value.PSObject.Properties) {
-                if ($default.PSObject.Properties.Name -contains $sub.Name) {
-                    $default.($sub.Name) = $sub.Value
-                }
-                else {
-                    Add-Member -InputObject $default -NotePropertyName $sub.Name -NotePropertyValue $sub.Value -Force
-                }
-            }
-        }
-        else {
-            $merged.$name = $prop.Value
+        $fields = $script:PSTermProfileShape[$name]
+        $section = $have[$name]
+        if ($null -eq $fields -or $section -isnot [pscustomobject]) { continue }
+        $present = @{}
+        foreach ($sub in $section.PSObject.Properties) { $present[$sub.Name] = $true }
+        foreach ($field in $fields) {
+            if ($present.ContainsKey($field)) { continue }
+            if (-not $fresh) { $fresh = New-PSTermProfile }
+            Add-Member -InputObject $section -NotePropertyName $field -NotePropertyValue $fresh.$name.$field -Force
         }
     }
 
-    if ([string]::IsNullOrWhiteSpace([string]$merged.id)) {
-        $merged.id = [guid]::NewGuid().ToString('N')
+    if ([string]::IsNullOrWhiteSpace([string]$Profile.id)) {
+        $Profile.id = [guid]::NewGuid().ToString('N')
     }
-    $merged
+    $Profile
 }
 
 function Convert-PSTermV1Profiles {
@@ -553,91 +581,157 @@ function Get-PSTermFolders {
 # Import from other tools
 # =============================================================================
 
+function Read-PSTermPuttyRegFile {
+    <#
+    .SYNOPSIS
+        The PuTTY sessions in a .reg file (regedit's export of HKCU\Software\SimonTatham\PuTTY\Sessions).
+    .DESCRIPTION
+        The file is only read: nothing is written to the registry. Strings and dwords are taken; binary and
+        other values are passed over.
+    .OUTPUTS
+        Name (the session's own name, unescaped) and Values (a hashtable: value name -> string or int).
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    # regedit writes UTF-16 with a byte order mark; REGEDIT4 files are ANSI.
+    $text = if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2) }
+        elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { [System.Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3) }
+        else {
+            # ANSI is the Windows code page, not .NET's Default, which is UTF-8 on PowerShell 7.
+            $ansi = try { [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage) } catch { [System.Text.Encoding]::GetEncoding(28591) }
+            $ansi.GetString($bytes)
+        }
+    if ($text -notmatch '^\s*(Windows Registry Editor Version 5\.00|REGEDIT4)') { throw 'This is not a registry file (.reg) exported by regedit.' }
+
+    $sessions = New-Object System.Collections.Generic.List[object]
+    $current = $null
+    $pending = ''
+    foreach ($raw in ($text -split "`r?`n")) {
+        # A value can go on over several lines, each but the last ending in a backslash (hex values).
+        $line = $pending + $raw
+        if ($line.EndsWith('\') -and $line -notmatch '"\s*$') { $pending = $line.Substring(0, $line.Length - 1).TrimEnd(); continue }
+        $pending = ''
+        $line = $line.Trim()
+        if (-not $line -or $line.StartsWith(';')) { continue }
+        if ($line -match '^\[(?<key>[^\]]+)\]$') {
+            $current = $null
+            if ($Matches['key'] -match '(?i)^HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\(?<name>[^\\]+)$') {
+                $current = [pscustomobject]@{ Name = [System.Uri]::UnescapeDataString($Matches['name']); Values = @{} }
+                $sessions.Add($current)
+            }
+            continue
+        }
+        if (-not $current) { continue }
+        if ($line -match '^"(?<name>(?:[^"\\]|\\.)*)"=(?<value>.*)$') {
+            $name = $Matches['name'] -replace '\\(.)', '$1'
+            $value = $Matches['value']
+            if ($value -match '^"(?<s>(?:[^"\\]|\\.)*)"$') { $current.Values[$name] = $Matches['s'] -replace '\\(.)', '$1' }
+            elseif ($value -match '^dword:(?<d>[0-9a-fA-F]{1,8})$') { $current.Values[$name] = [BitConverter]::ToInt32([BitConverter]::GetBytes([Convert]::ToUInt32($Matches['d'], 16)), 0) }
+        }
+    }
+    $sessions.ToArray()
+}
+
+function ConvertFrom-PSTermPuttySession {
+    <#
+    .SYNOPSIS
+        One PuTTY session (its name and values) as a PSTerm connection, plus what was left out.
+    #>
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][hashtable]$Values, [string]$FolderName = 'PuTTY')
+
+    $left = New-Object System.Collections.Generic.List[string]
+    $has = { param($key) $Values.ContainsKey($key) -and $null -ne $Values[$key] -and [string]$Values[$key] -ne '' }
+    $type = switch ([string]$Values['Protocol']) {
+        'telnet' { 'Telnet' }
+        'serial' { 'Serial' }
+        'raw'    { 'Telnet' }
+        default  { 'SSH' }
+    }
+    $p = New-PSTermProfile -Name $Name -Type $type
+    # KiTTY and some session managers keep a folder with the session.
+    $sub = $(if (& $has 'Folder') { [string]$Values['Folder'] } else { '' })
+    $p.folder = Join-PSTermFolderPath -Segments @(@($FolderName) + @($sub -split '[\\/]' | Where-Object { $_.Trim() }) | Where-Object { $_ })
+
+    $hostName = [string]$Values['HostName']
+    # "user@host" in the host field is how many people save their PuTTY sessions.
+    if ($hostName -match '^(?<u>[^@\s]+)@(?<h>.+)$') { $hostName = $Matches['h']; if (-not (& $has 'UserName')) { $Values['UserName'] = $Matches['u'] } }
+    $p.ssh.host    = $hostName
+    $p.telnet.host = $hostName
+    $p.ssh.user    = [string]$Values['UserName']
+
+    if (& $has 'PortNumber') {
+        $port = [int]$Values['PortNumber']
+        if ($type -eq 'Telnet') { $p.telnet.port = $port } else { $p.ssh.port = $port }
+    }
+    if (& $has 'SerialLine') { $p.serial.portName = [string]$Values['SerialLine'] }
+    if (& $has 'SerialSpeed') { $p.serial.baudRate = [int]$Values['SerialSpeed'] }
+    if (& $has 'SerialDataBits') { $p.serial.dataBits = [int]$Values['SerialDataBits'] }
+    if (& $has 'SerialStopHalfbits') { $p.serial.stopBits = if ([int]$Values['SerialStopHalfbits'] -ge 4) { 'Two' } else { 'One' } }
+    if (& $has 'SerialParity') {
+        $p.serial.parity = switch ([int]$Values['SerialParity']) { 1 { 'Odd' } 2 { 'Even' } 3 { 'Mark' } 4 { 'Space' } default { 'None' } }
+    }
+    if (& $has 'SerialFlowControl') {
+        $p.serial.handshake = switch ([int]$Values['SerialFlowControl']) { 1 { 'XOnXOff' } 2 { 'RequestToSend' } default { 'None' } }
+    }
+    # PuTTY's BackspaceIsDelete: 1 means the key sends 0x7F.
+    if (& $has 'BackspaceIsDelete') { $p.terminal.backspace = if ([int]$Values['BackspaceIsDelete'] -eq 0) { 'Backspace' } else { 'Delete' } }
+
+    if (& $has 'PublicKeyFile') {
+        $key = [string]$Values['PublicKeyFile']
+        # OpenSSH cannot read PuTTY's own key format.
+        if ($key -match '(?i)\.ppk$') { $left.Add("$Name - key file $([System.IO.Path]::GetFileName($key)): PuTTY keys (.ppk) have to be converted to OpenSSH format with PuTTYgen first") }
+        else { $p.ssh.identityFile = $key }
+    }
+    if ($type -ne 'Serial' -and -not $hostName) { $left.Add("$Name - no host name") }
+    [pscustomobject]@{ Profile = $p; Left = @($left) }
+}
+
 function Import-PuttySessions {
     <#
     .SYNOPSIS
-        Read saved PuTTY sessions from the registry and convert them to profiles.
+        Read saved PuTTY sessions and convert them to connections: from the registry of this PC, or from a .reg
+        file exported on another (-Path).
     .DESCRIPTION
         Most people evaluating a PuTTY replacement already have dozens of saved
         sessions. Re-entering them by hand is the main reason a switch stalls.
+    .OUTPUTS
+        Profiles and Left (what was not taken over, and why).
     #>
     [CmdletBinding()]
-    param([string]$FolderName = 'PuTTY')
+    param([string]$FolderName = 'PuTTY', [string]$Path = '')
 
-    $key = 'HKCU:\Software\SimonTatham\PuTTY\Sessions'
-    if (-not (Test-Path -LiteralPath $key)) {
-        Write-Verbose 'No saved PuTTY sessions found.'
-        return @()
+    $found = @()
+    if ($Path) { $found = @(Read-PSTermPuttyRegFile -Path $Path) }
+    else {
+        $key = 'HKCU:\Software\SimonTatham\PuTTY\Sessions'
+        if (Test-Path -LiteralPath $key) {
+            $found = @(foreach ($session in Get-ChildItem -LiteralPath $key -ErrorAction SilentlyContinue) {
+                    try {
+                        $values = @{}
+                        foreach ($property in (Get-ItemProperty -LiteralPath $session.PSPath -ErrorAction Stop).PSObject.Properties) {
+                            if ($property.Name -notlike 'PS*') { $values[$property.Name] = $property.Value }
+                        }
+                        # Session names are URL-escaped in the registry ("My%20Router").
+                        [pscustomobject]@{ Name = [System.Uri]::UnescapeDataString($session.PSChildName); Values = $values }
+                    }
+                    catch { Write-Verbose "Skipped PuTTY session '$($session.PSChildName)': $($_.Exception.Message)" }
+                })
+        }
     }
 
-    $result = @()
-    foreach ($session in Get-ChildItem -LiteralPath $key -ErrorAction SilentlyContinue) {
+    $profiles = New-Object System.Collections.Generic.List[object]
+    $left = New-Object System.Collections.Generic.List[string]
+    foreach ($session in $found) {
+        if ($session.Name -eq 'Default Settings') { continue }
         try {
-            $values = Get-ItemProperty -LiteralPath $session.PSPath -ErrorAction Stop
-            # Session names are URL-escaped in the registry ("My%20Router").
-            $name = [System.Uri]::UnescapeDataString($session.PSChildName)
-            if ($name -eq 'Default%20Settings' -or $name -eq 'Default Settings') { continue }
-
-            $protocol = [string]$values.Protocol
-            $type = switch ($protocol) {
-                'telnet' { 'Telnet' }
-                'serial' { 'Serial' }
-                default  { 'SSH' }
-            }
-
-            $p = New-PSTermProfile -Name $name -Type $type
-            $p.folder = $FolderName
-
-            $hostName = [string]$values.HostName
-            $p.ssh.host    = $hostName
-            $p.telnet.host = $hostName
-            $p.ssh.user    = [string]$values.UserName
-
-            if ($values.PSObject.Properties.Name -contains 'PortNumber') {
-                $port = [int]$values.PortNumber
-                if ($type -eq 'Telnet') { $p.telnet.port = $port } else { $p.ssh.port = $port }
-            }
-
-            if ($values.PSObject.Properties.Name -contains 'SerialLine') {
-                $p.serial.portName = [string]$values.SerialLine
-            }
-            if ($values.PSObject.Properties.Name -contains 'SerialSpeed') {
-                $p.serial.baudRate = [int]$values.SerialSpeed
-            }
-            if ($values.PSObject.Properties.Name -contains 'SerialDataBits') {
-                $p.serial.dataBits = [int]$values.SerialDataBits
-            }
-            if ($values.PSObject.Properties.Name -contains 'SerialStopHalfbits') {
-                $p.serial.stopBits = if ([int]$values.SerialStopHalfbits -ge 4) { 'Two' } else { 'One' }
-            }
-            if ($values.PSObject.Properties.Name -contains 'SerialParity') {
-                $p.serial.parity = switch ([int]$values.SerialParity) {
-                    1 { 'Odd' } 2 { 'Even' } 3 { 'Mark' } 4 { 'Space' } default { 'None' }
-                }
-            }
-            if ($values.PSObject.Properties.Name -contains 'SerialFlowControl') {
-                $p.serial.handshake = switch ([int]$values.SerialFlowControl) {
-                    1 { 'XOnXOff' } 2 { 'RequestToSend' } default { 'None' }
-                }
-            }
-
-            # PuTTY's BackspaceIsDelete: 1 means the key sends 0x7F.
-            if ($values.PSObject.Properties.Name -contains 'BackspaceIsDelete') {
-                $p.terminal.backspace = if ([int]$values.BackspaceIsDelete -eq 0) { 'Backspace' } else { 'Delete' }
-            }
-
-            if ($values.PSObject.Properties.Name -contains 'PublicKeyFile') {
-                $p.ssh.identityFile = [string]$values.PublicKeyFile
-            }
-
-            $result += $p
+            $converted = ConvertFrom-PSTermPuttySession -Name $session.Name -Values $session.Values -FolderName $FolderName
+            $profiles.Add($converted.Profile)
+            foreach ($why in $converted.Left) { $left.Add($why) }
         }
-        catch {
-            Write-Verbose "Skipped PuTTY session '$($session.PSChildName)': $($_.Exception.Message)"
-        }
+        catch { $left.Add("$($session.Name) - $($_.Exception.Message)") }
     }
-
-    $result
+    [pscustomobject]@{ Profiles = $profiles.ToArray(); Left = $left.ToArray() }
 }
 
 function Import-SshConfigHosts {

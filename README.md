@@ -19,18 +19,19 @@ PSTerm folder:
 powershell -ExecutionPolicy Bypass -File .\PSTerm.ps1
 ```
 
-If Windows asks "Do you trust this file?" because the folder was downloaded, run this once; it removes
-the downloaded-from-the-internet mark from every file in the PSTerm folder:
+If Windows asks whether to run `PSTerm.ps1` because the folder was downloaded, answer *Run once*: PSTerm
+then removes the downloaded-from-the-internet mark from its own files, so nothing else is asked, now or
+later. Where a company policy stops even that, run this once; it does the same by itself:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Unblock-PSTerm.ps1
 ```
 
 (*Run with PowerShell* in the right-click menu of `PSTerm.ps1` does the same where
-your execution policy allows it.) PSTerm then keeps a **`PSTerm.lnk`** next to
-itself: double-click that from now on. *Menu > Settings > Create shortcuts* puts one on the
-desktop and in the Start menu. If you move the folder, start it once from
-PowerShell again and the shortcut is corrected.
+your execution policy allows it.) At the first start PSTerm offers to put shortcuts on the desktop, in
+the Start menu and in a folder you choose; it also keeps a **`PSTerm.lnk`** next to itself. Double-click
+one of those from now on. *Menu > Settings > Create shortcuts* makes them later. If you move the folder,
+start it once from PowerShell again and the shortcut is corrected.
 
 **Updates.** Once a day PSTerm asks GitHub whether there is a newer release;
 nothing but the question is sent, and *Settings > Check for a new version once a
@@ -102,6 +103,12 @@ put on a share or a USB stick.
   and the theme. Every button and every field has a tooltip.
 - Tabs with a close button, a connection-state dot, a `+` that opens the connection
   editor, and a **colour mark** (right-click a tab) to flag how important it is.
+- **Split view** (*Layout* on the toolbar, or right-click a tab): two tabs side by side, two one
+  above the other, or four at once. A click on a tab puts it in the active pane, the one with the
+  coloured line; a click into a pane makes its tab the current one, which the toolbar and the keys
+  act on. Drag the gap between panes to give one more room (a double-click puts it back in the
+  middle). In the tab row, a tab on screen in another pane has a fainter line. The layout is kept
+  for the next start, and *Settings > Keys* can put each layout and *Next pane* on a key.
 - Quick-connect bar: type `admin@switch1`, `host:2222`, `telnet ts1 2004`,
   `COM3:115200` or `cmd` and press Enter.
 - Command palette on `Ctrl+Shift+P`.

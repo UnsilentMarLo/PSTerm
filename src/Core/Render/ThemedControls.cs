@@ -515,6 +515,13 @@ namespace PSTerm.Render
                 e.Graphics.DrawLine(pen, 8, y, e.Item.Width - 8, y);
         }
 
+        // The base renderer draws a ticked item as a small system-blue box, which matches neither theme.
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            Rectangle r = e.ImageRectangle;
+            IconFont.Draw(e.Graphics, "\uE73E", "v", r, e.Item.Enabled ? _theme.Accent : _theme.TextDisabled, r.Height * 0.8f);
+        }
+
         protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
         {
             e.ArrowColor = _theme.TextMuted;

@@ -403,7 +403,8 @@ function Set-PSTermFormTheme {
             $Control.Panel2.BackColor = $Theme.Background
         }
         ($Control -is [System.Windows.Forms.Panel]) {
-            $Control.BackColor = $Theme.Background
+            # A progress bar is two panels: the track and the part that is done.
+            $Control.BackColor = $(if ($Control.Tag -eq 'progress-track') { $Theme.Field } elseif ($Control.Tag -eq 'progress-fill') { $Theme.Accent } else { $Theme.Background })
             $Control.ForeColor = $Theme.Text
         }
         default {
@@ -433,6 +434,7 @@ function Set-PSTermTabStripTheme {
     $Strip.ConnectedColor      = $Theme.Success
     $Strip.DisconnectedColor   = $Theme.TextMuted
     $Strip.FailedColor         = $Theme.Danger
+    $Strip.ActivityColor       = $(if ($Theme.Mode -eq 'Dark') { [System.Drawing.Color]::FromArgb(255, 176, 32) } else { [System.Drawing.Color]::FromArgb(222, 128, 0) })
     $Strip.Invalidate()
 }
 
@@ -552,6 +554,32 @@ function New-PSTermWindowPreview {
         & $frame $t.Border 0 0 $w $h
     })
     $panel
+}
+
+function New-PSTermKeyField {
+    <#
+    .SYNOPSIS
+        A box that takes the keys pressed in it ("Ctrl+Shift+P") instead of text. Delete or Backspace empties it;
+        Tab, Enter and Escape on their own keep their usual meaning in the dialog.
+    #>
+    param([string]$Value = '')
+
+    $box = New-PSTermTextField $Value
+    $box.ShortcutsEnabled = $false
+    $box.Add_PreviewKeyDown({
+        param($sender, $e)
+        $plain = $e.Modifiers -eq [System.Windows.Forms.Keys]::None
+        if (-not ($plain -and $e.KeyCode -in @([System.Windows.Forms.Keys]::Tab, [System.Windows.Forms.Keys]::Enter, [System.Windows.Forms.Keys]::Escape))) { $e.IsInputKey = $true }
+    })
+    $box.Add_KeyDown({
+        param($sender, $e)
+        $e.SuppressKeyPress = $true
+        $e.Handled = $true
+        if ($e.Modifiers -eq [System.Windows.Forms.Keys]::None -and $e.KeyCode -in @([System.Windows.Forms.Keys]::Delete, [System.Windows.Forms.Keys]::Back)) { $sender.Text = ''; return }
+        $text = Format-PSTermKeys -Keys $e.KeyData
+        if ($text) { $sender.Text = $text; $sender.SelectionStart = $sender.Text.Length }
+    })
+    $box
 }
 
 function New-PSTermPage {

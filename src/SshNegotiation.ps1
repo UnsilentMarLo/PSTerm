@@ -66,9 +66,14 @@ function Get-PSTermSshVersion {
     param([string]$SshPath = '')
     if (-not $SshPath) { $SshPath = [PSTerm.Backends.ConPtyCommands]::FindSsh() }
     if (-not $SshPath) { return '' }
+    # Asked once for each ssh.exe: starting it costs a noticeable moment, and the editor asks every time it opens.
+    if (-not (Test-Path variable:script:PSTermSshVersions)) { $script:PSTermSshVersions = @{} }
+    if ($script:PSTermSshVersions.ContainsKey($SshPath)) { return $script:PSTermSshVersions[$SshPath] }
     # ssh -V writes to stderr; under -ErrorAction Stop (a caller's setting) Windows PowerShell 5.1 would turn that into an error.
     $ErrorActionPreference = 'Continue'
-    try { (& $SshPath -V 2>&1 | Select-Object -First 1 | ForEach-Object { "$_" }).Trim() } catch { '' }
+    $version = try { (& $SshPath -V 2>&1 | Select-Object -First 1 | ForEach-Object { "$_" }).Trim() } catch { '' }
+    if ($version) { $script:PSTermSshVersions[$SshPath] = $version }
+    $version
 }
 
 function Get-PSTermSshNegotiationFix {

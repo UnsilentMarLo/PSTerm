@@ -23,7 +23,10 @@ function Read-PSTermWeb {
         [long]$MaxBytes = 104857600,
         [int]$TimeoutSeconds = 30,
         [switch]$AllowNotFound,
-        [switch]$AllowInsecure
+        [switch]$AllowInsecure,
+        # A (synchronized) hashtable told how far the download is: Done and Total (-1 = not known) in bytes.
+        # Setting its Cancel to $true stops the download.
+        [hashtable]$Progress
     )
 
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -65,10 +68,15 @@ function Read-PSTermWeb {
                 $stream = $response.GetResponseStream()
                 $buffer = New-Object byte[] 65536
                 $total = 0L
+                if ($Progress) { $Progress.Done = 0L; $Progress.Total = [long]$response.ContentLength }
                 while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
                     $total += $read
                     if ($total -gt $MaxBytes) { throw "The download from $($uri.Host) is larger than expected." }
                     $target.Write($buffer, 0, $read)
+                    if ($Progress) {
+                        $Progress.Done = $total
+                        if ($Progress.Cancel) { throw 'Cancelled.' }
+                    }
                 }
                 if (-not $Path) { return , $target.ToArray() }
                 return
@@ -119,13 +127,18 @@ function Test-PSTermNewerVersion {
 
 function Expand-PSTermZip {
     <# Unpack into an empty folder; an entry that would land outside it stops the whole thing. #>
-    param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Folder)
+    param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Folder, [hashtable]$Progress)
 
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $base = [System.IO.Path]::GetFullPath($Folder).TrimEnd('\') + '\'
     $archive = [System.IO.Compression.ZipFile]::OpenRead($Zip)
     try {
+        if ($Progress) { $Progress.Done = 0L; $Progress.Total = [long]$archive.Entries.Count }
         foreach ($entry in $archive.Entries) {
+            if ($Progress) {
+                $Progress.Done++
+                if ($Progress.Cancel) { throw 'Cancelled.' }
+            }
             $name = $entry.FullName.Replace('/', '\')
             if ($name.EndsWith('\')) { continue }
             $full = [System.IO.Path]::GetFullPath($base + $name)
@@ -147,8 +160,9 @@ function Get-PSTermUpdatePackage {
         The checksum comes from the same release as the file: it catches a damaged or cut-off download, not a
         release that somebody else was able to publish.
     #>
-    param([Parameter(Mandatory)]$Release, [switch]$AllowInsecure)
+    param([Parameter(Mandatory)]$Release, [switch]$AllowInsecure, [hashtable]$Progress)
 
+    $say = { param($step) if ($Progress) { $Progress.Step = $step; $Progress.Done = 0L; $Progress.Total = 0L } }
     if (-not $Release.ZipUrl -or -not $Release.SumsUrl) { throw "Release $($Release.Version) has no package with a checksum file. Download it by hand from its page." }
     if ($Release.ZipName -notmatch '^PSTerm-\d+\.\d+\.\d+\.zip$') { throw 'The release names its package in an unexpected way.' }
 
@@ -160,7 +174,9 @@ function Get-PSTermUpdatePackage {
         if (-not $match.Success) { throw "SHA256SUMS does not list $($Release.ZipName)." }
 
         $zip = Join-Path $work $Release.ZipName
-        Read-PSTermWeb -Url $Release.ZipUrl -Path $zip -TimeoutSeconds 120 -AllowInsecure:$AllowInsecure
+        & $say 'Download'
+        Read-PSTermWeb -Url $Release.ZipUrl -Path $zip -TimeoutSeconds 120 -AllowInsecure:$AllowInsecure -Progress $Progress
+        & $say 'Check'
         $sha = [Security.Cryptography.SHA256]::Create()
         $file = [System.IO.File]::OpenRead($zip)
         try { $hash = -join ($sha.ComputeHash($file) | ForEach-Object { $_.ToString('x2') }) }
@@ -169,7 +185,8 @@ function Get-PSTermUpdatePackage {
 
         $folder = Join-Path $work 'package'
         [void][System.IO.Directory]::CreateDirectory($folder)
-        Expand-PSTermZip -Zip $zip -Folder $folder
+        & $say 'Unpack'
+        Expand-PSTermZip -Zip $zip -Folder $folder -Progress $Progress
         $versionFile = Join-Path $folder 'src\version.txt'
         if (-not (Test-Path -LiteralPath (Join-Path $folder 'PSTerm.ps1')) -or -not (Test-Path -LiteralPath $versionFile)) { throw 'The package does not hold a PSTerm installation.' }
         $inside = ([System.IO.File]::ReadAllText($versionFile)).Trim()
@@ -198,7 +215,7 @@ function Install-PSTermUpdate {
     .OUTPUTS
         Files (how many were written) and Backup (the folder with the replaced ones).
     #>
-    param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$Root)
+    param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$Root, [hashtable]$Progress)
 
     if (Test-PSTermGitCheckout -Root $Root) { throw 'This copy is a git checkout. Update it with git pull.' }
     $from = (Get-Item -LiteralPath $Package).FullName.TrimEnd('\')
@@ -225,8 +242,16 @@ function Install-PSTermUpdate {
 
     $replaced = New-Object System.Collections.Generic.List[string]
     $created = New-Object System.Collections.Generic.List[string]
+    # From here on it is all or nothing: a cancel is no longer listened to.
+    if ($Progress) {
+        $Progress.Step = 'Install'
+        # A cancel pressed before this point is still honoured; nothing has been changed yet.
+        if ($Progress.Cancel) { throw 'Cancelled.' }
+        $Progress.Done = 0L; $Progress.Total = [long]$files.Count
+    }
     try {
         foreach ($name in $files) {
+            if ($Progress) { $Progress.Done++ }
             $target = Join-Path $to $name
             if (Test-Path -LiteralPath $target) {
                 $kept = Join-Path $backup $name
@@ -252,6 +277,36 @@ function Install-PSTermUpdate {
         throw "Nothing was changed: the update could not be written. $why"
     }
     [pscustomobject]@{ Files = $files.Count; Backup = $backup }
+}
+
+function Initialize-PSTermUpdatedCore {
+    <#
+    .SYNOPSIS
+        Compile the core of a newly installed version before PSTerm starts again, so the restart is quick.
+    .DESCRIPTION
+        Runs "PSTerm.ps1 -NoWindow" of the installation in a hidden PowerShell of the same edition; that
+        compiles the core and keeps it in the cache where the next start looks. Returns $true when it ended
+        well. A failure or a timeout is not an error: the next start then compiles it itself.
+    #>
+    param([Parameter(Mandatory)][string]$Root, [int]$TimeoutSeconds = 300)
+
+    $shell = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' })
+    $script = Join-Path $Root 'PSTerm.ps1'
+    if (-not (Test-Path -LiteralPath $shell) -or -not (Test-Path -LiteralPath $script)) { return $false }
+    $start = New-Object System.Diagnostics.ProcessStartInfo $shell
+    $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -NoWindow' -f $script
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WorkingDirectory = $Root
+    try {
+        $process = [System.Diagnostics.Process]::Start($start)
+        try {
+            if (-not $process.WaitForExit($TimeoutSeconds * 1000)) { try { $process.Kill() } catch { }; return $false }
+            $process.ExitCode -eq 0
+        }
+        finally { $process.Dispose() }
+    }
+    catch { $false }
 }
 
 function Get-PSTermUpdateStatePath {

@@ -65,6 +65,36 @@ if ([string]::IsNullOrWhiteSpace($Root)) {
 if ([string]::IsNullOrWhiteSpace($Root)) { $Root = (Get-Location).Path }
 
 # -----------------------------------------------------------------------------
+# Files from a download
+# -----------------------------------------------------------------------------
+# A PSTerm folder unpacked from a downloaded zip has Windows' "from the internet" mark on every file, and
+# PowerShell asks about each one it loads ("Do you want to run ...?"). The question for this file has been
+# answered by now, so the mark is taken off PSTerm's own files, as Unblock-PSTerm.ps1 does, and nothing is
+# asked again. Only when this file still carries the mark, and only in a folder that holds PSTerm.
+# This file first: where the mark cannot be removed (a share that is read-only for this user) the rest is not
+# tried on every start. Linked folders (junctions) are not followed, so nothing outside PSTerm's folder is touched.
+try {
+    $self = Join-Path $Root 'PSTerm.ps1'
+    if ((Test-Path -LiteralPath (Join-Path $Root 'src\version.txt')) -and
+        (Get-Item -LiteralPath $self -Stream 'Zone.Identifier' -ErrorAction SilentlyContinue)) {
+        Unblock-File -LiteralPath $self -ErrorAction SilentlyContinue
+        if (-not (Get-Item -LiteralPath $self -Stream 'Zone.Identifier' -ErrorAction SilentlyContinue)) {
+            $folders = New-Object System.Collections.Generic.Queue[string]
+            $folders.Enqueue($Root)
+            while ($folders.Count) {
+                $folder = $folders.Dequeue()
+                foreach ($item in @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue)) {
+                    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+                    if ($item.PSIsContainer) { $folders.Enqueue($item.FullName) }
+                    else { Unblock-File -LiteralPath $item.FullName -ErrorAction SilentlyContinue }
+                }
+            }
+        }
+    }
+}
+catch { }
+
+# -----------------------------------------------------------------------------
 # Start in the right scope
 # -----------------------------------------------------------------------------
 # The window's handlers find PSTerm's functions only when this script runs in the global scope, as it does
@@ -244,6 +274,9 @@ $errorState = [pscustomobject]@{ LastDialog = [datetime]::MinValue }
 # A profile folder shared with another PC: its master password is asked for once, before anything connects.
 $form.Add_Shown({ Request-PSTermUnlock -State $form.Tag }.GetNewClosure())
 
+# Last time's sessions, when Settings asks for them; after the unlock, so their saved logins can be read.
+$form.Add_Shown({ Restore-PSTermLastSessions -State $form.Tag }.GetNewClosure())
+
 if ($Connect) {
     # Opened from Shown, not before: the terminal control must exist and be laid
     # out before it can tell the transport the real window size.
@@ -293,6 +326,8 @@ public static extern int GetConsoleProcessList(int[] processList, int count);
 $form.Add_Shown({
     Update-PSTermFolderShortcut -Root $Root
     Start-PSTermUpdateCheck -State $form.Tag
+    # The first start for this Windows user: offer shortcuts, since a .ps1 cannot be started by double-click.
+    if (Test-PSTermShortcutOffer -Root $Root) { Show-PSTermShortcutDialog -State $form.Tag -FirstStart }
 }.GetNewClosure())
 
 [System.Windows.Forms.Application]::Run($form)

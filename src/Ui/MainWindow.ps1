@@ -44,6 +44,9 @@ function New-PSTermMainWindow {
         Ribbon      = $null
         TabStrip    = $null
         TabHost     = $null
+        # The split view: the control that shows one, two or four terminals, and the tab in each of its panes.
+        PaneHost    = $null
+        Panes       = @()
         Split       = $null
         Tree        = $null
         SearchBox   = $null
@@ -79,6 +82,10 @@ function New-PSTermMainWindow {
         KnownPorts  = @{}
         PortsReady  = $false
         PendingSidebarWidth = 0
+        # Keys -> what they do (Settings, Keys page); made on the first key press, dropped when Settings is saved.
+        KeyMap      = $null
+        # The profile in use, by its name in Menu > Profile ('' for Default): shown in the window title.
+        ProfileName = (Get-PSTermProfileName -Root $Root)
         DetectedPorts = @()
     }
 
@@ -242,6 +249,8 @@ function New-PSTermMainWindow {
     $sideItem = $ribbon.Add('View', 'sidebar', 'Sessions', ([string][char]0xE700), 'S', 'Show or hide the session list (Ctrl+B).')
     $sideItem.Toggle = $true
     $sideItem.Checked = [bool]$settings.sidebarVisible
+    $layoutItem = $ribbon.Add('View', 'layout', 'Layout', ([string][char]0xE8A9), 'L', 'Show two or four tabs at once: side by side, one above the other, or four. A click on a tab puts it in the pane marked as active.')
+    $layoutItem.DropDown = $true
     [void]$ribbon.Add('View', 'theme', 'Theme', ([string][char]0xE790), 'T', 'Switch between the dark and the light interface.')
 
     # -------------------------------------------------------------- splitter -
@@ -368,7 +377,18 @@ function New-PSTermMainWindow {
     $tabRow.Controls.Add($tabs)
     $tabRow.Controls.Add($sidebarExpand)
 
+    # The terminals live in the pane host, which shows one, two or four of them (View > Layout).
+    $paneHost = New-Object PSTerm.Render.PaneHost
+    $paneHost.Dock = 'Fill'
+    $paneHost.Font = New-PSTermFont
+    $paneHost.Strip = $tabs
+    $tabs.Companion = $paneHost
+    $state.PaneHost = $paneHost
+    if ([string]$settings.paneLayout -in @('Columns', 'Rows', 'Grid')) { $paneHost.PaneLayout = [PSTerm.Render.PaneLayout][string]$settings.paneLayout }
+
     $tabHost.Controls.Add($tabRow)
+    $tabHost.Controls.Add($paneHost)
+    $paneHost.BringToFront()
     $split.Panel2.Controls.Add($tabHost)
 
     # --------------------------------------------------------- status bar ----
@@ -410,6 +430,12 @@ function New-PSTermMainWindow {
         Show-PSTermTabContent -State $state
     }.GetNewClosure())
 
+    # The selected tab clicked again: in the split view it goes to the active pane, when that one is empty.
+    $tabs.Add_SelectedTabClicked({
+        param($sender, $e)
+        Show-PSTermTabContent -State $state
+    }.GetNewClosure())
+
     $tabs.Add_CloseRequested({
         param($sender, $e)
         Close-PSTermTab -State $state -Index $e.Index
@@ -424,6 +450,21 @@ function New-PSTermMainWindow {
     $tabs.Add_ContextRequested({
         param($sender, $e)
         Show-PSTermTabContext -State $state -Index $e.Index -Location $e.ScreenLocation
+    }.GetNewClosure())
+
+    # A click on a pane's title bar brings its tab forward; a right click opens that tab's menu.
+    $paneHost.Add_PaneClicked({
+        param($sender, $e)
+        $tab = Get-PSTermPaneTab -State $state -Index $e.Index
+        if (-not $tab) { return }
+        $index = $state.TabStrip.IndexOf($tab.Item)
+        if ($state.TabStrip.SelectedIndex -ne $index) { $state.TabStrip.SelectedIndex = $index }
+        else { $tab.Control.Focus() | Out-Null }
+    }.GetNewClosure())
+    $paneHost.Add_PaneContextRequested({
+        param($sender, $e)
+        $tab = Get-PSTermPaneTab -State $state -Index $e.Index
+        Show-PSTermTabContext -State $state -Index $(if ($tab) { $state.TabStrip.IndexOf($tab.Item) } else { -1 }) -Location $e.ScreenLocation
     }.GetNewClosure())
 
     $sidebarButton.Add_Click({ Set-PSTermSidebar -State $state -Toggle }.GetNewClosure())
@@ -486,7 +527,14 @@ function New-PSTermMainWindow {
         param($sender, $e)
         $info = Get-PSTermNodeInfo -Node $sender.SelectedNode
         if (-not $info) { return }
-        if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
+        if ($e.Alt -and -not $e.Control -and $e.KeyCode -in @([System.Windows.Forms.Keys]::Up, [System.Windows.Forms.Keys]::Down) -and $info.Kind -in @('p', 'f', 's')) {
+            $e.SuppressKeyPress = $true
+            $e.Handled = $true
+            if (-not ($sender.SelectedNode.Parent -and [string]$sender.SelectedNode.Parent.Tag -eq 'pin:')) {
+                Invoke-PSTermMoveEntry -State $state -Kind $info.Kind -Value $info.Value -Delta $(if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Up) { -1 } else { 1 })
+            }
+        }
+        elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
             $e.SuppressKeyPress = $true
             switch ($info.Kind) {
                 'p'   { Connect-PSTermProfileById -State $state -Id $info.Value }
@@ -518,11 +566,11 @@ function New-PSTermMainWindow {
 
     $tree.Add_DropQuery({
         param($sender, $e)
-        $e.Allowed = Test-PSTermDrop -State $state -Source $e.Source -Target $e.Target
+        $e.Allowed = Test-PSTermDrop -State $state -Source $e.Source -Target $e.Target -Position ([string]$e.Position)
     }.GetNewClosure())
     $tree.Add_DropCompleted({
         param($sender, $e)
-        Complete-PSTermDrop -State $state -Source $e.Source -Target $e.Target
+        Complete-PSTermDrop -State $state -Source $e.Source -Target $e.Target -Position ([string]$e.Position)
     }.GetNewClosure())
 
     $newButton.Add_Click({
@@ -562,7 +610,7 @@ function New-PSTermMainWindow {
         Stop-PSTermUpdateCheck -State $state
         if ($state.MainTimer) { $state.MainTimer.Stop() }
         if ($state.Ports) { $state.Ports.Dispose() }
-        Save-PSTermWindowLayout -State $state
+        Save-PSTermWindowLayout -State $state -Closing
     }.GetNewClosure())
 
     $form.Add_Shown({
@@ -607,9 +655,9 @@ function Set-PSTermTerminalHighlights {
     .SYNOPSIS
         Give one terminal the highlight rules that suit its own colours (or none, when highlighting is off).
     #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, $On = $null)
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, $On = $null, [string]$Driver = '')
     $dark = $Terminal.Palette.Background.GetBrightness() -lt 0.5
-    $rules = [PSTerm.Render.HighlightRule[]]@(Get-PSTermHighlightRules -Root $State.Root -Settings (Import-PSTermSettings -Root $State.Root) -Dark $dark -On $On)
+    $rules = [PSTerm.Render.HighlightRule[]]@(Get-PSTermHighlightRules -Root $State.Root -Settings (Import-PSTermSettings -Root $State.Root) -Dark $dark -On $On -Driver $Driver)
     $Terminal.SetHighlights($rules)
 }
 
@@ -629,7 +677,7 @@ function Update-PSTermHighlights {
         $look = Get-PSTermTerminalLook -Store $State.Store -Profile $profile -Settings $settings
         $tab.Control.Palette = Get-PSTermLookPalette -Look $look
         $tab.Control.Invalidate()
-        Set-PSTermTerminalHighlights -State $State -Terminal $tab.Control -On $look.Highlight
+        Set-PSTermTerminalHighlights -State $State -Terminal $tab.Control -On $look.Highlight -Driver ([string]$profile.devicePreset)
     }
 }
 
@@ -662,14 +710,20 @@ function Save-PSTermWindowLayout {
     <#
     .SYNOPSIS
         Remember what was arranged by hand: the width of the session list and the folded folders.
+        -Closing: also the sessions that are open, for the next start.
     #>
-    param([Parameter(Mandatory)]$State)
+    param([Parameter(Mandatory)]$State, [switch]$Closing)
 
     $current = Import-PSTermSettings -Root $State.Root
     $folded = @(Get-PSTermFoldedTags -State $State)
     $changed = (($folded -join "`n") -ne ((@($current.collapsedFolders) | Sort-Object) -join "`n"))
     if ($changed) { $current.collapsedFolders = $folded }
     if ($State.PendingSidebarWidth -gt 0 -and $State.PendingSidebarWidth -ne $current.sidebarWidth) { $current.sidebarWidth = $State.PendingSidebarWidth; $changed = $true }
+    if ($Closing) {
+        # Kept only while the option is on, so turning it off does not leave a list of hosts behind.
+        $open = @(if ($current.reopenSessions) { Get-PSTermOpenSessionList -State $State })
+        if ((ConvertTo-Json -InputObject $open -Depth 4 -Compress) -ne (ConvertTo-Json -InputObject @($current.lastSessions) -Depth 4 -Compress)) { $current.lastSessions = $open; $changed = $true }
+    }
     if ($changed) { Save-PSTermSettings -Root $State.Root -Settings $current }
 }
 
@@ -749,6 +803,7 @@ function Invoke-PSTermRibbonAction {
         'export'    { Show-PSTermExportMenu -State $State -Location $Location }
         'sidebar'   { Set-PSTermSidebar -State $State -Visible ([bool]$State.Ribbon.Find('sidebar').Checked) }
         'theme'     { Invoke-PSTermToggleTheme -State $State }
+        'layout'    { Show-PSTermLayoutMenu -State $State -Location $Location }
     }
 }
 
@@ -760,6 +815,7 @@ function Show-PSTermImportMenu {
         @('From CSV file...', { Invoke-PSTermImportCsv -State $State }, 'Create connections from a spreadsheet export, for example a NetBox IP address list.'),
         @('From PSTerm session file...', { Invoke-PSTermImportSessions -State $State }, 'Load a .psterm file exported from PSTerm.'),
         @('From PuTTY sessions', { Invoke-PSTermImportPutty -State $State }, 'Read the sessions saved by PuTTY on this PC.'),
+        @('From PuTTY .reg file...', { Invoke-PSTermImportPutty -State $State -File }, 'Read PuTTY sessions from a .reg file, exported on another PC with regedit (HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions). The file is only read, never merged into the registry.'),
         @('From ssh_config hosts', { Invoke-PSTermImportSshConfig -State $State }, 'Read the hosts in ~/.ssh/config.'),
         @('From SecureCRT sessions...', { Invoke-PSTermImportSecureCrt -State $State }, 'Read SecureCRT''s Sessions folder and keep its folders. Passwords are not imported.'),
         @('From MobaXterm export...', { Invoke-PSTermImportMobaXterm -State $State }, 'Read a .mxtsessions file exported from MobaXterm (SSH sessions). Passwords are not imported.'),
@@ -867,7 +923,8 @@ function Update-PSTermStatus {
 
     if (-not $tab) {
         $State.StatusRight.Text = ''
-        $State.Form.Text = 'PSTerm'
+        $State.Form.Text = $(if ($State.ProfileName) { "PSTerm - $($State.ProfileName)" } else { 'PSTerm' })
+        Update-PSTermWindowTitle -State $State
         return
     }
 
@@ -882,7 +939,8 @@ function Update-PSTermStatus {
     $State.StatusRight.Text = ($parts -join '   |   ')
 
     $title = if ($tab.RemoteTitle) { "$($tab.Item.Title)  -  $($tab.RemoteTitle)" } else { $tab.Item.Title }
-    $State.Form.Text = "$title - PSTerm"
+    $State.Form.Text = $(if ($State.ProfileName) { "$title - PSTerm - $($State.ProfileName)" } else { "$title - PSTerm" })
+    Update-PSTermWindowTitle -State $State
 }
 
 # =============================================================================
@@ -892,83 +950,79 @@ function Update-PSTermStatus {
 function Invoke-PSTermShortcut {
     param($State, $EventArgs)
 
-    $ctrl = $EventArgs.Control
-    $shift = $EventArgs.Shift
-    $alt = $EventArgs.Alt
-
-    # Ctrl+B toggles the session list. It has no use in a terminal that Ctrl+Shift
-    # does not cover, but plain Ctrl+letter belongs to the device, so it is only
-    # claimed when focus is not in a terminal (where ^B is cursor-left on a shell).
-    if ($ctrl -and -not $shift -and -not $alt -and $EventArgs.KeyCode -eq [System.Windows.Forms.Keys]::B) {
-        $focused = $State.Form.ActiveControl
-        if (-not ($focused -is [PSTerm.Render.TerminalControl])) {
-            $EventArgs.SuppressKeyPress = $true
-            Set-PSTermSidebar -State $State -Toggle
-            return
-        }
+    # Keys for commands and snippets come from Settings (the Keys page). The table is kept until Settings is saved.
+    if (-not ($State.PSObject.Properties['KeyMap'] -and $State.KeyMap)) {
+        $State | Add-Member -NotePropertyName KeyMap -NotePropertyValue (Get-PSTermKeyMap -Settings (Import-PSTermSettings -Root $State.Root)) -Force
     }
-
-    # Application commands live on Ctrl+Shift, the way Windows Terminal does it.
-    # Plain Ctrl+letter belongs to the device: Ctrl+R is reverse search, Ctrl+W
-    # deletes a word, Ctrl+L clears the screen, Ctrl+K kills to end of line. A
-    # terminal that claims them is unusable for exactly the work it exists for.
-    # Ctrl+Shift+C/V are left alone because the terminal handles copy and paste.
-    if ($ctrl -and $shift -and -not $alt) {
-        switch ($EventArgs.KeyCode) {
-            ([System.Windows.Forms.Keys]::P) {
-                $EventArgs.SuppressKeyPress = $true
-                Show-PSTermCommandPalette -State $State
-                return
-            }
-            ([System.Windows.Forms.Keys]::T) {
-                $EventArgs.SuppressKeyPress = $true
-                $State.QuickBox.Focus() | Out-Null
-                $State.QuickBox.SelectAll()
-                return
-            }
-            ([System.Windows.Forms.Keys]::W) {
-                $EventArgs.SuppressKeyPress = $true
-                Close-PSTermTab -State $State
-                return
-            }
-            ([System.Windows.Forms.Keys]::R) {
-                $EventArgs.SuppressKeyPress = $true
-                Restart-PSTermTab -State $State
-                return
-            }
-            ([System.Windows.Forms.Keys]::L) {
-                $EventArgs.SuppressKeyPress = $true
-                $tab = Get-PSTermActiveTab -State $State
-                if ($tab) { $tab.Control.ClearScrollback() }
-                return
-            }
-            ([System.Windows.Forms.Keys]::F) {
-                $EventArgs.SuppressKeyPress = $true
-                Show-PSTermFind -State $State
-                return
-            }
-            ([System.Windows.Forms.Keys]::Tab) {
-                $EventArgs.SuppressKeyPress = $true
-                Select-PSTermNextTab -State $State -Delta -1
-                return
-            }
-        }
-
-        # Ctrl+Shift+1..9 jumps straight to a tab.
-        if ($EventArgs.KeyCode -ge [System.Windows.Forms.Keys]::D1 -and $EventArgs.KeyCode -le [System.Windows.Forms.Keys]::D9) {
-            $index = [int]$EventArgs.KeyCode - [int][System.Windows.Forms.Keys]::D1
-            if ($index -lt $State.TabStrip.Count) {
-                $EventArgs.SuppressKeyPress = $true
-                $State.TabStrip.SelectedIndex = $index
-            }
-        }
+    $keys = $EventArgs.KeyData
+    if ($State.KeyMap.ContainsKey([int]$keys)) {
+        # Plain Ctrl+letter belongs to the device (Ctrl+R reverse search, Ctrl+W deletes a word, Ctrl+B
+        # cursor-left): such a key only does its command where the focus is not in a terminal.
+        $mods = $keys -band [System.Windows.Forms.Keys]::Modifiers
+        $code = $keys -band [System.Windows.Forms.Keys]::KeyCode
+        $deviceKey = $mods -eq [System.Windows.Forms.Keys]::Control -and $code -ge [System.Windows.Forms.Keys]::A -and $code -le [System.Windows.Forms.Keys]::Z
+        if ($deviceKey -and (Get-PSTermFocusedControl -State $State) -is [PSTerm.Render.TerminalControl]) { return }
+        $EventArgs.SuppressKeyPress = $true
+        $EventArgs.Handled = $true
+        Invoke-PSTermKeyAction -State $State -Action $State.KeyMap[[int]$keys]
         return
     }
 
-    # Ctrl+Tab cycles tabs. It has no control code, so nothing is taken from the device.
-    if ($ctrl -and -not $shift -and -not $alt -and $EventArgs.KeyCode -eq [System.Windows.Forms.Keys]::Tab) {
-        $EventArgs.SuppressKeyPress = $true
-        Select-PSTermNextTab -State $State -Delta 1
+    # Ctrl+Shift+1..9 jumps straight to a tab.
+    if ($EventArgs.Control -and $EventArgs.Shift -and -not $EventArgs.Alt -and
+        $EventArgs.KeyCode -ge [System.Windows.Forms.Keys]::D1 -and $EventArgs.KeyCode -le [System.Windows.Forms.Keys]::D9) {
+        $index = [int]$EventArgs.KeyCode - [int][System.Windows.Forms.Keys]::D1
+        if ($index -lt $State.TabStrip.Count) {
+            $EventArgs.SuppressKeyPress = $true
+            $State.TabStrip.SelectedIndex = $index
+        }
+    }
+}
+
+function Get-PSTermFocusedControl {
+    <# The control that has the keyboard: Form.ActiveControl stops at the first container (the split view). #>
+    param([Parameter(Mandatory)]$State)
+    $control = $State.Form.ActiveControl
+    while ($control -is [System.Windows.Forms.ContainerControl] -and $control.ActiveControl) { $control = $control.ActiveControl }
+    $control
+}
+
+function Invoke-PSTermKeyAction {
+    <# Do what a key is set to do: a command from Settings' Keys page, or "snippet:<id>". #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Action)
+
+    if ($Action -like 'snippet:*') {
+        $id = $Action.Substring(8)
+        $snippet = @(Import-PSTermSnippets -Root $State.Root -WarningAction SilentlyContinue) | Where-Object { $_.id -eq $id } | Select-Object -First 1
+        if (-not $snippet) { Set-PSTermStatusMessage -State $State -Message 'The snippet on that key no longer exists.' -Level Warning; return }
+        Invoke-PSTermSnippet -State $State -Snippet $snippet -FromKey
+        return
+    }
+    $tab = Get-PSTermActiveTab -State $State
+    switch ($Action) {
+        'palette' { Show-PSTermCommandPalette -State $State }
+        'quickconnect' { $State.QuickBox.Focus() | Out-Null; $State.QuickBox.SelectAll() }
+        'newconnection' { Invoke-PSTermNewConnection -State $State }
+        'duplicate' { if ($tab) { [void](New-PSTermSessionTab -State $State -Profile $tab.Profile -Temporary:([bool]$tab.Temp)) } }
+        'reconnect' { Restart-PSTermTab -State $State }
+        'closetab' { Close-PSTermTab -State $State }
+        'nexttab' { Select-PSTermNextTab -State $State -Delta 1 }
+        'prevtab' { Select-PSTermNextTab -State $State -Delta -1 }
+        'find' { Show-PSTermFind -State $State }
+        'clearscrollback' { if ($tab) { $tab.Control.ClearScrollback() } }
+        'break' { Invoke-PSTermSendBreak -State $State }
+        'broadcast' { Show-PSTermBroadcastDialog -State $State }
+        'snippets' {
+            $at = $(if ($tab) { $tab.Control.PointToScreen((New-Object System.Drawing.Point(20, 20))) } else { [System.Windows.Forms.Cursor]::Position })
+            Show-PSTermSnippetMenu -State $State -Location $at
+        }
+        'sidebar' { Set-PSTermSidebar -State $State -Toggle }
+        'settings' { Show-PSTermSettings -State $State }
+        'layoutsingle' { Set-PSTermPaneLayout -State $State -Layout Single }
+        'layoutcolumns' { Set-PSTermPaneLayout -State $State -Layout Columns }
+        'layoutrows' { Set-PSTermPaneLayout -State $State -Layout Rows }
+        'layoutgrid' { Set-PSTermPaneLayout -State $State -Layout Grid }
+        'nextpane' { Select-PSTermNextPane -State $State }
     }
 }
 

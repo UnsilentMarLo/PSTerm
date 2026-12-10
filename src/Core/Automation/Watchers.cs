@@ -14,16 +14,23 @@ using Microsoft.Win32;
 
 namespace PSTerm.Automation
 {
-    /// <summary>A reverse lookup that cannot freeze the window: Dns.GetHostEntry has
-    /// no timeout, and an address with no PTR record can take many seconds.</summary>
+    /// <summary>A DNS lookup that cannot freeze the window: Dns.GetHostEntry has no timeout, and an
+    /// address with no PTR record can take many seconds. Reverse (address to name) or forward (name to
+    /// address).</summary>
     public sealed class NameLookup
     {
         private volatile bool _done;
         private string _name = "";
+        private string _fullName = "";
+        private string _address = "";
 
         public bool Done { get { return _done; } }
-        /// <summary>The first label of the name found, or empty.</summary>
+        /// <summary>Reverse: the first label of the name found, or empty.</summary>
         public string Name { get { return _name; } }
+        /// <summary>Reverse: the whole name found, or empty.</summary>
+        public string FullName { get { return _fullName; } }
+        /// <summary>Forward: the address found (IPv4 first), or empty.</summary>
+        public string Address { get { return _address; } }
 
         public static bool LooksLikeAddress(string text)
         {
@@ -35,6 +42,13 @@ namespace PSTerm.Automation
         {
             NameLookup lookup = new NameLookup();
             ThreadPool.QueueUserWorkItem(delegate { lookup.Run(address); });
+            return lookup;
+        }
+
+        public static NameLookup StartForward(string name)
+        {
+            NameLookup lookup = new NameLookup();
+            ThreadPool.QueueUserWorkItem(delegate { lookup.RunForward(name); });
             return lookup;
         }
 
@@ -50,7 +64,27 @@ namespace PSTerm.Automation
                 if (string.IsNullOrEmpty(host) || host == ip.ToString()) return;
 
                 int dot = host.IndexOf('.');
+                _fullName = host.TrimEnd('.');
                 _name = dot > 0 ? host.Substring(0, dot) : host;
+            }
+            catch (SocketException) { }
+            catch (Exception) { }
+            finally { _done = true; }
+        }
+
+        private void RunForward(string name)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(name) || name.Trim().Length == 0) return;
+                IPAddress[] found = Dns.GetHostAddresses(name.Trim());
+                IPAddress pick = null;
+                foreach (IPAddress a in found)
+                {
+                    if (a.AddressFamily == AddressFamily.InterNetwork) { pick = a; break; }
+                    if (pick == null) pick = a;
+                }
+                if (pick != null) _address = pick.ToString();
             }
             catch (SocketException) { }
             catch (Exception) { }

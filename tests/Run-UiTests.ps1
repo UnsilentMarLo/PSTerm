@@ -131,6 +131,7 @@ try {
 
     function Reset-Store {
         $state.Store.folders = @(); $state.Store.pinned = @(); $state.Store.credentials = @(); $state.Store.profiles = @()
+        foreach ($name in 'sort', 'descending', 'separators') { $state.Store.PSObject.Properties.Remove($name) }
         $state.Collapsed.Clear()
     }
     function Add-TestProfile {
@@ -460,6 +461,74 @@ try {
         Assert-Equal '' $p.folder
     }
 
+    Test-Case 'dropping in the gap between rows puts it there; a separator row is drawn, Alt+Up moves it' {
+        Reset-Store
+        $a = Add-TestProfile 'a-sw' 'Site' '10.0.0.3'; $b = Add-TestProfile 'b-sw' 'Site' '10.0.0.1'; $c = Add-TestProfile 'c-sw' '' '10.0.0.2'
+        Update-PSTermTree -State $state
+        $order = { param($folder) @(Get-PSTermFolderEntries -Store $state.Store -Path $folder | ForEach-Object { if ($_.Kind -eq 's') { '|' } else { $_.Name } }) -join ',' }
+        # From the top level into Site, above b-sw: Site is sorted by name, so it lands by its name.
+        $src = Get-Node "p:$($c.id)"; $dst = Get-Node "p:$($b.id)"
+        Assert-True (Test-PSTermDrop -State $state -Source $src -Target $dst -Position Before) 'refused'
+        Complete-PSTermDrop -State $state -Source $src -Target $dst -Position Before
+        Assert-Equal 'a-sw,b-sw,c-sw' (& $order 'Site')
+        # Within Site: it is now in the order arranged.
+        Complete-PSTermDrop -State $state -Source (Get-Node "p:$($c.id)") -Target (Get-Node "p:$($a.id)") -Position Before
+        Assert-Equal 'c-sw,a-sw,b-sw' (& $order 'Site')
+        Assert-Equal 'manual' (Get-PSTermFolderSort -Store $state.Store -Path 'Site').By
+        Assert-True ($state.StatusLeft.Text -like "*'Site' now keeps the order you arrange*") "status: $($state.StatusLeft.Text)"
+        # A folder cannot go in the gap inside itself.
+        Assert-True (-not (Test-PSTermDrop -State $state -Source (Get-Node 'f:Site') -Target (Get-Node "p:$($a.id)") -Position After)) 'a folder went inside itself'
+
+        Invoke-PSTermAddSeparator -State $state -Folder 'Site' -AfterKind p -AfterValue $c.id
+        Assert-Equal 'c-sw,|,a-sw,b-sw' (& $order 'Site')
+        $line = $state.Tree.SelectedNode
+        Assert-True ($line -and ([string]$line.Tag).StartsWith('s:')) 'the new separator is not selected'
+        $state.Tree.Focus() | Out-Null
+        $e = [System.Windows.Forms.KeyEventArgs]::new([System.Windows.Forms.Keys]'Alt, Up')
+        [void][System.Windows.Forms.Control].GetMethod('OnKeyDown', [System.Reflection.BindingFlags]'NonPublic,Instance').Invoke($state.Tree, [object[]]@($e))
+        Assert-Equal '|,c-sw,a-sw,b-sw' (& $order 'Site')
+        Assert-True ([string]$state.Tree.SelectedNode.Tag).StartsWith('s:') 'the separator lost the selection'
+        $bmp = New-Object System.Drawing.Bitmap($state.Tree.Width, $state.Tree.Height)
+        $state.Tree.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $bmp.Width, $bmp.Height)))
+        $bmp.Dispose()
+        $saved = Import-PSTermProfiles -Root $sandbox
+        Assert-Equal 1 @(Get-PSTermSeparators -Store $saved).Count 'the separator was not saved'
+        Invoke-PSTermRemoveSeparator -State $state -Id ([string]$state.Tree.SelectedNode.Tag).Substring(2)
+        Assert-Equal 'c-sw,a-sw,b-sw' (& $order 'Site')
+    }
+
+    Test-Case 'Menu > Profile switches to another set of connections and back, and the title says which' {
+        Reset-Store
+        [void](Add-TestProfile 'home-sw' '')
+        Save-PSTermProfiles -Root $state.Root -Store $state.Store
+        $labFolder = Join-Path $sandbox 'LabSet'
+        New-Item -ItemType Directory -Path $labFolder -Force | Out-Null
+        $lab = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @((New-PSTermProfile -Name 'lab-sw')) }
+        [IO.File]::WriteAllText((Join-Path $labFolder 'profiles.json'), ($lab | ConvertTo-Json -Depth 8))
+        try {
+            Save-PSTermProfileList -Root $state.Root -List @([pscustomobject]@{ Name = 'Lab'; Folder = $labFolder })
+            Set-PSTermNewProfileFolder -State $state -Folder $labFolder -Name 'Lab' -Quiet
+            Assert-Equal 'lab-sw' (@($state.Store.profiles)[0].name)
+            Assert-Equal 'Lab' $state.ProfileName
+            Assert-True ($state.Form.Text -like '*PSTerm - Lab') "title: $($state.Form.Text)"
+            $menu = New-PSTermMenu -Theme $state.Theme
+            Add-PSTermProfileMenu -Menu $menu -State $state
+            $item = $menu.Items[0]
+            Assert-Equal 'Profile: Lab' $item.Text
+            Assert-True ($item.DropDownItems[1].Checked) 'Lab is not ticked'
+            $item.DropDownItems[0].PerformClick()
+            Assert-Equal 'home-sw' (@($state.Store.profiles | Where-Object { $_.name -eq 'home-sw' })[0].name)
+            Assert-Equal '' $state.ProfileName
+            $menu.Dispose()
+        }
+        finally {
+            Set-PSTermProfileFolder -Root $state.Root -Folder ''
+            Remove-Item -LiteralPath (Join-Path $state.Root 'profile-folders.json') -Force -ErrorAction SilentlyContinue
+            $state.Store = Import-PSTermProfiles -Root $state.Root
+            $state.ProfileName = ''
+        }
+    }
+
     Test-Case 'dropping a connection on Pinned pins it' {
         Reset-Store
         $keep = Add-TestProfile 'already' ''
@@ -521,6 +590,116 @@ try {
         Pump 200
         Assert-Equal $script:PSTermMarkColours['Green'].ToArgb() $tab.Item.Mark.ToArgb()
         Close-PSTermTab -State $state -Index 0 -Force
+    }
+
+    Test-Case 'the split view shows four tabs; a tab clicked fills the active pane, a click in a pane selects its tab' {
+        $made = New-Object System.Collections.ArrayList
+        foreach ($n in 1..5) {
+            $p = Add-TestProfile "pane$n" ''
+            $p.type = 'Shell'; $p.shell.commandLine = 'cmd.exe'
+            [void]$made.Add((New-PSTermSessionTab -State $state -Profile $p))
+            Pump 150
+        }
+        try {
+            $ph = $state.PaneHost
+            Set-PSTermPaneLayout -State $state -Layout Grid -NoSave
+            Pump 200
+            Assert-Equal 4 $ph.PaneCount
+            Assert-Equal 4 @($made | Where-Object { $ph.IsShown($_.Control) }).Count 'not four tabs on screen'
+            Assert-Equal 4 @($made | Where-Object { $_.Control.Visible }).Count 'not four terminals visible'
+            $rects = @($made | Where-Object { $_.Control.Visible } | ForEach-Object { $_.Control.Bounds })
+            for ($i = 0; $i -lt 4; $i++) { for ($j = $i + 1; $j -lt 4; $j++) { Assert-True (-not $rects[$i].IntersectsWith($rects[$j])) 'two panes overlap' } }
+            $selected = Get-PSTermActiveTab -State $state
+            Assert-Equal $ph.ActivePane $ph.IndexOfPane($selected.Control) 'the selected tab is not in the active pane'
+
+            # The one tab not on screen, clicked, takes the active pane.
+            $hidden = @($made | Where-Object { -not $ph.IsShown($_.Control) })[0]
+            $activePane = $ph.ActivePane
+            $state.TabStrip.SelectedIndex = $state.TabStrip.IndexOf($hidden.Item)
+            Pump 100
+            Assert-Equal $activePane $ph.IndexOfPane($hidden.Control) 'the clicked tab did not take the active pane'
+
+            # Clicking into another pane selects its tab and makes the pane the active one.
+            $nextIndex = ($activePane + 1) % 4
+            $other = Get-PSTermPaneTab -State $state -Index $nextIndex
+            $click = [System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 1, 10, 10, 0)
+            [PSTerm.Render.TerminalControl].GetMethod('OnMouseDown', [System.Reflection.BindingFlags]'NonPublic, Instance').Invoke($other.Control, @($click))
+            Pump 100
+            Assert-True ($state.TabStrip.SelectedItem -eq $other.Item) 'a click into a pane did not select its tab'
+            Assert-Equal $nextIndex $ph.ActivePane
+            Assert-True $hidden.Item.Shown 'a tab on screen in another pane is not marked in the tab row'
+
+            # A tab on screen that prints is being looked at: no activity light.
+            $watched = Get-PSTermPaneTab -State $state -Index (($nextIndex + 1) % 4)
+            $watched.SeenBytes = [long]$watched.Control.BytesFed
+            $watched.Control.Feed("interface up`r`n")
+            Update-PSTermTabActivity -State $state
+            Assert-True (-not $watched.Item.Activity) 'a tab on screen was marked as unseen'
+
+            Select-PSTermNextPane -State $state
+            Pump 100
+            Assert-Equal (($nextIndex + 1) % 4) $ph.ActivePane 'Next pane did not move on'
+
+            # Reconnecting keeps the tab in its pane.
+            $paneNow = $ph.ActivePane
+            Restart-PSTermTab -State $state
+            Pump 200
+            $again = Get-PSTermActiveTab -State $state
+            Assert-Equal $paneNow $ph.IndexOfPane($again.Control) 'the reconnected tab moved to another pane'
+            Assert-Equal 5 $state.TabStrip.Count
+
+            # Closing a tab on screen: its pane takes the tab that was not on screen.
+            Close-PSTermTab -State $state -Index $state.TabStrip.IndexOf((Get-PSTermPaneTab -State $state -Index 0).Item) -Force
+            Pump 100
+            Assert-Equal 4 @($state.Tabs | Where-Object { $ph.IsShown($_.Control) }).Count 'a pane was left empty with a tab to spare'
+
+            Set-PSTermPaneLayout -State $state -Layout Single -NoSave
+            Pump 100
+            Assert-Equal 1 @($state.Tabs | Where-Object { $_.Control.Visible }).Count 'more than one terminal visible with one pane'
+            Assert-True ((Get-PSTermActiveTab -State $state).Control.Visible) 'the selected tab is not the one shown'
+        }
+        finally {
+            Set-PSTermPaneLayout -State $state -Layout Single -NoSave
+            while ($state.TabStrip.Count) { Close-PSTermTab -State $state -Index 0 -Force }
+            Pump 100
+        }
+    }
+
+    Test-Case 'with an empty pane active, a click into a terminal leaves it in its pane; clicking the selected tab moves it there' {
+        $made = New-Object System.Collections.ArrayList
+        foreach ($n in 1..2) {
+            $p = Add-TestProfile "few$n" ''
+            $p.type = 'Shell'; $p.shell.commandLine = 'cmd.exe'
+            [void]$made.Add((New-PSTermSessionTab -State $state -Profile $p))
+            Pump 150
+        }
+        try {
+            $ph = $state.PaneHost
+            Set-PSTermPaneLayout -State $state -Layout Grid -NoSave
+            Pump 200
+            $first = $made[0]; $second = $made[1]
+            $firstPane = $ph.IndexOfPane($first.Control)
+            $ph.ActivePane = 3
+            $click = [System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 1, 10, 10, 0)
+            [PSTerm.Render.TerminalControl].GetMethod('OnMouseDown', [System.Reflection.BindingFlags]'NonPublic, Instance').Invoke($first.Control, @($click))
+            Pump 100
+            Assert-Equal $firstPane $ph.IndexOfPane($first.Control) 'the clicked terminal jumped to the empty pane'
+            Assert-Equal $firstPane $ph.ActivePane 'the pane clicked into is not the active one'
+
+            # The selected tab clicked in the tab row goes to the active empty pane.
+            $ph.ActivePane = 3
+            $state.TabStrip.Refresh()
+            $tabBounds = [System.Drawing.Rectangle]$first.Item.GetType().GetField('Bounds', [System.Reflection.BindingFlags]'NonPublic, Instance').GetValue($first.Item)
+            $state.TabStrip.GetType().GetMethod('OnMouseDown', [System.Reflection.BindingFlags]'NonPublic, Instance').Invoke($state.TabStrip, @(
+                    [System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 1, ($tabBounds.Left + 30), [int]($state.TabStrip.Height / 2), 0)))
+            Pump 100
+            Assert-Equal 3 $ph.IndexOfPane($first.Control) 'the selected tab did not move to the empty pane'
+        }
+        finally {
+            Set-PSTermPaneLayout -State $state -Layout Single -NoSave
+            while ($state.TabStrip.Count) { Close-PSTermTab -State $state -Index 0 -Force }
+            Pump 100
+        }
     }
 
     Test-Case 'the toolbar enables only what the current tab can do' {
@@ -831,6 +1010,126 @@ try {
         }
         finally { $frm.Close(); $frm.Dispose() }
     }
+    Test-Case 'the open sessions are kept at closing, without passwords, and opened again at the next start' {
+        $settingsBefore = Import-PSTermSettings -Root $state.Root
+        $strip = New-Object PSTerm.Render.TabStrip
+        $saved = New-PSTermProfile -Name 'reopen-saved'; $saved.ssh.host = '192.0.2.10'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $saved)
+        try {
+            $typed = ConvertFrom-PSTermQuickConnect -Text 'netops@192.0.2.11'
+            $typed.credentialKey = 'profile:secret'
+            $tabs = New-Object System.Collections.ArrayList
+            foreach ($p in @($typed, $saved)) { [void]$tabs.Add([pscustomobject]@{ Item = $strip.Add([string]$p.name, $null); Profile = $p }) }
+            $fake = [pscustomobject]@{ Root = $state.Root; Store = $state.Store; TabStrip = $strip; Tabs = $tabs; PendingSidebarWidth = 0; Collapsed = @{}; Theme = $state.Theme; Tree = $state.Tree }
+
+            $s = Import-PSTermSettings -Root $state.Root; $s.reopenSessions = $false; Save-PSTermSettings -Root $state.Root -Settings $s
+            Save-PSTermWindowLayout -State $fake -Closing
+            Assert-Equal 0 @((Import-PSTermSettings -Root $state.Root).lastSessions).Count 'kept although the option is off'
+
+            $s = Import-PSTermSettings -Root $state.Root; $s.reopenSessions = $true; Save-PSTermSettings -Root $state.Root -Settings $s
+            Save-PSTermWindowLayout -State $fake -Closing
+            $kept = @((Import-PSTermSettings -Root $state.Root).lastSessions)
+            Assert-Equal 2 $kept.Count
+            Assert-True ($kept[0].profileJson -match '192\.0\.2\.11') 'the typed-in session'
+            Assert-True ($kept[0].profileJson -notmatch 'profile:secret') 'a password reference was kept'
+            Assert-Equal ([string]$saved.id) ([string]$kept[1].id)
+
+            $reopenedTabs = New-Object System.Collections.ArrayList
+            function New-PSTermSessionTab { param($State, $Profile, [switch]$Temporary) [void]$reopenedTabs.Add(@([string]$Profile.ssh.host, [bool]$Temporary)) }
+            $fake | Add-Member -NotePropertyName StatusLeft -NotePropertyValue (New-Object System.Windows.Forms.Label)
+            Restore-PSTermLastSessions -State $fake
+            Assert-Equal 2 $reopenedTabs.Count "status: $($fake.StatusLeft.Text)"
+            Assert-Equal '192.0.2.11' $reopenedTabs[0][0]; Assert-True $reopenedTabs[0][1] 'the typed-in session came back as saved'
+            Assert-Equal '192.0.2.10' $reopenedTabs[1][0]; Assert-True (-not $reopenedTabs[1][1]) 'the saved one came back as temporary'
+        }
+        finally {
+            Remove-PSTermProfile -Store $state.Store -Id ([string]$saved.id) | Out-Null
+            Save-PSTermSettings -Root $state.Root -Settings $settingsBefore
+            $strip.Dispose()
+        }
+    }
+
+    Test-Case 'a fixed width tells the device that many columns and scrolls sideways; a folder''s width is inherited' {
+        $frm = New-Object System.Windows.Forms.Form
+        $frm.ClientSize = New-Object System.Drawing.Size(500, 300)
+        $term = New-Object PSTerm.Render.TerminalControl
+        $term.Dock = 'Fill'
+        $frm.Controls.Add($term)
+        try {
+            $frm.Show(); Pump 200
+            $fit = $term.Cols
+            $sizes = New-Object System.Collections.ArrayList
+            $term.Add_TerminalResized({ param($s, $e) [void]$sizes.Add($e.Cols) }.GetNewClosure())
+            $term.FixedColumns = 200; Pump 100
+            Assert-Equal 200 $term.Cols
+            Assert-True ($sizes -contains 200) 'the device was not told'
+            $term.ScrollColumns(10)
+            Assert-Equal (10 * $term.CellWidth) $term.HorizontalOffset
+            $term.ScrollColumns(10000)
+            Assert-True ($term.HorizontalOffset -le 200 * $term.CellWidth) 'scrolled past the end'
+            $term.ScrollColumns(-10000)
+            Assert-Equal 0 $term.HorizontalOffset
+            $term.FixedColumns = 0; Pump 100
+            Assert-Equal $fit $term.Cols 'back to fitting the window'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+
+        Assert-Equal 0 (ConvertTo-PSTermColumns -Text 'Fit')
+        Assert-Equal 132 (ConvertTo-PSTermColumns -Text ' 132 ')
+        Assert-Equal 0 (ConvertTo-PSTermColumns -Text '5')
+        $store = [pscustomobject]@{ profiles = @(); folders = @(); credentials = @() }
+        $record = Add-PSTermFolder -Store $store -Path 'Core'
+        $record.defaults = New-PSTermProfile
+        $record.defaults.terminal.columns = '132'
+        $p = New-PSTermProfile -Name 'x'; $p.folder = 'Core'
+        $settings = New-PSTermDefaultSettings
+        Assert-Equal 132 (Get-PSTermTerminalLook -Store $store -Profile $p -Settings $settings).Columns 'from the folder'
+        $p.terminal.columns = 'Fit'
+        Assert-Equal 0 (Get-PSTermTerminalLook -Store $store -Profile $p -Settings $settings).Columns 'the connection''s own'
+        $q = New-PSTermProfile -Name 'y'; $settings.terminalColumns = '160'
+        Assert-Equal 160 (Get-PSTermTerminalLook -Store $store -Profile $q -Settings $settings).Columns 'from the settings'
+    }
+
+    Test-Case 'a right click copies, pastes, does both or asks for a menu, as Settings says' {
+        $frm = New-Object System.Windows.Forms.Form
+        $frm.ClientSize = New-Object System.Drawing.Size(500, 300)
+        $term = New-Object PSTerm.Render.TerminalControl
+        $term.Dock = 'Fill'
+        $frm.Controls.Add($term)
+        $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+        $click = { [void][System.Windows.Forms.Control].GetMethod('OnMouseDown', $flags).Invoke($term, [object[]]@([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Right, 1, 10, 10, 0))) }
+        $sent = New-Object System.Collections.ArrayList
+        $menus = @{ Count = 0 }
+        $term.Add_Input({ param($s, $e) if ($e.IsPaste) { [void]$sent.Add($e.Text) } }.GetNewClosure())
+        $term.Add_MenuRequested({ $menus.Count++ }.GetNewClosure())
+        try {
+            $frm.Show(); Pump 200
+            $term.Feed('show version'); Pump 50
+            [System.Windows.Forms.Clipboard]::SetText('from the clipboard')
+
+            $term.RightClick = 'CopyAndPaste'
+            $term.SelectAll(); & $click
+            Assert-Equal 1 $sent.Count 'nothing was typed in'
+            Assert-True ($sent[0] -match 'show version') "typed: $($sent[0])"
+            Assert-True ([System.Windows.Forms.Clipboard]::GetText() -match 'show version') 'not copied'
+            Assert-True (-not $term.HasSelection) 'still selected'
+
+            $sent.Clear(); $term.RightClick = 'Paste'
+            $term.SelectAll(); & $click
+            Assert-True ($sent[0] -match 'show version') 'Paste did not paste the clipboard'
+
+            $sent.Clear(); $term.RightClick = 'CopyOrPaste'
+            $term.SelectAll(); & $click
+            Assert-Equal 0 $sent.Count 'copying also pasted'
+
+            $term.RightClick = 'Menu'
+            & $click
+            Assert-Equal 1 $menus.Count
+            Assert-Equal 0 $sent.Count 'the menu mode pasted'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+
     Test-Case 'a background tab that printed something is marked until it is looked at' {
         $strip = New-Object PSTerm.Render.TabStrip
         $a = New-Object PSTerm.Render.TerminalControl; $b = New-Object PSTerm.Render.TerminalControl
@@ -847,9 +1146,19 @@ try {
             $b.Feed("link flapped`r`n")
             Update-PSTermTabActivity -State $fake
             Assert-True $tabs[1].Item.Activity 'the background tab was not marked'
+            Assert-True $tabs[1].Item.Busy 'the light was not lit while output arrived'
             Assert-True (-not $tabs[0].Item.Activity) 'the front tab was marked'
             Update-PSTermTabActivity -State $fake
             Assert-True $tabs[1].Item.Activity 'the mark was dropped without anyone looking'
+            Assert-True (-not $tabs[1].Item.Busy) 'the light stayed lit with nothing arriving'
+            Assert-Equal 1 (Get-PSTermActivityCount -State $fake)
+            $titled = [pscustomobject]@{ TabStrip = $strip; Tabs = $tabs; Form = (New-Object System.Windows.Forms.Form) }
+            $titled.Form.Text = 'sw1 - PSTerm'
+            Update-PSTermWindowTitle -State $titled
+            Assert-Equal '(1) sw1 - PSTerm' $titled.Form.Text
+            Update-PSTermWindowTitle -State $titled
+            Assert-Equal '(1) sw1 - PSTerm' $titled.Form.Text 'counted twice'
+            $titled.Form.Dispose()
             $strip.SelectedIndex = 1
             Update-PSTermTabActivity -State $fake
             Assert-True (-not $tabs[1].Item.Activity) 'the mark stayed after the tab came to the front'
@@ -1550,6 +1859,96 @@ try {
             Save-PSTermSettings -Root $state.Root -Settings $settingsBefore
             $state.Theme = New-PSTermChromeTheme -Mode $settingsBefore.theme -Settings $settingsBefore
             Apply-PSTermTheme -State $state
+        }
+    }
+
+    Test-Case 'Settings saved from the Terminal page keeps the theme and the lists (the Window page never opened)' {
+        $settingsBefore = Import-PSTermSettings -Root $state.Root
+        try {
+            $start = Import-PSTermSettings -Root $state.Root; $start.theme = 'Light'; $start.pacePaste = 'Serial'; $start.pacePasteLines = 10
+            Save-PSTermSettings -Root $state.Root -Settings $start
+            Use-Editor { Show-PSTermSettings -State $state -Page Terminal } {
+                param($f)
+                $all = New-Object System.Collections.ArrayList
+                $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                while ($stack.Count) { $x = $stack.Pop(); [void]$all.Add($x); foreach ($k in $x.Controls) { $stack.Push($k) } }
+                ($all | Where-Object { $_.AccessibleName -eq 'Text colour' -and $_ -is [System.Windows.Forms.TextBox] } | Select-Object -First 1).Text = '#FFAA00'
+            }
+            $saved = Import-PSTermSettings -Root $state.Root
+            Assert-Equal 'Light' $saved.theme
+            Assert-Equal 'Serial' $saved.pacePaste
+            Assert-Equal 10 $saved.pacePasteLines
+            Assert-Equal '#FFAA00' $saved.terminalForeground
+        }
+        finally {
+            Save-PSTermSettings -Root $state.Root -Settings $settingsBefore
+            $state.Theme = New-PSTermChromeTheme -Mode $settingsBefore.theme -Settings $settingsBefore
+            Apply-PSTermTheme -State $state
+        }
+    }
+
+    Test-Case 'keys set on the Keys page are saved and used; plain Ctrl+letter stays with the terminal' {
+        $settingsBefore = Import-PSTermSettings -Root $state.Root
+        $snippetFile = Get-PSTermSnippetPath -Root $state.Root
+        $hadSnippets = Test-Path -LiteralPath $snippetFile
+        $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+        $press = { param($control, [System.Windows.Forms.Keys]$keys)
+            $e = [System.Windows.Forms.KeyEventArgs]::new($keys)
+            [void][System.Windows.Forms.Control].GetMethod('OnKeyDown', $flags).Invoke($control, [object[]]@($e)); $e }
+        try {
+            Use-Editor { Show-PSTermSettings -State $state -Page Keys } {
+                param($f)
+                $all = New-Object System.Collections.ArrayList
+                $stack = New-Object System.Collections.Stack; $stack.Push($f)
+                while ($stack.Count) { $x = $stack.Pop(); [void]$all.Add($x); foreach ($k in $x.Controls) { $stack.Push($k) } }
+                $boxes = @($all | Where-Object { $_ -is [System.Windows.Forms.TextBox] -and $_.AccessibleName })
+                $sidebar = $boxes | Where-Object { $_.AccessibleName -eq 'Show or hide the session list' } | Select-Object -First 1
+                [void](& $press $sidebar ([System.Windows.Forms.Keys]'Control, Shift, F9'))
+                if ($sidebar.Text -ne 'Ctrl+Shift+F9') { throw "the box shows '$($sidebar.Text)'" }
+                $palette = $boxes | Where-Object { $_.AccessibleName -eq 'Command palette' } | Select-Object -First 1
+                [void](& $press $palette ([System.Windows.Forms.Keys]::Delete))
+                if ($palette.Text) { throw 'Delete did not empty the box' }
+                $first = @(Import-PSTermSnippets -Root $state.Root)[0]
+                $snippetBox = $boxes | Where-Object { $_.AccessibleName -eq [string]$first.name } | Select-Object -First 1
+                [void](& $press $snippetBox ([System.Windows.Forms.Keys]'Alt, F2'))
+            }
+            $saved = Import-PSTermSettings -Root $state.Root
+            Assert-Equal 'Ctrl+Shift+F9' $saved.keyBindings.sidebar
+            Assert-Equal '' $saved.keyBindings.palette
+            Assert-Equal 1 @($saved.snippetKeys).Count
+            $map = Get-PSTermKeyMap -Settings $saved
+            $snippetId = @($saved.snippetKeys)[0].id
+            Assert-Equal "snippet:$snippetId" $map[[int][System.Windows.Forms.Keys]'Alt, F2']
+            Assert-True (@(Import-PSTermSnippets -Root $state.Root) | Where-Object { $_.id -eq $snippetId }) 'the snippet with that key is not kept'
+            Assert-True (-not $map.ContainsKey([int][System.Windows.Forms.Keys]'Control, Shift, P')) 'the emptied command still has its key'
+
+            $before = $state.Split.Panel1Collapsed
+            $e = New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]'Control, Shift, F9')
+            Invoke-PSTermShortcut -State $state -EventArgs $e
+            Assert-True ($e.SuppressKeyPress -and $state.Split.Panel1Collapsed -ne $before) 'the new key did nothing'
+            Set-PSTermSidebar -State $state -Visible $true
+
+            # Ctrl+B again, by default: it toggles outside a terminal, and is left to a terminal that has the focus.
+            $saved.keyBindings = [pscustomobject]@{}; Save-PSTermSettings -Root $state.Root -Settings $saved; $state.KeyMap = $null
+            $term = New-Object PSTerm.Render.TerminalControl
+            $state.TabHost.Controls.Add($term)
+            try {
+                $term.Focus() | Out-Null; Pump 100
+                $e = New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]'Control, B')
+                Invoke-PSTermShortcut -State $state -EventArgs $e
+                Assert-True (-not $e.SuppressKeyPress) 'Ctrl+B was taken from the terminal'
+            }
+            finally { $state.TabHost.Controls.Remove($term); $term.Dispose() }
+            $state.QuickBox.Focus() | Out-Null; Pump 100
+            $e = New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]'Control, B')
+            Invoke-PSTermShortcut -State $state -EventArgs $e
+            Assert-True $e.SuppressKeyPress 'Ctrl+B did nothing outside the terminal'
+            Set-PSTermSidebar -State $state -Visible $true
+        }
+        finally {
+            Save-PSTermSettings -Root $state.Root -Settings $settingsBefore
+            if (-not $hadSnippets) { Remove-Item -LiteralPath $snippetFile -Force -ErrorAction SilentlyContinue }
+            $state.KeyMap = $null
         }
     }
 

@@ -42,7 +42,8 @@ function Test-PSTermTextContains {
 
 function Get-PSTermFolderRecord {
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Path)
-    @($Store.folders) | Where-Object { $_.path -eq $Path } | Select-Object -First 1
+    # A loop, not a pipeline: the session list asks this for every folder each time it is built.
+    foreach ($record in @($Store.folders)) { if ($record -and $record.path -eq $Path) { return $record } }
 }
 
 function Split-PSTermFolderPath {
@@ -134,8 +135,14 @@ function Rename-PSTermFolder {
     }
 
     [void](Add-PSTermFolder -Store $Store -Path $OldPath)
-    foreach ($f in @($Store.folders)) { $f.path = & $remap ([string]$f.path) }
+    # A folder that moves to another parent comes last there until it is placed.
+    $moved = (Get-PSTermParentFolder -Path $OldPath) -ne (Get-PSTermParentFolder -Path $NewPath)
+    foreach ($f in @($Store.folders)) {
+        if ($moved -and [string]$f.path -eq $OldPath -and $f.PSObject.Properties['order']) { $f.order = $null }
+        $f.path = & $remap ([string]$f.path)
+    }
     foreach ($p in @($Store.profiles)) { if ($p.folder) { $p.folder = & $remap ([string]$p.folder) } }
+    foreach ($s in @(Get-PSTermSeparators -Store $Store)) { if ($s.folder) { $s.folder = & $remap ([string]$s.folder) } }
     if ($NewPath) { [void](Add-PSTermFolder -Store $Store -Path $NewPath) }
 
     # Two records can now share a path; keep the one that carries defaults.
@@ -179,15 +186,32 @@ function Remove-PSTermFolder {
         $Store.pinned = @(@($Store.pinned) | Where-Object { $deleted -notcontains $_ })
     }
     else {
+        $up = { param([string]$p) Join-PSTermFolderPath -Segments @($parent, $p.Substring($Path.Length).TrimStart('/')) }
         foreach ($p in @($Store.profiles)) {
             if (& $inside ([string]$p.folder)) {
-                $rest = ([string]$p.folder).Substring($Path.Length).TrimStart('/')
-                $p.folder = Join-PSTermFolderPath -Segments @($parent, $rest)
+                # Straight in the deleted folder: into the parent, where its old place number means nothing.
+                if ([string]$p.folder -eq $Path -and $p.PSObject.Properties['order']) { $p.order = $null }
+                $p.folder = & $up ([string]$p.folder)
             }
         }
+        # Its subfolders move up with their settings and separators, unless the parent has a folder of that
+        # name already: that one stays, and the connections simply join it.
+        $taken = @{}
+        foreach ($f in @($Store.folders)) { if ($f -and -not (& $inside ([string]$f.path))) { $taken[([string]$f.path).ToLowerInvariant()] = $true } }
+        foreach ($f in @($Store.folders)) {
+            if (-not $f -or -not (Test-PSTermPathBelow -Path ([string]$f.path) -Parent $Path)) { continue }
+            $target = & $up ([string]$f.path)
+            if ($taken.ContainsKey($target.ToLowerInvariant())) { continue }
+            if ((Get-PSTermParentFolder -Path ([string]$f.path)) -eq $Path -and $f.PSObject.Properties['order']) { $f.order = $null }
+            $f.path = $target
+            $taken[$target.ToLowerInvariant()] = $true
+        }
+        foreach ($s in @(Get-PSTermSeparators -Store $Store)) { if ($s.folder -and (Test-PSTermPathBelow -Path ([string]$s.folder) -Parent $Path)) { $s.folder = & $up ([string]$s.folder) } }
     }
 
-    $Store.folders = @(@($Store.folders) | Where-Object { -not (& $inside ([string]$_.path)) })
+    # The folder itself, and whatever below it did not move up.
+    $Store.folders = @(@($Store.folders) | Where-Object { $_ -and -not (& $inside ([string]$_.path)) })
+    if ($Store.PSObject.Properties['separators']) { $Store.separators = @(Get-PSTermSeparators -Store $Store | Where-Object { -not (& $inside ([string]$_.folder)) }) }
     $deleted
 }
 
@@ -196,6 +220,8 @@ function Move-PSTermProfileToFolder {
     $profile = Get-PSTermProfileById -Store $Store -Id $Id
     if (-not $profile) { return $false }
     $Path = Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path $Path)
+    # Its place number belongs to the folder it leaves: in the new one it comes last until it is placed.
+    if ([string]$profile.folder -ne $Path -and $profile.PSObject.Properties['order']) { $profile.order = $null }
     $profile.folder = $Path
     if ($Path) { [void](Add-PSTermFolder -Store $Store -Path $Path) }
     $true
@@ -266,7 +292,8 @@ function New-PSTermProfileInFolder {
         foreach ($section in 'terminal', 'logging', 'autoEnable') {
             foreach ($prop in $copy.$section.PSObject.Properties) {
                 # Colours and highlighting are not copied: they follow the folder (Get-PSTermTerminalLook).
-                if ($section -eq 'terminal' -and $prop.Name -in @('theme', 'scheme', 'foreground', 'background', 'cursor', 'highlight')) { continue }
+                # The width too: Fit or a number set on the folder later reaches the connections in it.
+                if ($section -eq 'terminal' -and $prop.Name -in @('theme', 'scheme', 'foreground', 'background', 'cursor', 'highlight', 'columns')) { continue }
                 $profile.$section.($prop.Name) = $prop.Value
             }
         }
@@ -283,6 +310,14 @@ function New-PSTermProfileInFolder {
 # What follows a folder
 # =============================================================================
 
+function ConvertTo-PSTermColumns {
+    <# A width as written in a connection or the settings ('Fit', '132', ...) as a number of columns; 0 = fit the window. #>
+    param([string]$Text)
+    $n = 0
+    if ([int]::TryParse(([string]$Text).Trim(), [ref]$n) -and $n -ge 20 -and $n -le 500) { return $n }
+    0
+}
+
 function Get-PSTermTerminalLook {
     <#
     .SYNOPSIS
@@ -292,12 +327,13 @@ function Get-PSTermTerminalLook {
         up, then the settings. A place that picks a colour scheme ends the search for single colours: those
         from further away belong to another scheme.
     .OUTPUTS
-        Scheme, Foreground, Background, Cursor ('' = the scheme's), Highlight ($true/$false), and From:
+        Scheme, Foreground, Background, Cursor ('' = the scheme's), Highlight ($true/$false), Columns (0 = fit
+        the window), and From:
         for what a folder supplies, the attribute -> the folder's path.
     #>
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile, $Settings)
 
-    $look = @{ Scheme = ''; Foreground = ''; Background = ''; Cursor = ''; Highlight = '' }
+    $look = @{ Scheme = ''; Foreground = ''; Background = ''; Cursor = ''; Highlight = ''; Columns = '' }
     $from = @{}
     $schemeFound = $false
 
@@ -306,6 +342,7 @@ function Get-PSTermTerminalLook {
         if (-not $terminal) { return $schemeFound }
         $value = { param($name) if ($terminal.PSObject.Properties[$name]) { [string]$terminal.$name } else { '' } }
         if (-not $look.Highlight -and (& $value 'highlight')) { $look.Highlight = & $value 'highlight'; if ($folder) { $from.Highlight = $folder } }
+        if (-not $look.Columns -and (& $value 'columns')) { $look.Columns = & $value 'columns'; if ($folder) { $from.Columns = $folder } }
         if ($schemeFound) { return $true }
         foreach ($pair in @(@('Foreground', 'foreground'), @('Background', 'background'), @('Cursor', 'cursor'))) {
             if (-not $look[$pair[0]] -and (& $value $pair[1])) { $look[$pair[0]] = & $value $pair[1]; if ($folder) { $from[$pair[0]] = $folder } }
@@ -329,13 +366,15 @@ function Get-PSTermTerminalLook {
     if ($Settings) {
         $schemeFound = & $take ([pscustomobject]@{
                 scheme = $Settings.terminalScheme; foreground = $Settings.terminalForeground; background = $Settings.terminalBackground
-                cursor = $Settings.terminalCursor; highlight = $(if ($Settings.highlightKeywords) { 'On' } else { 'Off' }) }) ''
+                cursor = $Settings.terminalCursor; highlight = $(if ($Settings.highlightKeywords) { 'On' } else { 'Off' })
+                columns = $(if ($Settings.PSObject.Properties['terminalColumns']) { [string]$Settings.terminalColumns } else { '' }) }) ''
     }
 
     [pscustomobject]@{
         Scheme = $(if ($look.Scheme) { $look.Scheme } else { 'Dark' })
         Foreground = $look.Foreground; Background = $look.Background; Cursor = $look.Cursor
         Highlight = ($look.Highlight -eq 'On')
+        Columns = (ConvertTo-PSTermColumns -Text $look.Columns)
         From = $from
     }
 }
@@ -369,14 +408,111 @@ function Test-PSTermHostKeyTrust {
 function Get-PSTermConnectProfile {
     <#
     .SYNOPSIS
-        The profile to connect with: the connection itself, or a copy with what it takes from its folders.
-        The copy is never saved.
+        The profile to connect with: the connection itself, or a copy with what it takes from its folders
+        (accepting host keys, the DNS domain for a short host name). The copy is never saved.
     #>
-    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile)
-    if ($Profile.type -ne 'SSH' -or $Profile.ssh.autoAcceptHostKey -or -not (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile)) { return $Profile }
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile, $Settings)
+
+    $trust = $Profile.type -eq 'SSH' -and -not $Profile.ssh.autoAcceptHostKey -and (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile)
+    $hostText = switch ($Profile.type) { 'SSH' { [string]$Profile.ssh.host } 'Telnet' { [string]$Profile.telnet.host } default { '' } }
+    $full = $hostText
+    # A name ssh_config knows as a Host is ssh's to resolve: with a domain added, its settings would not apply.
+    if ($hostText -and -not ($Profile.type -eq 'SSH' -and (Test-PSTermSshConfigAlias -Name $hostText))) {
+        $domain = (Get-PSTermDnsDomain -Store $Store -Profile $Profile -Settings $Settings).Domain
+        $full = Get-PSTermDnsQueryName -Name $hostText -Domain $domain
+    }
+    if (-not $trust -and $full -eq $hostText) { return $Profile }
     $copy = Copy-PSTermObject -Value $Profile
-    $copy.ssh.autoAcceptHostKey = $true
+    if ($trust) { $copy.ssh.autoAcceptHostKey = $true }
+    if ($full -ne $hostText) { if ($copy.type -eq 'SSH') { $copy.ssh.host = $full } else { $copy.telnet.host = $full } }
     $copy
+}
+
+function Test-PSTermSshConfigAlias {
+    <# True when ~/.ssh/config has a Host line with exactly this name (read again only when the file changes). #>
+    param([string]$Name)
+    $path = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.ssh\config'
+    if (-not $Name -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+    $stamp = (Get-Item -LiteralPath $path).LastWriteTimeUtc.Ticks
+    if (-not (Test-Path variable:script:PSTermSshAliases) -or $script:PSTermSshAliases.Stamp -ne $stamp) {
+        $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        try {
+            foreach ($line in [System.IO.File]::ReadAllLines($path)) {
+                if ($line -notmatch '^\s*Host(\s*=\s*|\s+)(?<names>.+)$') { continue }
+                foreach ($token in ($Matches['names'] -split '\s+')) {
+                    $alias = $token.Trim('"')
+                    if ($alias -and $alias -notmatch '[*?!]') { [void]$names.Add($alias) }
+                }
+            }
+        }
+        catch { }
+        $script:PSTermSshAliases = @{ Stamp = $stamp; Names = $names }
+    }
+    $script:PSTermSshAliases.Names.Contains($Name)
+}
+
+function Get-PSTermDnsDomain {
+    <#
+    .SYNOPSIS
+        The DNS domain of a connection: its own, else the nearest folder's, else the one in Settings.
+    .OUTPUTS
+        Domain ('' = none: Windows' own search list) and From (the folder it came from, or '').
+    #>
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile, $Settings)
+
+    $own = $(if ($Profile.PSObject.Properties['dnsDomain']) { ([string]$Profile.dnsDomain).Trim().Trim('.') } else { '' })
+    if ($own) { return [pscustomobject]@{ Domain = $own; From = '' } }
+    $current = Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path ([string]$Profile.folder))
+    while ($current) {
+        $record = Get-PSTermFolderRecord -Store $Store -Path $current
+        if ($record -and $record.defaults -and $record.defaults.PSObject.Properties['dnsDomain'] -and ([string]$record.defaults.dnsDomain).Trim()) {
+            return [pscustomobject]@{ Domain = ([string]$record.defaults.dnsDomain).Trim().Trim('.'); From = [string]$record.path }
+        }
+        $current = Get-PSTermParentFolder -Path $current
+    }
+    $global = $(if ($Settings -and $Settings.PSObject.Properties['dnsDomain']) { ([string]$Settings.dnsDomain).Trim().Trim('.') } else { '' })
+    [pscustomobject]@{ Domain = $global; From = '' }
+}
+
+function Get-PSTermDnsProposals {
+    <#
+    .SYNOPSIS
+        What a DNS check found, as changes to offer.
+    .DESCRIPTION
+        Each entry: Profile, Host (as set), Query (the name asked for, with the domain), Reverse (the short name
+        DNS gives the address, or ''), Forward (the address DNS gives the name, or '').
+        For a connection set to an address: its name differs from DNS's -> Rename; its own name (with the
+        domain) points somewhere else -> Address. For one set to a name that DNS does not know -> NotFound.
+    .OUTPUTS
+        Kind (Rename, Address, NotFound), Profile, From, To, Text.
+    #>
+    param([Parameter(Mandatory)][AllowEmptyCollection()]$Entries)
+
+    foreach ($e in @($Entries)) {
+        $name = [string]$e.Profile.name
+        if ([PSTerm.Automation.NameLookup]::LooksLikeAddress([string]$e.Host)) {
+            if ($e.Reverse -and $e.Reverse -ne $name) {
+                [pscustomobject]@{ Kind = 'Rename'; Profile = $e.Profile; From = $name; To = [string]$e.Reverse; Text = "$name  ->  $($e.Reverse)   ($($e.Host))" }
+            }
+            elseif ($e.Forward -and $e.Forward -ne $e.Host) {
+                [pscustomobject]@{ Kind = 'Address'; Profile = $e.Profile; From = [string]$e.Host; To = [string]$e.Forward; Text = "${name}:  $($e.Host)  ->  $($e.Forward)   ($($e.Query))" }
+            }
+            elseif (-not $e.Reverse -and -not $e.Forward) {
+                [pscustomobject]@{ Kind = 'NotFound'; Profile = $e.Profile; From = [string]$e.Host; To = ''; Text = "$name   ($($e.Host) has no name in DNS)" }
+            }
+        }
+        elseif (-not $e.Forward) {
+            [pscustomobject]@{ Kind = 'NotFound'; Profile = $e.Profile; From = [string]$e.Host; To = ''; Text = "$name   ($($e.Query) is not in DNS)" }
+        }
+    }
+}
+
+function Get-PSTermDnsQueryName {
+    <# A short host name with the domain added ("sw1" + "site.example"); an address, a name with a dot, or no domain: as it is. #>
+    param([string]$Name, [string]$Domain)
+    $Name = ([string]$Name).Trim()
+    if (-not $Name -or -not $Domain -or $Name.Contains('.') -or $Name.Contains(':') -or $Name -eq 'localhost' -or [PSTerm.Automation.NameLookup]::LooksLikeAddress($Name)) { return $Name }
+    "$Name.$($Domain.Trim().Trim('.'))"
 }
 
 # =============================================================================
@@ -848,6 +984,9 @@ function Protect-PSTermImportedProfile {
     $Profile.loginCredentialId = ''
     if ($Profile.ssh.PSObject.Properties['passphraseCredentialId'] -and $Profile.ssh.passphraseCredentialId) { & $note 'stored password references'; $Profile.ssh.passphraseCredentialId = '' }
 
+    # A domain would quietly send every short host name somewhere else (sw1 -> sw1.their.example).
+    if ($Profile.PSObject.Properties['dnsDomain'] -and ([string]$Profile.dnsDomain).Trim()) { & $note 'DNS domains'; $Profile.dnsDomain = '' }
+
     if ($Profile.shell.commandLine) { & $note 'shell command lines'; $Profile.shell.commandLine = '' }
     if ($Profile.shell.workingDirectory -match '^\s*[\\/]{2}') { & $note 'network paths'; $Profile.shell.workingDirectory = '' }
 
@@ -868,6 +1007,26 @@ function Protect-PSTermImportedProfile {
     }
 }
 
+function Set-PSTermImportFolder {
+    <#
+    .SYNOPSIS
+        Move what an importer read from its own folder (-From, e.g. 'PuTTY') into the one chosen (-To, '' = the
+        top level). With -Flatten the source's subfolders go and everything lands in -To itself.
+    #>
+    param([Parameter(Mandatory)]$Profiles, [string]$From = '', [string]$To = '', [switch]$Flatten)
+
+    $fromSegments = @(Split-PSTermFolderPath -Path $From)
+    $toSegments = @(Split-PSTermFolderPath -Path $To)
+    foreach ($profile in @($Profiles)) {
+        $segments = @(Split-PSTermFolderPath -Path ([string]$profile.folder))
+        $same = $segments.Count -ge $fromSegments.Count
+        for ($i = 0; $same -and $i -lt $fromSegments.Count; $i++) { $same = $segments[$i] -eq $fromSegments[$i] }
+        $rest = $(if ($same) { @($segments | Select-Object -Skip $fromSegments.Count) } else { $segments })
+        if ($Flatten) { $rest = @() }
+        $profile.folder = Join-PSTermFolderPath -Segments (@($toSegments) + @($rest))
+    }
+}
+
 function Merge-PSTermImportedSessions {
     <#
     .SYNOPSIS
@@ -883,6 +1042,7 @@ function Merge-PSTermImportedSessions {
     )
 
     foreach ($record in @($Folders)) {
+        if (-not $record -or -not $record.PSObject.Properties['path']) { continue }
         $existing = Add-PSTermFolder -Store $Store -Path ([string]$record.path)
         # Defaults from the file never replace ones that are already set up here.
         if ($existing -and -not $existing.defaults -and $record.defaults) { $existing.defaults = $record.defaults }
@@ -899,4 +1059,284 @@ function Merge-PSTermImportedSessions {
         $added++
     }
     $added
+}
+
+# ---- the order of the session list ---------------------------------------------------
+# Each folder (and the top level) is ordered by name, by host or IP address, by type, or by hand. A folder
+# without its own choice is ordered like the folder above it. Connections, folder records and separators carry an
+# "order" number: by hand it is the order itself; otherwise it only says which part between two separators an
+# entry is in, and each part is sorted on its own, folders first.
+
+function Get-PSTermSortChoices {
+    [ordered]@{ name = 'By name'; host = 'By host or IP address'; type = 'By type'; manual = 'By hand (drag to arrange)' }
+}
+
+function Get-PSTermNaturalKey {
+    <# Text that sorts "sw2" before "sw10": every run of digits padded to the same width. #>
+    param([AllowEmptyString()][AllowNull()][string]$Text)
+    [PSTerm.Render.NaturalOrder]::Key([string]$Text)
+}
+
+function Get-PSTermHostSortKey {
+    <# Sorts IPv4 addresses by their numbers, then host names, then connections without either. #>
+    param([Parameter(Mandatory)]$Profile)
+    $hostName = switch ([string]$Profile.type) {
+        'SSH' { [string]$Profile.ssh.host }
+        'Telnet' { [string]$Profile.telnet.host }
+        'Serial' { [string]$Profile.serial.portName }
+        default { '' }
+    }
+    $name = Get-PSTermNaturalKey -Text ([string]$Profile.name)
+    if ($hostName -match '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$') {
+        return '0|' + ((1..4 | ForEach-Object { ([int]$Matches[$_]).ToString('000') }) -join '.') + '|' + $name
+    }
+    if ($hostName) { return '1|' + (Get-PSTermNaturalKey -Text $hostName) + '|' + $name }
+    '2|' + $name
+}
+
+function Get-PSTermSeparators {
+    param([Parameter(Mandatory)]$Store)
+    if ($Store.PSObject.Properties['separators']) { @(@($Store.separators) | Where-Object { $_ }) } else { @() }
+}
+
+function Get-PSTermEntryOrder {
+    <# An entry's place number; one never placed comes last. #>
+    param($Object)
+    if ($Object -and $Object.PSObject.Properties['order'] -and $null -ne $Object.order) { [double]$Object.order } else { [double]::MaxValue }
+}
+
+function Get-PSTermFolderSort {
+    <#
+    .SYNOPSIS
+        How a folder (or '' for the top level) is ordered: By (name, host, type or manual), Descending, and Own
+        (false when it is ordered like a folder above it).
+    #>
+    param([Parameter(Mandatory)]$Store, [AllowEmptyString()][string]$Path)
+    $at = $Path
+    while ($true) {
+        $record = $(if ($at) { Get-PSTermFolderRecord -Store $Store -Path $at } else { $Store })
+        $by = $(if ($record -and $record.PSObject.Properties['sort']) { [string]$record.sort } else { '' })
+        if ((Get-PSTermSortChoices).Contains($by)) {
+            return [pscustomobject]@{ By = $by; Descending = [bool]($record.PSObject.Properties['descending'] -and $record.descending); Own = ($at -eq $Path) }
+        }
+        if (-not $at) { return [pscustomobject]@{ By = 'name'; Descending = $false; Own = (-not $Path) } }
+        $at = Get-PSTermParentFolder -Path $at
+    }
+}
+
+function Set-PSTermFolderSort {
+    <# Set how a folder is ordered; By '' orders it like the folder above it (the top level: by name). #>
+    param([Parameter(Mandatory)]$Store, [AllowEmptyString()][string]$Path, [AllowEmptyString()][string]$By, [bool]$Descending)
+    $record = $(if ($Path) { Add-PSTermFolder -Store $Store -Path $Path } else { $Store })
+    $record | Add-Member -NotePropertyName sort -NotePropertyValue $By -Force
+    $record | Add-Member -NotePropertyName descending -NotePropertyValue $Descending -Force
+}
+
+function New-PSTermEntry {
+    param([string]$Kind, [string]$Value, $Object, [string]$Name)
+    [pscustomobject]@{ Kind = $Kind; Value = $Value; Object = $Object; Name = $Name }
+}
+
+function Sort-PSTermEntries {
+    <#
+    .SYNOPSIS
+        Put a folder's entries (from New-PSTermEntry: Kind f, p or s) in the order the session list shows them.
+    #>
+    param([Parameter(Mandatory)]$Store, [AllowEmptyString()][string]$Path, [AllowEmptyCollection()][object[]]$Entries)
+
+    $Entries = @(foreach ($entry in $Entries) { if ($entry) { $entry } })
+    if ($Entries.Count -lt 2) { return $Entries }
+    $sort = Get-PSTermFolderSort -Store $Store -Path $Path
+    $kindRank = @{ f = 0; p = 1; s = 2 }
+    if ($sort.By -eq 'manual') {
+        return @($Entries | Sort-Object @{ Expression = { Get-PSTermEntryOrder $_.Object } }, @{ Expression = { $kindRank[$_.Kind] } }, @{ Expression = { Get-PSTermNaturalKey $_.Name } })
+    }
+
+    $separators = @(foreach ($entry in $Entries) { if ($entry.Kind -eq 's') { $entry } })
+    if ($separators.Count -gt 1) { $separators = @($separators | Sort-Object @{ Expression = { Get-PSTermEntryOrder $_.Object } }, Value) }
+    $limits = @($separators | ForEach-Object { Get-PSTermEntryOrder $_.Object })
+    $parts = @(for ($i = 0; $i -le $separators.Count; $i++) { , (New-Object System.Collections.ArrayList) })
+    foreach ($entry in $Entries) {
+        if ($entry.Kind -eq 's') { continue }
+        $part = 0
+        $order = $(if ($limits.Count) { Get-PSTermEntryOrder $entry.Object } else { 0 })
+        while ($part -lt $limits.Count -and $limits[$part] -lt $order) { $part++ }
+        [void]$parts[$part].Add($entry)
+    }
+    $key = switch ($sort.By) {
+        'host' { { if ($_.Kind -eq 'p') { Get-PSTermHostSortKey -Profile $_.Object } else { Get-PSTermNaturalKey $_.Name } } }
+        'type' { { if ($_.Kind -eq 'p') { [string]$_.Object.type + '|' + (Get-PSTermNaturalKey $_.Name) } else { Get-PSTermNaturalKey $_.Name } } }
+        default { { Get-PSTermNaturalKey $_.Name } }
+    }
+    $sorted = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt $parts.Count; $i++) {
+        $part = @($parts[$i])
+        foreach ($kind in 'f', 'p') {
+            $these = @(foreach ($entry in $part) { if ($entry.Kind -eq $kind) { $entry } })
+            if ($these.Count) { [void]$sorted.AddRange(@($these | Sort-Object -Property @{ Expression = $key; Descending = $sort.Descending })) }
+        }
+        if ($i -lt $separators.Count) { [void]$sorted.Add($separators[$i]) }
+    }
+    @($sorted)
+}
+
+function Get-PSTermFolderEntries {
+    <# What a folder ('' the top level) holds, in the order the session list shows it. #>
+    param([Parameter(Mandatory)]$Store, [AllowEmptyString()][string]$Path)
+    $entries = @(
+        foreach ($folder in @(Get-PSTermAllFolderPaths -Store $Store)) {
+            if ((Get-PSTermParentFolder -Path $folder) -eq $Path) {
+                New-PSTermEntry -Kind f -Value $folder -Object (Get-PSTermFolderRecord -Store $Store -Path $folder) -Name @(Split-PSTermFolderPath -Path $folder)[-1]
+            }
+        }
+        foreach ($profile in @($Store.profiles)) {
+            if ([string]$profile.folder -eq $Path) { New-PSTermEntry -Kind p -Value ([string]$profile.id) -Object $profile -Name ([string]$profile.name) }
+        }
+        foreach ($separator in @(Get-PSTermSeparators -Store $Store)) {
+            if ([string]$separator.folder -eq $Path) { New-PSTermEntry -Kind s -Value ([string]$separator.id) -Object $separator -Name ([string]$separator.label) }
+        }
+    )
+    Sort-PSTermEntries -Store $Store -Path $Path -Entries $entries
+}
+
+function Get-PSTermEntryFolder {
+    <# The folder an entry (Kind f, p or s) is in; $null when there is no such entry. #>
+    param([Parameter(Mandatory)]$Store, [string]$Kind, [string]$Value)
+    switch ($Kind) {
+        'p' { $p = Get-PSTermProfileById -Store $Store -Id $Value; if ($p) { [string]$p.folder } }
+        'f' { Get-PSTermParentFolder -Path $Value }
+        's' { $s = Get-PSTermSeparators -Store $Store | Where-Object { $_.id -eq $Value } | Select-Object -First 1; if ($s) { [string]$s.folder } }
+    }
+}
+
+function Set-PSTermEntryOrder {
+    <# Number entries 1, 2, 3... in the order given. #>
+    param([Parameter(Mandatory)]$Store, [AllowEmptyCollection()][object[]]$Entries)
+    $n = 0
+    foreach ($entry in $Entries) {
+        $n++
+        $target = $entry.Object
+        if (-not $target -and $entry.Kind -eq 'f') { $target = Add-PSTermFolder -Store $Store -Path $entry.Value }
+        $target | Add-Member -NotePropertyName order -NotePropertyValue $n -Force
+    }
+}
+
+function Get-PSTermEntryPart {
+    <# Which part between separators the entry at -Index is in. #>
+    param([object[]]$Entries, [int]$Index)
+    @($Entries | Select-Object -First $Index | Where-Object { $_.Kind -eq 's' }).Count
+}
+
+function Move-PSTermEntry {
+    <#
+    .SYNOPSIS
+        Move a connection, folder or separator one place up (-Delta -1) or down (1) in its folder.
+    .DESCRIPTION
+        In a folder sorted by name, host or type, a connection or folder moves past a separator into the next
+        part; any other move puts the folder in order by hand, as it is shown. Returns 'moved', 'manual' (moved,
+        and the folder is now in order by hand) or '' (nothing to move past).
+    #>
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Kind, [Parameter(Mandatory)][string]$Value, [int]$Delta)
+
+    $path = Get-PSTermEntryFolder -Store $Store -Kind $Kind -Value $Value
+    if ($null -eq $path) { return '' }
+    $entries = New-Object System.Collections.ArrayList
+    [void]$entries.AddRange(@(Get-PSTermFolderEntries -Store $Store -Path $path))
+    $index = -1
+    for ($i = 0; $i -lt $entries.Count; $i++) { if ($entries[$i].Kind -eq $Kind -and $entries[$i].Value -eq $Value) { $index = $i } }
+    $other = $index + [math]::Sign($Delta)
+    if ($index -lt 0 -or $other -lt 0 -or $other -ge $entries.Count) { return '' }
+
+    $result = 'moved'
+    if ((Get-PSTermFolderSort -Store $Store -Path $path).By -ne 'manual' -and $Kind -ne 's' -and $entries[$other].Kind -ne 's') {
+        $sort = Get-PSTermFolderSort -Store $Store -Path $path
+        Set-PSTermFolderSort -Store $Store -Path $path -By manual -Descending $sort.Descending
+        $result = 'manual'
+    }
+    $moving = $entries[$index]
+    $entries[$index] = $entries[$other]
+    $entries[$other] = $moving
+    Set-PSTermEntryOrder -Store $Store -Entries @($entries)
+    $result
+}
+
+function Move-PSTermEntryTo {
+    <#
+    .SYNOPSIS
+        Put a connection, folder or separator just before or after another entry, in that entry's folder (a drag
+        and drop).
+    .DESCRIPTION
+        A move within one folder sorted by name, host or type that stays between the same separators puts that
+        folder in order by hand. Returns Result ('moved', 'manual' or ''), and Value: a moved folder's new path.
+    #>
+    param(
+        [Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Kind, [Parameter(Mandatory)][string]$Value,
+        [Parameter(Mandatory)][string]$TargetKind, [Parameter(Mandatory)][string]$TargetValue,
+        [ValidateSet('Before', 'After')][string]$Position = 'Before'
+    )
+
+    $none = [pscustomobject]@{ Result = ''; Value = $Value }
+    if ($Kind -eq $TargetKind -and $Value -eq $TargetValue) { return $none }
+    $from = Get-PSTermEntryFolder -Store $Store -Kind $Kind -Value $Value
+    $to = Get-PSTermEntryFolder -Store $Store -Kind $TargetKind -Value $TargetValue
+    if ($null -eq $from -or $null -eq $to) { return $none }
+
+    $before = @(Get-PSTermFolderEntries -Store $Store -Path $to)
+    $oldIndex = -1
+    for ($i = 0; $i -lt $before.Count; $i++) { if ($before[$i].Kind -eq $Kind -and $before[$i].Value -eq $Value) { $oldIndex = $i } }
+
+    if ($from -ne $to) {
+        switch ($Kind) {
+            'p' { [void](Move-PSTermProfileToFolder -Store $Store -Id $Value -Path $to) }
+            'f' {
+                if ($to -eq $Value -or (Test-PSTermPathBelow -Path $to -Parent $Value)) { return $none }
+                $newPath = Join-PSTermFolderPath -Segments @($to, @(Split-PSTermFolderPath -Path $Value)[-1])
+                if (-not (Rename-PSTermFolder -Store $Store -OldPath $Value -NewPath $newPath)) { return $none }
+                $Value = $newPath
+            }
+            's' { (Get-PSTermSeparators -Store $Store | Where-Object { $_.id -eq $Value } | Select-Object -First 1).folder = $to }
+        }
+    }
+
+    $entries = New-Object System.Collections.ArrayList
+    [void]$entries.AddRange(@(Get-PSTermFolderEntries -Store $Store -Path $to))
+    $moving = $entries | Where-Object { $_.Kind -eq $Kind -and $_.Value -eq $Value } | Select-Object -First 1
+    if (-not $moving) { return $none }
+    $entries.Remove($moving)
+    $at = -1
+    for ($i = 0; $i -lt $entries.Count; $i++) { if ($entries[$i].Kind -eq $TargetKind -and $entries[$i].Value -eq $TargetValue) { $at = $i } }
+    if ($at -lt 0) { return $none }
+    if ($Position -eq 'After') { $at++ }
+    $entries.Insert($at, $moving)
+
+    $result = 'moved'
+    if ($from -eq $to) {
+        if ($at -eq $oldIndex) { return $none }
+        $sort = Get-PSTermFolderSort -Store $Store -Path $to
+        if ($sort.By -ne 'manual' -and $Kind -ne 's' -and (Get-PSTermEntryPart -Entries $before -Index $oldIndex) -eq (Get-PSTermEntryPart -Entries @($entries) -Index $at)) {
+            Set-PSTermFolderSort -Store $Store -Path $to -By manual -Descending $sort.Descending
+            $result = 'manual'
+        }
+    }
+    Set-PSTermEntryOrder -Store $Store -Entries @($entries)
+    [pscustomobject]@{ Result = $result; Value = $Value }
+}
+
+function Add-PSTermSeparator {
+    <# Add a separator line to a folder, below the entry -AfterKind/-AfterValue (or at the end). Returns it. #>
+    param([Parameter(Mandatory)]$Store, [AllowEmptyString()][string]$Folder, [string]$AfterKind, [string]$AfterValue, [string]$Label = '')
+    $entries = New-Object System.Collections.ArrayList
+    [void]$entries.AddRange(@(Get-PSTermFolderEntries -Store $Store -Path $Folder))
+    $separator = [pscustomobject]@{ id = [guid]::NewGuid().ToString('N'); folder = $Folder; order = $null; label = $Label }
+    $Store | Add-Member -NotePropertyName separators -NotePropertyValue (@(Get-PSTermSeparators -Store $Store) + $separator) -Force
+    $at = $entries.Count
+    for ($i = 0; $i -lt $entries.Count; $i++) { if ($entries[$i].Kind -eq $AfterKind -and $entries[$i].Value -eq $AfterValue) { $at = $i + 1 } }
+    $entries.Insert($at, (New-PSTermEntry -Kind s -Value $separator.id -Object $separator -Name $Label))
+    Set-PSTermEntryOrder -Store $Store -Entries @($entries)
+    $separator
+}
+
+function Remove-PSTermSeparator {
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Id)
+    $Store | Add-Member -NotePropertyName separators -NotePropertyValue @(Get-PSTermSeparators -Store $Store | Where-Object { $_.id -ne $Id }) -Force
 }
