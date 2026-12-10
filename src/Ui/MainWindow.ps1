@@ -488,7 +488,14 @@ function New-PSTermMainWindow {
         param($sender, $e)
         $info = Get-PSTermNodeInfo -Node $sender.SelectedNode
         if (-not $info) { return }
-        if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
+        if ($e.Alt -and -not $e.Control -and $e.KeyCode -in @([System.Windows.Forms.Keys]::Up, [System.Windows.Forms.Keys]::Down) -and $info.Kind -in @('p', 'f', 's')) {
+            $e.SuppressKeyPress = $true
+            $e.Handled = $true
+            if (-not ($sender.SelectedNode.Parent -and [string]$sender.SelectedNode.Parent.Tag -eq 'pin:')) {
+                Invoke-PSTermMoveEntry -State $state -Kind $info.Kind -Value $info.Value -Delta $(if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Up) { -1 } else { 1 })
+            }
+        }
+        elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
             $e.SuppressKeyPress = $true
             switch ($info.Kind) {
                 'p'   { Connect-PSTermProfileById -State $state -Id $info.Value }
@@ -520,11 +527,11 @@ function New-PSTermMainWindow {
 
     $tree.Add_DropQuery({
         param($sender, $e)
-        $e.Allowed = Test-PSTermDrop -State $state -Source $e.Source -Target $e.Target
+        $e.Allowed = Test-PSTermDrop -State $state -Source $e.Source -Target $e.Target -Position ([string]$e.Position)
     }.GetNewClosure())
     $tree.Add_DropCompleted({
         param($sender, $e)
-        Complete-PSTermDrop -State $state -Source $e.Source -Target $e.Target
+        Complete-PSTermDrop -State $state -Source $e.Source -Target $e.Target -Position ([string]$e.Position)
     }.GetNewClosure())
 
     $newButton.Add_Click({

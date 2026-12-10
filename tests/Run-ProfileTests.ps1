@@ -725,6 +725,63 @@ Test-Case 'trusting new host keys follows the folder: connections already there 
     Assert-True ([object]::ReferenceEquals($p, (Get-PSTermConnectProfile -Store $store -Profile $p))) 'copied for nothing'
 }
 
+Test-Case 'the session list sorts naturally, by address or by hand, keeps to each side of a separator, and saves it' {
+    $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+    $add = { param($name, $hostName, $folder = '')
+        $p = New-PSTermProfile -Name $name; $p.ssh.host = $hostName; $p.folder = $folder
+        $store.profiles = @($store.profiles) + $p; $p }
+    $sw10 = & $add 'sw10' '10.0.0.9'
+    $sw2 = & $add 'sw2' '10.0.0.10'
+    $core = & $add 'Core' 'core.example'
+    [void](Add-PSTermFolder -Store $store -Path 'Lab')
+    $names = { @(Get-PSTermFolderEntries -Store $store -Path '' | ForEach-Object { if ($_.Kind -eq 's') { '|' } else { $_.Name } }) -join ',' }
+    Assert-Equal 'Lab,Core,sw2,sw10' (& $names) 'folders first, then names with sw2 before sw10'
+
+    Set-PSTermFolderSort -Store $store -Path '' -By host -Descending $false
+    Assert-Equal 'Lab,sw10,sw2,Core' (& $names) 'addresses by their numbers, then host names'
+    Set-PSTermFolderSort -Store $store -Path '' -By name -Descending $true
+    Assert-Equal 'Lab,sw10,sw2,Core' (& $names)
+
+    # A separator below sw10: sorting keeps to each side of it.
+    [void](Add-PSTermSeparator -Store $store -Folder '' -AfterKind p -AfterValue $sw10.id -Label 'Access')
+    Set-PSTermFolderSort -Store $store -Path '' -By name -Descending $false
+    Assert-Equal 'Lab,sw10,|,Core,sw2' (& $names)
+    Assert-Equal 'moved' (Move-PSTermEntry -Store $store -Kind p -Value $sw10.id -Delta 1) 'past a separator stays sorted'
+    Assert-Equal 'Lab,|,Core,sw2,sw10' (& $names)
+    Assert-Equal 'name' (Get-PSTermFolderSort -Store $store -Path '').By
+
+    # Moving past a neighbour in a sorted list keeps the order as shown, from then on by hand.
+    Assert-Equal 'manual' (Move-PSTermEntry -Store $store -Kind p -Value $sw10.id -Delta -1)
+    Assert-Equal 'Lab,|,Core,sw10,sw2' (& $names)
+    Assert-Equal '' (Move-PSTermEntry -Store $store -Kind f -Value 'Lab' -Delta -1) 'the first cannot move up'
+
+    # A drop before another entry in another folder moves it there; a subfolder inherits the order.
+    $moved = Move-PSTermEntryTo -Store $store -Kind p -Value $sw2.id -TargetKind f -TargetValue 'Lab' -Position Before
+    Assert-Equal 'moved' $moved.Result
+    Assert-Equal 'sw2,Lab,|,Core,sw10' (& $names)
+    $lab1 = & $add 'b-host' '' 'Lab'; $lab2 = & $add 'a-host' '' 'Lab'
+    Assert-Equal 'manual' (Get-PSTermFolderSort -Store $store -Path 'Lab').By
+    Assert-True (-not (Get-PSTermFolderSort -Store $store -Path 'Lab').Own)
+    $moved = Move-PSTermEntryTo -Store $store -Kind f -Value 'Lab' -TargetKind p -TargetValue $lab1.id -Position After
+    Assert-Equal '' $moved.Result 'a folder cannot go inside itself'
+
+    # It is all kept in the profile file.
+    $root = Join-Path ([System.IO.Path]::GetTempPath()) ('psterm-sort-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $root | Out-Null
+    try {
+        Save-PSTermProfiles -Root $root -Store $store
+        $again = Import-PSTermProfiles -Root $root
+        Assert-Equal 'manual' (Get-PSTermFolderSort -Store $again -Path '').By
+        Assert-Equal 'Access' @(Get-PSTermSeparators -Store $again)[0].label
+        Assert-Equal ((& $names)) (@(Get-PSTermFolderEntries -Store $again -Path '' | ForEach-Object { if ($_.Kind -eq 's') { '|' } else { $_.Name } }) -join ',')
+        [void](Rename-PSTermFolder -Store $again -OldPath 'Lab' -NewPath 'Site')
+        [void](Add-PSTermSeparator -Store $again -Folder 'Site')
+        [void](Remove-PSTermFolder -Store $again -Path 'Site')
+        Assert-Equal 1 @(Get-PSTermSeparators -Store $again).Count 'a deleted folder''s separators go with it'
+    }
+    finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 Test-Case 'keys are written and read back, refused where they belong to typing or the terminal, and mapped' {
     Add-Type -AssemblyName System.Windows.Forms
     foreach ($text in 'Ctrl+Shift+P', 'Alt+F5', 'F7', 'Ctrl+1', 'Ctrl+Shift+Tab', 'Ctrl+Alt+Delete') {

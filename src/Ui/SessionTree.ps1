@@ -168,22 +168,54 @@ function Update-PSTermTree {
             $folderPaths = @($folderPaths | Where-Object { $needed.Contains($_) })
         }
 
-        $folderNodes = @{}
+        # Each folder's folders, connections and separator lines, in the order chosen for it (Store.ps1).
+        $folderSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($path in $folderPaths) { [void]$folderSet.Add($path) }
+        $contents = @{}
+        $put = {
+            param([string]$folder, $entry)
+            $key = $folder.ToLowerInvariant()
+            if (-not $contents.ContainsKey($key)) { $contents[$key] = New-Object System.Collections.ArrayList }
+            [void]$contents[$key].Add($entry)
+        }
+        $records = @{}
+        foreach ($record in @($State.Store.folders)) { if ($record) { $records[([string]$record.path).ToLowerInvariant()] = $record } }
         foreach ($path in $folderPaths) {
-            $parentPath = Get-PSTermParentFolder -Path $path
-            # Assigned in each branch: an if-expression would unroll the collection.
-            if ($parentPath -and $folderNodes.ContainsKey($parentPath)) { $collection = $folderNodes[$parentPath].Nodes } else { $collection = $tree.Nodes }
-            $segment = @(Split-PSTermFolderPath -Path $path)[-1]
-            $node = $collection.Add($segment)
-            $node.Tag = "f:$path"
-            $folderNodes[$path] = $node
+            & $put (Get-PSTermParentFolder -Path $path) (New-PSTermEntry -Kind f -Value $path -Object $records[$path.ToLowerInvariant()] -Name @(Split-PSTermFolderPath -Path $path)[-1])
         }
-
-        foreach ($profile in ($profiles | Sort-Object { [string]$_.name })) {
+        foreach ($profile in $profiles) {
             $folder = [string]$profile.folder
-            if ($folder -and $folderNodes.ContainsKey($folder)) { $collection = $folderNodes[$folder].Nodes } else { $collection = $tree.Nodes }
-            [void](& $addProfileNode $collection $profile)
+            if (-not $folderSet.Contains($folder)) { $folder = '' }
+            & $put $folder (New-PSTermEntry -Kind p -Value ([string]$profile.id) -Object $profile -Name ([string]$profile.name))
         }
+        # A search shows only what matches: no separators then.
+        if (-not $pattern) {
+            foreach ($separator in @(Get-PSTermSeparators -Store $State.Store)) {
+                $folder = [string]$separator.folder
+                if ($folder -and -not $folderSet.Contains($folder)) { continue }
+                & $put $folder (New-PSTermEntry -Kind s -Value ([string]$separator.id) -Object $separator -Name ([string]$separator.label))
+            }
+        }
+        $addLevel = {
+            param($collection, [string]$folder)
+            $key = $folder.ToLowerInvariant()
+            if (-not $contents.ContainsKey($key)) { return }
+            foreach ($entry in @(Sort-PSTermEntries -Store $State.Store -Path $folder -Entries @($contents[$key]))) {
+                switch ($entry.Kind) {
+                    'f' {
+                        $node = $collection.Add($entry.Name)
+                        $node.Tag = "f:$($entry.Value)"
+                        & $addLevel $node.Nodes $entry.Value
+                    }
+                    'p' { [void](& $addProfileNode $collection $entry.Object) }
+                    's' {
+                        $node = $collection.Add($entry.Name)
+                        $node.Tag = "s:$($entry.Value)"
+                    }
+                }
+            }
+        }
+        & $addLevel $tree.Nodes ''
 
         # Open everything the operator has not folded.
         $expand = {
@@ -334,12 +366,29 @@ function Get-PSTermFoldedTags {
 
 # ---- drag and drop -----------------------------------------------------------
 
+function Get-PSTermDropTarget {
+    <# What a drop lands on; a row in the Pinned section stands for the section. #>
+    param($Target)
+    if ($Target -and $Target.Parent -and [string]$Target.Parent.Tag -eq 'pin:') { return [pscustomobject]@{ Kind = 'pin'; Value = '' } }
+    Get-PSTermNodeInfo -Node $Target
+}
+
 function Test-PSTermDrop {
-    param([Parameter(Mandatory)]$State, $Source, $Target)
+    param([Parameter(Mandatory)]$State, $Source, $Target, [string]$Position = 'Into')
 
     $s = Get-PSTermNodeInfo -Node $Source
-    $t = Get-PSTermNodeInfo -Node $Target
+    $t = Get-PSTermDropTarget -Target $Target
     if (-not $s) { return $false }
+
+    # In the gap above or below a row: that place in the row's folder.
+    if ($t -and $Position -ne 'Into' -and $t.Kind -in @('p', 'f', 's') -and $s.Kind -in @('p', 'f', 's')) {
+        if ($t.Kind -eq $s.Kind -and $t.Value -eq $s.Value) { return $false }
+        if ($s.Kind -eq 'f') {
+            $to = Get-PSTermEntryFolder -Store $State.Store -Kind $t.Kind -Value $t.Value
+            if ($null -eq $to -or $to -eq $s.Value -or (Test-PSTermPathBelow -Path $to -Parent $s.Value)) { return $false }
+        }
+        return $true
+    }
 
     if ($s.Kind -eq 'p') {
         $profile = Get-PSTermProfileById -Store $State.Store -Id $s.Value
@@ -362,17 +411,33 @@ function Test-PSTermDrop {
         if ($t.Value -eq $s.Value -or (Test-PSTermPathBelow -Path $t.Value -Parent $s.Value)) { return $false }
         return ((Get-PSTermParentFolder -Path $s.Value) -ne $t.Value)
     }
+
+    if ($s.Kind -eq 's') {
+        $folder = Get-PSTermEntryFolder -Store $State.Store -Kind s -Value $s.Value
+        if ($null -eq $folder) { return $false }
+        if (-not $t) { return [bool]$folder }
+        return ($t.Kind -eq 'f' -and $t.Value -ne $folder)
+    }
     $false
 }
 
 function Complete-PSTermDrop {
-    param([Parameter(Mandatory)]$State, $Source, $Target)
+    param([Parameter(Mandatory)]$State, $Source, $Target, [string]$Position = 'Into')
 
     $s = Get-PSTermNodeInfo -Node $Source
-    $t = Get-PSTermNodeInfo -Node $Target
+    $t = Get-PSTermDropTarget -Target $Target
     if (-not $s) { return }
+    $select = $null
 
-    if ($s.Kind -eq 'p') {
+    if ($t -and $Position -ne 'Into' -and $t.Kind -in @('p', 'f', 's') -and $s.Kind -in @('p', 'f', 's')) {
+        $moved = Move-PSTermEntryTo -Store $State.Store -Kind $s.Kind -Value $s.Value -TargetKind $t.Kind -TargetValue $t.Value -Position $Position
+        if ($s.Kind -eq 'f' -and $moved.Value -ne $s.Value) {
+            Move-PSTermFoldState -State $State -OldPath $s.Value -NewPath $moved.Value
+            $select = "f:$($moved.Value)"
+        }
+        if ($moved.Result -eq 'manual') { Show-PSTermArrangedByHand -State $State -Folder (Get-PSTermEntryFolder -Store $State.Store -Kind $s.Kind -Value $moved.Value) }
+    }
+    elseif ($s.Kind -eq 'p') {
         if ($t -and $t.Kind -eq 'pin') {
             Set-PSTermPinned -Store $State.Store -Id $s.Value -Pinned $true
         }
@@ -386,11 +451,131 @@ function Complete-PSTermDrop {
     elseif ($s.Kind -eq 'f') {
         $leaf = @(Split-PSTermFolderPath -Path $s.Value)[-1]
         $destination = if ($t -and $t.Kind -eq 'f') { Join-PSTermFolderPath -Segments @($t.Value, $leaf) } else { $leaf }
-        if (Rename-PSTermFolder -Store $State.Store -OldPath $s.Value -NewPath $destination) { Move-PSTermFoldState -State $State -OldPath $s.Value -NewPath $destination }
+        if (Rename-PSTermFolder -Store $State.Store -OldPath $s.Value -NewPath $destination) {
+            Move-PSTermFoldState -State $State -OldPath $s.Value -NewPath $destination
+            $select = "f:$destination"
+        }
+    }
+    elseif ($s.Kind -eq 's') {
+        $separator = Get-PSTermSeparators -Store $State.Store | Where-Object { $_.id -eq $s.Value } | Select-Object -First 1
+        if ($separator) {
+            $separator.folder = $(if ($t -and $t.Kind -eq 'f') { $t.Value } else { '' })
+            $separator.order = $null
+        }
     }
 
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
     Update-PSTermTree -State $State
+    if ($select) {
+        $node = Find-PSTermTreeNode -Nodes $State.Tree.Nodes -Tag $select
+        if ($node) { $State.Tree.SelectedNode = $node }
+    }
+}
+
+# ---- order -------------------------------------------------------------------
+
+function Show-PSTermArrangedByHand {
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder)
+    $where = $(if ($Folder) { "'$Folder'" } else { 'The top level' })
+    Set-PSTermStatusMessage -State $State -Message "$where now keeps the order you arrange. Sort on its menu sorts it again."
+}
+
+function Invoke-PSTermMoveEntry {
+    <# Move the connection, folder or separator one place up (-1) or down (1): Alt+Up and Alt+Down, or the menu. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Kind, [Parameter(Mandatory)][string]$Value, [int]$Delta)
+    $result = Move-PSTermEntry -Store $State.Store -Kind $Kind -Value $Value -Delta $Delta
+    if (-not $result) { return }
+    Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    Update-PSTermTree -State $State
+    $node = $State.Tree.SelectedNode
+    if (-not $node -or [string]$node.Tag -ne "${Kind}:$Value" -or ($node.Parent -and [string]$node.Parent.Tag -eq 'pin:')) {
+        # A pinned connection is listed twice: keep to its own place.
+        $found = Find-PSTermTreeNode -Nodes @($State.Tree.Nodes | Where-Object { [string]$_.Tag -ne 'pin:' }) -Tag "${Kind}:$Value"
+        if ($found) { $State.Tree.SelectedNode = $found }
+    }
+    if ($State.Tree.SelectedNode) { $State.Tree.SelectedNode.EnsureVisible() }
+    if ($result -eq 'manual') { Show-PSTermArrangedByHand -State $State -Folder (Get-PSTermEntryFolder -Store $State.Store -Kind $Kind -Value $Value) }
+}
+
+function Invoke-PSTermSetSort {
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder, [AllowEmptyString()][string]$By, [bool]$Descending)
+    Set-PSTermFolderSort -Store $State.Store -Path $Folder -By $By -Descending $Descending
+    Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    Update-PSTermTree -State $State
+}
+
+function Invoke-PSTermAddSeparator {
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder, [string]$AfterKind, [string]$AfterValue)
+    $separator = Add-PSTermSeparator -Store $State.Store -Folder $Folder -AfterKind $AfterKind -AfterValue $AfterValue
+    Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    Update-PSTermTree -State $State
+    $node = Find-PSTermTreeNode -Nodes $State.Tree.Nodes -Tag "s:$($separator.id)"
+    if ($node) { $State.Tree.SelectedNode = $node; $node.EnsureVisible() }
+}
+
+function Invoke-PSTermLabelSeparator {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Id)
+    $separator = Get-PSTermSeparators -Store $State.Store | Where-Object { $_.id -eq $Id } | Select-Object -First 1
+    if (-not $separator) { return }
+    $answer = Show-PSTermInputDialog -State $State -Title 'Separator' -Prompt 'Text on the line (empty for a plain line):' -Value ([string]$separator.label)
+    if (-not $answer) { return }
+    $separator.label = $answer.Value.Trim()
+    Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    Update-PSTermTree -State $State
+}
+
+function Invoke-PSTermRemoveSeparator {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Id)
+    Remove-PSTermSeparator -Store $State.Store -Id $Id
+    Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    Update-PSTermTree -State $State
+}
+
+function Add-PSTermArrangeMenu {
+    <# Move up, Move down and Add separator below, for a connection, folder or separator. #>
+    param($Menu, [Parameter(Mandatory)]$State, [string]$Kind, [string]$Value)
+    $folder = Get-PSTermEntryFolder -Store $State.Store -Kind $Kind -Value $Value
+    if ($null -eq $folder) { return }
+    $entries = @(Get-PSTermFolderEntries -Store $State.Store -Path $folder)
+    $index = -1
+    for ($i = 0; $i -lt $entries.Count; $i++) { if ($entries[$i].Kind -eq $Kind -and $entries[$i].Value -eq $Value) { $index = $i } }
+    $sorted = (Get-PSTermFolderSort -Store $State.Store -Path $folder).By -ne 'manual'
+    $note = $(if ($sorted -and $Kind -ne 's') { ' Past anything but a separator, this keeps the folder in the order you arrange from then on.' } else { '' })
+    [void](Add-PSTermMenuItem $menu 'Move up' { Invoke-PSTermMoveEntry -State $State -Kind $Kind -Value $Value -Delta -1 }.GetNewClosure() "One place up (Alt+Up). You can also drag it.$note" ($index -gt 0))
+    [void](Add-PSTermMenuItem $menu 'Move down' { Invoke-PSTermMoveEntry -State $State -Kind $Kind -Value $Value -Delta 1 }.GetNewClosure() "One place down (Alt+Down). You can also drag it.$note" ($index -ge 0 -and $index -lt $entries.Count - 1))
+    if ($Kind -ne 's') {
+        [void](Add-PSTermMenuItem $menu 'Add separator below' { Invoke-PSTermAddSeparator -State $State -Folder $folder -AfterKind $Kind -AfterValue $Value }.GetNewClosure() 'A line below this, with text if you like. Sorting by name, host or type keeps to each side of a line.')
+    }
+}
+
+function Add-PSTermSortMenu {
+    <# How a folder ('' the top level) is ordered. #>
+    param($Menu, [Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder)
+    $sort = Get-PSTermFolderSort -Store $State.Store -Path $Folder
+    $item = $Menu.Items.Add('Sort')
+    $item.ToolTipText = $(if ($Folder) { 'How this folder''s connections and subfolders are ordered. Subfolders without their own choice follow it.' } else { 'How the top of the list is ordered. Folders without their own choice follow it.' })
+    $item.DropDown.Renderer = $Menu.Renderer
+    $item.DropDown.BackColor = $State.Theme.Surface
+    $item.DropDown.ForeColor = $State.Theme.Text
+    if ($Folder) {
+        $entry = $item.DropDownItems.Add('Like the folder above')
+        $entry.Checked = -not $sort.Own
+        $entry.Add_Click({ Invoke-PSTermSetSort -State $State -Folder $Folder -By '' -Descending $false }.GetNewClosure())
+    }
+    foreach ($choice in (Get-PSTermSortChoices).GetEnumerator()) {
+        $by = [string]$choice.Key
+        $entry = $item.DropDownItems.Add([string]$choice.Value)
+        $entry.Checked = ($sort.Own -and $sort.By -eq $by)
+        $keep = [bool]$sort.Descending
+        $entry.Add_Click({ Invoke-PSTermSetSort -State $State -Folder $Folder -By $by -Descending $keep }.GetNewClosure())
+    }
+    [void]$item.DropDownItems.Add('-')
+    $down = $item.DropDownItems.Add('Descending (Z to A, high to low)')
+    $down.Checked = [bool]$sort.Descending
+    $down.Enabled = ($sort.By -ne 'manual')
+    $by = [string]$sort.By
+    $flip = -not [bool]$sort.Descending
+    $down.Add_Click({ Invoke-PSTermSetSort -State $State -Folder $Folder -By $by -Descending $flip }.GetNewClosure())
 }
 
 # ---- context menus -----------------------------------------------------------
@@ -415,6 +600,9 @@ function Show-PSTermTreeContext {
         [void](Add-PSTermMenuItem $menu 'New folder...' { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure() 'Create a folder.')
         [void](Add-PSTermMenuItem $menu 'Collapse all folders' { Set-PSTermAllFolders -State $State -Folded $true }.GetNewClosure() 'Fold every folder in the list.')
         [void](Add-PSTermMenuItem $menu 'Expand all folders' { Set-PSTermAllFolders -State $State -Folded $false }.GetNewClosure() 'Open every folder in the list.')
+        [void]$menu.Items.Add('-')
+        Add-PSTermSortMenu -Menu $menu -State $State -Folder ''
+        [void](Add-PSTermMenuItem $menu 'Add separator' { Invoke-PSTermAddSeparator -State $State -Folder '' }.GetNewClosure() 'A line at the end of the top level, with text if you like. Sorting by name, host or type keeps to each side of a line.')
         [void]$menu.Items.Add('-')
         [void](Add-PSTermMenuItem $menu 'Import from CSV...' { Invoke-PSTermImportCsv -State $State }.GetNewClosure() 'Create connections from a spreadsheet export.')
         [void](Add-PSTermMenuItem $menu 'Import PSTerm session file...' { Invoke-PSTermImportSessions -State $State }.GetNewClosure())
@@ -454,6 +642,7 @@ function Show-PSTermTreeContext {
                 $entry.Enabled = ([string]$profile.folder -ne $target)
                 $entry.Add_Click({ [void](Move-PSTermProfileToFolder -Store $State.Store -Id $id -Path $target); Save-PSTermProfiles -Root $State.Root -Store $State.Store; Update-PSTermTree -State $State }.GetNewClosure())
             }
+            Add-PSTermArrangeMenu -Menu $menu -State $State -Kind p -Value $id
 
             [void]$menu.Items.Add('-')
             [void](Add-PSTermMenuItem $menu 'Export...' { Invoke-PSTermExportSessions -State $State -Scope Profile -Target $id }.GetNewClosure() 'Save this connection to a file you can share. The password is not included.')
@@ -472,9 +661,19 @@ function Show-PSTermTreeContext {
             [void](Add-PSTermMenuItem $menu 'Collapse all folders' { Set-PSTermAllFolders -State $State -Folded $true }.GetNewClosure() 'Fold every folder in the list.')
             [void](Add-PSTermMenuItem $menu 'Expand all folders' { Set-PSTermAllFolders -State $State -Folded $false }.GetNewClosure() 'Open every folder in the list.')
             [void]$menu.Items.Add('-')
+            Add-PSTermSortMenu -Menu $menu -State $State -Folder $path
+            Add-PSTermArrangeMenu -Menu $menu -State $State -Kind f -Value $path
+            [void]$menu.Items.Add('-')
             [void](Add-PSTermMenuItem $menu 'Export folder...' { Invoke-PSTermExportSessions -State $State -Scope Folder -Target $path }.GetNewClosure() 'Save this folder, its settings and its connections to a file you can share.')
             [void](Add-PSTermMenuItem $menu 'Import CSV into this folder...' { Invoke-PSTermImportCsv -State $State -Folder $path }.GetNewClosure())
             [void](Add-PSTermMenuItem $menu 'Delete folder' { Invoke-PSTermDeleteFolder -State $State -Path $path }.GetNewClosure() 'Delete the folder.')
+        }
+        's' {
+            $sid = $info.Value
+            [void](Add-PSTermMenuItem $menu 'Text...' { Invoke-PSTermLabelSeparator -State $State -Id $sid }.GetNewClosure() 'The text on the line, such as "Core" or "Access". Empty for a plain line.')
+            Add-PSTermArrangeMenu -Menu $menu -State $State -Kind s -Value $sid
+            [void]$menu.Items.Add('-')
+            [void](Add-PSTermMenuItem $menu 'Remove separator' { Invoke-PSTermRemoveSeparator -State $State -Id $sid }.GetNewClosure() 'Take the line away. The connections stay where they are.')
         }
         'com' {
             $port = $info.Value
@@ -634,6 +833,7 @@ function Invoke-PSTermDeleteSelected {
     switch ($info.Kind) {
         'p' { Invoke-PSTermDeleteProfile -State $State -Id $info.Value }
         'f' { Invoke-PSTermDeleteFolder -State $State -Path $info.Value }
+        's' { Invoke-PSTermRemoveSeparator -State $State -Id $info.Value }
         default { Set-PSTermStatusMessage -State $State -Message 'That entry cannot be deleted.' -Level Warning }
     }
 }

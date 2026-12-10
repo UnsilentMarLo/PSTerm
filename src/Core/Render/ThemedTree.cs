@@ -13,8 +13,8 @@
 //
 // Node tags carry what a node is, as text: "p:<id>" a connection, "f:<path>" a
 // folder, "pin:" the Pinned section, "ports:" the detected-ports section and
-// "com:<name>" a port inside it. The host builds them; this class only reads the
-// prefix to know which buttons to offer.
+// "com:<name>" a port inside it, "s:<id>" a separator line. The host builds them; this
+// class only reads the prefix to know which buttons to offer.
 //
 // C# 5 only - see Cell.cs for why.
 
@@ -34,14 +34,19 @@ namespace PSTerm.Render
         public TreeNodeEventArgs(TreeNode node, Point screenLocation) { Node = node; ScreenLocation = screenLocation; }
     }
 
+    /// <summary>Where a drop lands: in the row under the pointer (a folder), or in the gap above or below it.</summary>
+    public enum TreeDropPosition { Into, Before, After }
+
     public class TreeDropEventArgs : EventArgs
     {
         public readonly TreeNode Source;
         /// <summary>The node under the pointer, or null for the empty area.</summary>
         public readonly TreeNode Target;
+        /// <summary>Into the target, or above or below it: the top and bottom of a row are the gaps.</summary>
+        public readonly TreeDropPosition Position;
         /// <summary>Set by the host in DropQuery: whether the drop would be accepted.</summary>
         public bool Allowed;
-        public TreeDropEventArgs(TreeNode source, TreeNode target) { Source = source; Target = target; }
+        public TreeDropEventArgs(TreeNode source, TreeNode target, TreeDropPosition position) { Source = source; Target = target; Position = position; }
     }
 
     public class TreeButtonEventArgs : EventArgs
@@ -64,6 +69,7 @@ namespace PSTerm.Render
         private TreeNode _hotNode;
         private string _hotButton;
         private TreeNode _dropTarget;
+        private TreeDropPosition _dropPosition;
         private bool _blockToggle;
         private readonly ThemedToolTip _tips = new ThemedToolTip();
         private string _shownTip;
@@ -183,6 +189,7 @@ namespace PSTerm.Render
 
         public static bool IsFolder(TreeNode node) { return TagOf(node).StartsWith("f:", StringComparison.Ordinal); }
         public static bool IsProfile(TreeNode node) { return TagOf(node).StartsWith("p:", StringComparison.Ordinal); }
+        public static bool IsSeparator(TreeNode node) { return TagOf(node).StartsWith("s:", StringComparison.Ordinal); }
         public static bool IsSection(TreeNode node)
         {
             string t = TagOf(node);
@@ -247,17 +254,42 @@ namespace PSTerm.Render
             using (SolidBrush brush = new SolidBrush(back))
                 g.FillRectangle(brush, row);
 
+            int indent = Indent * node.Level;
+            int textLeft = indent + Indent;
+
+            // A separator: a line across, with its label (if any) in the middle of it.
+            if (IsSeparator(node))
+            {
+                int mid = row.Top + row.Height / 2;
+                Color line = selected ? _theme.Text : _theme.Border;
+                int lineRight = VisibleRight - 8;
+                using (Pen pen = new Pen(line, 1f))
+                {
+                    if (node.Text.Length == 0) g.DrawLine(pen, textLeft - Indent / 2, mid, lineRight, mid);
+                    else
+                    {
+                        Size size = TextRenderer.MeasureText(g, node.Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix);
+                        int labelWidth = Math.Min(size.Width, Math.Max(10, lineRight - textLeft - 24));
+                        g.DrawLine(pen, textLeft - Indent / 2, mid, textLeft + 8, mid);
+                        TextRenderer.DrawText(g, node.Text, Font, new Rectangle(textLeft + 12, row.Top, labelWidth, row.Height),
+                            selected ? _theme.Text : _theme.TextMuted,
+                            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+                        int after = textLeft + 16 + labelWidth;
+                        if (after < lineRight) g.DrawLine(pen, after, mid, lineRight, mid);
+                    }
+                }
+                DrawDropMark(g, node, row, indent);
+                return;
+            }
+
             // The row a drag would land on.
-            if (ReferenceEquals(node, _dropTarget))
+            if (ReferenceEquals(node, _dropTarget) && _dropPosition == TreeDropPosition.Into)
             {
                 using (SolidBrush tint = new SolidBrush(Color.FromArgb(70, _theme.Accent)))
                     g.FillRectangle(tint, row);
                 using (Pen pen = new Pen(_theme.Accent, 2f))
                     g.DrawRectangle(pen, row.Left + 1, row.Top + 1, row.Width - 3, row.Height - 3);
             }
-
-            int indent = Indent * node.Level;
-            int textLeft = indent + Indent;
 
             if (node.Nodes.Count > 0)
                 DrawChevron(g, ChevronRect(node), node.IsExpanded, selected ? _theme.Text : _theme.TextMuted);
@@ -288,6 +320,20 @@ namespace PSTerm.Render
                 TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
 
             if (ButtonVisible(node)) DrawButton(g, node);
+            DrawDropMark(g, node, row, indent);
+        }
+
+        /// <summary>The line in the gap a drag would drop into, above or below this row.</summary>
+        private void DrawDropMark(Graphics g, TreeNode node, Rectangle row, int indent)
+        {
+            if (!ReferenceEquals(node, _dropTarget) || _dropPosition == TreeDropPosition.Into) return;
+            int y = _dropPosition == TreeDropPosition.Before ? row.Top : row.Bottom - 2;
+            using (SolidBrush brush = new SolidBrush(_theme.Accent))
+            {
+                int left = indent + 4;
+                g.FillRectangle(brush, left, y, Math.Max(10, VisibleRight - 8 - left), 2);
+                g.FillRectangle(brush, left, y - 2, 2, 6);
+            }
         }
 
         private Font _bold;
@@ -507,7 +553,9 @@ namespace PSTerm.Render
             TreeNode node = e.Item as TreeNode;
             if (node == null || e.Button != MouseButtons.Left) return;
             // Sections and detected ports are not the operator's to move.
-            if (!IsProfile(node) && !IsFolder(node)) return;
+            if (!IsProfile(node) && !IsFolder(node) && !IsSeparator(node)) return;
+            // A pinned connection is that connection's second row: it is moved from its own place.
+            if (node.Parent != null && IsSection(node.Parent)) return;
 
             SelectedNode = node;
             DoDragDrop(node, DragDropEffects.Move);
@@ -525,14 +573,15 @@ namespace PSTerm.Render
             AutoScroll(client);
 
             TreeNode target = NodeAtRow(client);
-            TreeDropEventArgs args = new TreeDropEventArgs(source, target);
+            TreeDropPosition position = PositionAt(target, client);
+            TreeDropEventArgs args = new TreeDropEventArgs(source, target, position);
             EventHandler<TreeDropEventArgs> query = DropQuery;
             if (query != null) query(this, args);
 
             if (args.Allowed)
             {
                 e.Effect = DragDropEffects.Move;
-                SetDropTarget(target);
+                SetDropTarget(target, position);
                 // Hovering a closed folder opens it, so a drop can reach what is inside.
                 if (target != null && IsFolder(target) && !target.IsExpanded && target.Nodes.Count > 0)
                 {
@@ -546,6 +595,25 @@ namespace PSTerm.Render
                 e.Effect = DragDropEffects.None;
                 SetDropTarget(null);
             }
+        }
+
+        /// <summary>
+        /// A folder row takes a drop in its middle half and has gaps in its top and bottom quarters; any
+        /// other row is split in two. An open folder's bottom gap is its first place inside, so that is Into.
+        /// </summary>
+        private TreeDropPosition PositionAt(TreeNode target, Point client)
+        {
+            if (target == null || IsSection(target) || (target.Parent != null && IsSection(target.Parent)))
+                return TreeDropPosition.Into;
+            int y = client.Y - target.Bounds.Top;
+            int h = Math.Max(1, target.Bounds.Height);
+            if (IsFolder(target))
+            {
+                if (y < h / 4) return TreeDropPosition.Before;
+                if (y >= h - h / 4) return (target.IsExpanded && target.Nodes.Count > 0) ? TreeDropPosition.Into : TreeDropPosition.After;
+                return TreeDropPosition.Into;
+            }
+            return y < h / 2 ? TreeDropPosition.Before : TreeDropPosition.After;
         }
 
         private TreeNode _hoverFolder;
@@ -566,7 +634,7 @@ namespace PSTerm.Render
             SetDropTarget(null);
             if (source == null) return;
 
-            TreeDropEventArgs args = new TreeDropEventArgs(source, target);
+            TreeDropEventArgs args = new TreeDropEventArgs(source, target, PositionAt(target, client));
             EventHandler<TreeDropEventArgs> query = DropQuery;
             if (query != null) query(this, args);
             if (!args.Allowed) return;
@@ -577,8 +645,14 @@ namespace PSTerm.Render
 
         private void SetDropTarget(TreeNode node)
         {
-            if (ReferenceEquals(node, _dropTarget)) return;
+            SetDropTarget(node, TreeDropPosition.Into);
+        }
+
+        private void SetDropTarget(TreeNode node, TreeDropPosition position)
+        {
+            if (ReferenceEquals(node, _dropTarget) && position == _dropPosition) return;
             _dropTarget = node;
+            _dropPosition = position;
             Invalidate();
         }
 

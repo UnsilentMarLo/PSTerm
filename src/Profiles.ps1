@@ -280,6 +280,13 @@ function Import-PSTermProfiles {
         credentials = @(if ($names -contains 'credentials') { @($data.credentials) | Where-Object { $_ } } else { @() })
         profiles    = $profiles
     }
+    # How the top level is ordered, and the separator lines in the session list (Store.ps1).
+    foreach ($name in 'sort', 'descending') { if ($names -contains $name) { $store | Add-Member -NotePropertyName $name -NotePropertyValue $data.$name } }
+    if ($names -contains 'separators') {
+        $separators = @(@($data.separators) | Where-Object { $_ -is [System.Management.Automation.PSCustomObject] -and $_.PSObject.Properties['id'] -and $_.id } | ForEach-Object {
+                [pscustomobject]@{ id = [string]$_.id; folder = [string]$_.folder; order = $(if ($_.PSObject.Properties['order']) { $_.order }); label = [string]$_.label } })
+        $store | Add-Member -NotePropertyName separators -NotePropertyValue $separators
+    }
     # A file written by an older version or edited by hand may hold two connections with one name.
     $renamed = @(Repair-PSTermDuplicateProfileNames -Store $store)
     if ($renamed.Count -gt 0) {
@@ -330,7 +337,12 @@ function ConvertTo-PSTermFolderRecord {
     if ($Value.PSObject.Properties.Name -contains 'defaults' -and $Value.defaults) {
         $defaults = Merge-PSTermProfileDefaults -Profile $Value.defaults
     }
-    [pscustomobject]@{ path = [string]$Value.path; defaults = $defaults }
+    $record = [pscustomobject]@{ path = [string]$Value.path; defaults = $defaults }
+    # Its place and how it is ordered in the session list (Store.ps1), when set.
+    foreach ($name in 'order', 'sort', 'descending') {
+        if ($Value.PSObject.Properties[$name]) { $record | Add-Member -NotePropertyName $name -NotePropertyValue $Value.$name }
+    }
+    $record
 }
 
 function Merge-PSTermProfileDefaults {

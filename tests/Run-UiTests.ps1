@@ -131,6 +131,7 @@ try {
 
     function Reset-Store {
         $state.Store.folders = @(); $state.Store.pinned = @(); $state.Store.credentials = @(); $state.Store.profiles = @()
+        foreach ($name in 'sort', 'descending', 'separators') { $state.Store.PSObject.Properties.Remove($name) }
         $state.Collapsed.Clear()
     }
     function Add-TestProfile {
@@ -458,6 +459,42 @@ try {
         Assert-True (Test-PSTermDrop -State $state -Source $src -Target $null) 'refused'
         Complete-PSTermDrop -State $state -Source $src -Target $null
         Assert-Equal '' $p.folder
+    }
+
+    Test-Case 'dropping in the gap between rows puts it there; a separator row is drawn, Alt+Up moves it' {
+        Reset-Store
+        $a = Add-TestProfile 'a-sw' 'Site' '10.0.0.3'; $b = Add-TestProfile 'b-sw' 'Site' '10.0.0.1'; $c = Add-TestProfile 'c-sw' '' '10.0.0.2'
+        Update-PSTermTree -State $state
+        $order = { param($folder) @(Get-PSTermFolderEntries -Store $state.Store -Path $folder | ForEach-Object { if ($_.Kind -eq 's') { '|' } else { $_.Name } }) -join ',' }
+        # From the top level into Site, above b-sw: Site is sorted by name, so it lands by its name.
+        $src = Get-Node "p:$($c.id)"; $dst = Get-Node "p:$($b.id)"
+        Assert-True (Test-PSTermDrop -State $state -Source $src -Target $dst -Position Before) 'refused'
+        Complete-PSTermDrop -State $state -Source $src -Target $dst -Position Before
+        Assert-Equal 'a-sw,b-sw,c-sw' (& $order 'Site')
+        # Within Site: it is now in the order arranged.
+        Complete-PSTermDrop -State $state -Source (Get-Node "p:$($c.id)") -Target (Get-Node "p:$($a.id)") -Position Before
+        Assert-Equal 'c-sw,a-sw,b-sw' (& $order 'Site')
+        Assert-Equal 'manual' (Get-PSTermFolderSort -Store $state.Store -Path 'Site').By
+        Assert-True ($state.StatusLeft.Text -like "*'Site' now keeps the order you arrange*") "status: $($state.StatusLeft.Text)"
+        # A folder cannot go in the gap inside itself.
+        Assert-True (-not (Test-PSTermDrop -State $state -Source (Get-Node 'f:Site') -Target (Get-Node "p:$($a.id)") -Position After)) 'a folder went inside itself'
+
+        Invoke-PSTermAddSeparator -State $state -Folder 'Site' -AfterKind p -AfterValue $c.id
+        Assert-Equal 'c-sw,|,a-sw,b-sw' (& $order 'Site')
+        $line = $state.Tree.SelectedNode
+        Assert-True ($line -and ([string]$line.Tag).StartsWith('s:')) 'the new separator is not selected'
+        $state.Tree.Focus() | Out-Null
+        $e = [System.Windows.Forms.KeyEventArgs]::new([System.Windows.Forms.Keys]'Alt, Up')
+        [void][System.Windows.Forms.Control].GetMethod('OnKeyDown', [System.Reflection.BindingFlags]'NonPublic,Instance').Invoke($state.Tree, [object[]]@($e))
+        Assert-Equal '|,c-sw,a-sw,b-sw' (& $order 'Site')
+        Assert-True ([string]$state.Tree.SelectedNode.Tag).StartsWith('s:') 'the separator lost the selection'
+        $bmp = New-Object System.Drawing.Bitmap($state.Tree.Width, $state.Tree.Height)
+        $state.Tree.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $bmp.Width, $bmp.Height)))
+        $bmp.Dispose()
+        $saved = Import-PSTermProfiles -Root $sandbox
+        Assert-Equal 1 @(Get-PSTermSeparators -Store $saved).Count 'the separator was not saved'
+        Invoke-PSTermRemoveSeparator -State $state -Id ([string]$state.Tree.SelectedNode.Tag).Substring(2)
+        Assert-Equal 'c-sw,a-sw,b-sw' (& $order 'Site')
     }
 
     Test-Case 'dropping a connection on Pinned pins it' {
