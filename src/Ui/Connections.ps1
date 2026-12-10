@@ -149,10 +149,12 @@ function New-PSTermSessionTab {
 
     # In the split view a click into a pane makes its tab the selected one, so the commands act on it.
     # The click, not the focus: Windows moves the focus to a neighbour when a terminal is closed.
+    # Its pane becomes the active one first, so the tab stays where it is (an active empty pane would take it).
     $terminal.Add_MouseDown({
-        if ($State.TabStrip.SelectedItem -ne $tab.Item -and $State.Tabs.Contains($tab)) {
-            $State.TabStrip.SelectedIndex = $State.TabStrip.IndexOf($tab.Item)
-        }
+        if (-not $State.Tabs.Contains($tab)) { return }
+        $pane = $State.PaneHost.IndexOfPane($terminal)
+        if ($pane -ge 0 -and $State.PaneHost.ActivePane -ne $pane) { $State.PaneHost.ActivePane = $pane }
+        if ($State.TabStrip.SelectedItem -ne $tab.Item) { $State.TabStrip.SelectedIndex = $State.TabStrip.IndexOf($tab.Item) }
     }.GetNewClosure())
 
     # Input, resize and the other handlers belong to the terminal, not to one

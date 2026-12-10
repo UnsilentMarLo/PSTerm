@@ -797,7 +797,8 @@ namespace PSTerm.Render
             get { return _fixedColumns; }
             set
             {
-                int v = Math.Max(0, Math.Min(1000, value));
+                // 500 columns is already 8000 pixels and more on a scaled display, all of it in one back buffer.
+                int v = Math.Max(0, Math.Min(500, value));
                 if (v == _fixedColumns) return;
                 _fixedColumns = v;
                 _hOffset = 0;

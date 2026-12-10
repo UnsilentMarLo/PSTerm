@@ -597,7 +597,11 @@ function Read-PSTermPuttyRegFile {
     # regedit writes UTF-16 with a byte order mark; REGEDIT4 files are ANSI.
     $text = if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2) }
         elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { [System.Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3) }
-        else { [System.Text.Encoding]::Default.GetString($bytes) }
+        else {
+            # ANSI is the Windows code page, not .NET's Default, which is UTF-8 on PowerShell 7.
+            $ansi = try { [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage) } catch { [System.Text.Encoding]::GetEncoding(28591) }
+            $ansi.GetString($bytes)
+        }
     if ($text -notmatch '^\s*(Windows Registry Editor Version 5\.00|REGEDIT4)') { throw 'This is not a registry file (.reg) exported by regedit.' }
 
     $sessions = New-Object System.Collections.Generic.List[object]
@@ -623,7 +627,7 @@ function Read-PSTermPuttyRegFile {
             $name = $Matches['name'] -replace '\\(.)', '$1'
             $value = $Matches['value']
             if ($value -match '^"(?<s>(?:[^"\\]|\\.)*)"$') { $current.Values[$name] = $Matches['s'] -replace '\\(.)', '$1' }
-            elseif ($value -match '^dword:(?<d>[0-9a-fA-F]{1,8})$') { $current.Values[$name] = [int][Convert]::ToUInt32($Matches['d'], 16) }
+            elseif ($value -match '^dword:(?<d>[0-9a-fA-F]{1,8})$') { $current.Values[$name] = [BitConverter]::ToInt32([BitConverter]::GetBytes([Convert]::ToUInt32($Matches['d'], 16)), 0) }
         }
     }
     $sessions.ToArray()

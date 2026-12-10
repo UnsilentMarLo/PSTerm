@@ -135,7 +135,12 @@ function Rename-PSTermFolder {
     }
 
     [void](Add-PSTermFolder -Store $Store -Path $OldPath)
-    foreach ($f in @($Store.folders)) { $f.path = & $remap ([string]$f.path) }
+    # A folder that moves to another parent comes last there until it is placed.
+    $moved = (Get-PSTermParentFolder -Path $OldPath) -ne (Get-PSTermParentFolder -Path $NewPath)
+    foreach ($f in @($Store.folders)) {
+        if ($moved -and [string]$f.path -eq $OldPath -and $f.PSObject.Properties['order']) { $f.order = $null }
+        $f.path = & $remap ([string]$f.path)
+    }
     foreach ($p in @($Store.profiles)) { if ($p.folder) { $p.folder = & $remap ([string]$p.folder) } }
     foreach ($s in @(Get-PSTermSeparators -Store $Store)) { if ($s.folder) { $s.folder = & $remap ([string]$s.folder) } }
     if ($NewPath) { [void](Add-PSTermFolder -Store $Store -Path $NewPath) }
@@ -181,15 +186,31 @@ function Remove-PSTermFolder {
         $Store.pinned = @(@($Store.pinned) | Where-Object { $deleted -notcontains $_ })
     }
     else {
+        $up = { param([string]$p) Join-PSTermFolderPath -Segments @($parent, $p.Substring($Path.Length).TrimStart('/')) }
         foreach ($p in @($Store.profiles)) {
             if (& $inside ([string]$p.folder)) {
-                $rest = ([string]$p.folder).Substring($Path.Length).TrimStart('/')
-                $p.folder = Join-PSTermFolderPath -Segments @($parent, $rest)
+                # Straight in the deleted folder: into the parent, where its old place number means nothing.
+                if ([string]$p.folder -eq $Path -and $p.PSObject.Properties['order']) { $p.order = $null }
+                $p.folder = & $up ([string]$p.folder)
             }
         }
+        # Its subfolders move up with their settings and separators, unless the parent has a folder of that
+        # name already: that one stays, and the connections simply join it.
+        $taken = @{}
+        foreach ($f in @($Store.folders)) { if ($f -and -not (& $inside ([string]$f.path))) { $taken[([string]$f.path).ToLowerInvariant()] = $true } }
+        foreach ($f in @($Store.folders)) {
+            if (-not $f -or -not (Test-PSTermPathBelow -Path ([string]$f.path) -Parent $Path)) { continue }
+            $target = & $up ([string]$f.path)
+            if ($taken.ContainsKey($target.ToLowerInvariant())) { continue }
+            if ((Get-PSTermParentFolder -Path ([string]$f.path)) -eq $Path -and $f.PSObject.Properties['order']) { $f.order = $null }
+            $f.path = $target
+            $taken[$target.ToLowerInvariant()] = $true
+        }
+        foreach ($s in @(Get-PSTermSeparators -Store $Store)) { if ($s.folder -and (Test-PSTermPathBelow -Path ([string]$s.folder) -Parent $Path)) { $s.folder = & $up ([string]$s.folder) } }
     }
 
-    $Store.folders = @(@($Store.folders) | Where-Object { -not (& $inside ([string]$_.path)) })
+    # The folder itself, and whatever below it did not move up.
+    $Store.folders = @(@($Store.folders) | Where-Object { $_ -and -not (& $inside ([string]$_.path)) })
     if ($Store.PSObject.Properties['separators']) { $Store.separators = @(Get-PSTermSeparators -Store $Store | Where-Object { -not (& $inside ([string]$_.folder)) }) }
     $deleted
 }
@@ -199,6 +220,8 @@ function Move-PSTermProfileToFolder {
     $profile = Get-PSTermProfileById -Store $Store -Id $Id
     if (-not $profile) { return $false }
     $Path = Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path $Path)
+    # Its place number belongs to the folder it leaves: in the new one it comes last until it is placed.
+    if ([string]$profile.folder -ne $Path -and $profile.PSObject.Properties['order']) { $profile.order = $null }
     $profile.folder = $Path
     if ($Path) { [void](Add-PSTermFolder -Store $Store -Path $Path) }
     $true
@@ -269,7 +292,8 @@ function New-PSTermProfileInFolder {
         foreach ($section in 'terminal', 'logging', 'autoEnable') {
             foreach ($prop in $copy.$section.PSObject.Properties) {
                 # Colours and highlighting are not copied: they follow the folder (Get-PSTermTerminalLook).
-                if ($section -eq 'terminal' -and $prop.Name -in @('theme', 'scheme', 'foreground', 'background', 'cursor', 'highlight')) { continue }
+                # The width too: Fit or a number set on the folder later reaches the connections in it.
+                if ($section -eq 'terminal' -and $prop.Name -in @('theme', 'scheme', 'foreground', 'background', 'cursor', 'highlight', 'columns')) { continue }
                 $profile.$section.($prop.Name) = $prop.Value
             }
         }
@@ -290,7 +314,7 @@ function ConvertTo-PSTermColumns {
     <# A width as written in a connection or the settings ('Fit', '132', ...) as a number of columns; 0 = fit the window. #>
     param([string]$Text)
     $n = 0
-    if ([int]::TryParse(([string]$Text).Trim(), [ref]$n) -and $n -ge 20 -and $n -le 1000) { return $n }
+    if ([int]::TryParse(([string]$Text).Trim(), [ref]$n) -and $n -ge 20 -and $n -le 500) { return $n }
     0
 }
 
@@ -392,7 +416,8 @@ function Get-PSTermConnectProfile {
     $trust = $Profile.type -eq 'SSH' -and -not $Profile.ssh.autoAcceptHostKey -and (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile)
     $hostText = switch ($Profile.type) { 'SSH' { [string]$Profile.ssh.host } 'Telnet' { [string]$Profile.telnet.host } default { '' } }
     $full = $hostText
-    if ($hostText) {
+    # A name ssh_config knows as a Host is ssh's to resolve: with a domain added, its settings would not apply.
+    if ($hostText -and -not ($Profile.type -eq 'SSH' -and (Test-PSTermSshConfigAlias -Name $hostText))) {
         $domain = (Get-PSTermDnsDomain -Store $Store -Profile $Profile -Settings $Settings).Domain
         $full = Get-PSTermDnsQueryName -Name $hostText -Domain $domain
     }
@@ -401,6 +426,29 @@ function Get-PSTermConnectProfile {
     if ($trust) { $copy.ssh.autoAcceptHostKey = $true }
     if ($full -ne $hostText) { if ($copy.type -eq 'SSH') { $copy.ssh.host = $full } else { $copy.telnet.host = $full } }
     $copy
+}
+
+function Test-PSTermSshConfigAlias {
+    <# True when ~/.ssh/config has a Host line with exactly this name (read again only when the file changes). #>
+    param([string]$Name)
+    $path = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.ssh\config'
+    if (-not $Name -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+    $stamp = (Get-Item -LiteralPath $path).LastWriteTimeUtc.Ticks
+    if (-not (Test-Path variable:script:PSTermSshAliases) -or $script:PSTermSshAliases.Stamp -ne $stamp) {
+        $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        try {
+            foreach ($line in [System.IO.File]::ReadAllLines($path)) {
+                if ($line -notmatch '^\s*Host(\s*=\s*|\s+)(?<names>.+)$') { continue }
+                foreach ($token in ($Matches['names'] -split '\s+')) {
+                    $alias = $token.Trim('"')
+                    if ($alias -and $alias -notmatch '[*?!]') { [void]$names.Add($alias) }
+                }
+            }
+        }
+        catch { }
+        $script:PSTermSshAliases = @{ Stamp = $stamp; Names = $names }
+    }
+    $script:PSTermSshAliases.Names.Contains($Name)
 }
 
 function Get-PSTermDnsDomain {
@@ -463,7 +511,7 @@ function Get-PSTermDnsQueryName {
     <# A short host name with the domain added ("sw1" + "site.example"); an address, a name with a dot, or no domain: as it is. #>
     param([string]$Name, [string]$Domain)
     $Name = ([string]$Name).Trim()
-    if (-not $Name -or -not $Domain -or $Name.Contains('.') -or $Name.Contains(':') -or [PSTerm.Automation.NameLookup]::LooksLikeAddress($Name)) { return $Name }
+    if (-not $Name -or -not $Domain -or $Name.Contains('.') -or $Name.Contains(':') -or $Name -eq 'localhost' -or [PSTerm.Automation.NameLookup]::LooksLikeAddress($Name)) { return $Name }
     "$Name.$($Domain.Trim().Trim('.'))"
 }
 
@@ -936,6 +984,9 @@ function Protect-PSTermImportedProfile {
     $Profile.loginCredentialId = ''
     if ($Profile.ssh.PSObject.Properties['passphraseCredentialId'] -and $Profile.ssh.passphraseCredentialId) { & $note 'stored password references'; $Profile.ssh.passphraseCredentialId = '' }
 
+    # A domain would quietly send every short host name somewhere else (sw1 -> sw1.their.example).
+    if ($Profile.PSObject.Properties['dnsDomain'] -and ([string]$Profile.dnsDomain).Trim()) { & $note 'DNS domains'; $Profile.dnsDomain = '' }
+
     if ($Profile.shell.commandLine) { & $note 'shell command lines'; $Profile.shell.commandLine = '' }
     if ($Profile.shell.workingDirectory -match '^\s*[\\/]{2}') { & $note 'network paths'; $Profile.shell.workingDirectory = '' }
 
@@ -991,6 +1042,7 @@ function Merge-PSTermImportedSessions {
     )
 
     foreach ($record in @($Folders)) {
+        if (-not $record -or -not $record.PSObject.Properties['path']) { continue }
         $existing = Add-PSTermFolder -Store $Store -Path ([string]$record.path)
         # Defaults from the file never replace ones that are already set up here.
         if ($existing -and -not $existing.defaults -and $record.defaults) { $existing.defaults = $record.defaults }

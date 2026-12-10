@@ -385,6 +385,14 @@ namespace PSTerm.Render
             if (_drag != 0) { _drag = 0; Capture = false; }
         }
 
+        // A message box or another window taking the mouse ends a drag: without this the gap followed the
+        // pointer afterwards with no button held.
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            _drag = 0;
+        }
+
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);

@@ -665,6 +665,43 @@ try {
         }
     }
 
+    Test-Case 'with an empty pane active, a click into a terminal leaves it in its pane; clicking the selected tab moves it there' {
+        $made = New-Object System.Collections.ArrayList
+        foreach ($n in 1..2) {
+            $p = Add-TestProfile "few$n" ''
+            $p.type = 'Shell'; $p.shell.commandLine = 'cmd.exe'
+            [void]$made.Add((New-PSTermSessionTab -State $state -Profile $p))
+            Pump 150
+        }
+        try {
+            $ph = $state.PaneHost
+            Set-PSTermPaneLayout -State $state -Layout Grid -NoSave
+            Pump 200
+            $first = $made[0]; $second = $made[1]
+            $firstPane = $ph.IndexOfPane($first.Control)
+            $ph.ActivePane = 3
+            $click = [System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 1, 10, 10, 0)
+            [PSTerm.Render.TerminalControl].GetMethod('OnMouseDown', [System.Reflection.BindingFlags]'NonPublic, Instance').Invoke($first.Control, @($click))
+            Pump 100
+            Assert-Equal $firstPane $ph.IndexOfPane($first.Control) 'the clicked terminal jumped to the empty pane'
+            Assert-Equal $firstPane $ph.ActivePane 'the pane clicked into is not the active one'
+
+            # The selected tab clicked in the tab row goes to the active empty pane.
+            $ph.ActivePane = 3
+            $state.TabStrip.Refresh()
+            $tabBounds = [System.Drawing.Rectangle]$first.Item.GetType().GetField('Bounds', [System.Reflection.BindingFlags]'NonPublic, Instance').GetValue($first.Item)
+            $state.TabStrip.GetType().GetMethod('OnMouseDown', [System.Reflection.BindingFlags]'NonPublic, Instance').Invoke($state.TabStrip, @(
+                    [System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 1, ($tabBounds.Left + 30), [int]($state.TabStrip.Height / 2), 0)))
+            Pump 100
+            Assert-Equal 3 $ph.IndexOfPane($first.Control) 'the selected tab did not move to the empty pane'
+        }
+        finally {
+            Set-PSTermPaneLayout -State $state -Layout Single -NoSave
+            while ($state.TabStrip.Count) { Close-PSTermTab -State $state -Index 0 -Force }
+            Pump 100
+        }
+    }
+
     Test-Case 'the toolbar enables only what the current tab can do' {
         Update-PSTermStatus -State $state
         Assert-True (-not $state.Ribbon.Find('paste').Enabled) 'paste is enabled with no tab'

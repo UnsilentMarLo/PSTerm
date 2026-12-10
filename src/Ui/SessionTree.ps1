@@ -477,6 +477,8 @@ function Show-PSTermArrangedByHand {
 function Invoke-PSTermMoveEntry {
     <# Move the connection, folder or separator one place up (-1) or down (1): Alt+Up and Alt+Down, or the menu. #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Kind, [Parameter(Mandatory)][string]$Value, [int]$Delta)
+    # While searching, the neighbours in the folder may be hidden: a move would swap with one nobody sees.
+    if ($State.TreeFilter) { Set-PSTermStatusMessage -State $State -Message 'Clear the search to move connections and folders up or down.'; return }
     $result = Move-PSTermEntry -Store $State.Store -Kind $Kind -Value $Value -Delta $Delta
     if (-not $result) { return }
     Save-PSTermProfiles -Root $State.Root -Store $State.Store

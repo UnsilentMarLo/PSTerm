@@ -109,6 +109,8 @@ namespace PSTerm.Render
 
         public event EventHandler<TabStripEventArgs> SelectedChanged;
         public event EventHandler<TabStripEventArgs> CloseRequested;
+        /// <summary>A click on the tab that is selected already (the split view puts it in the active pane).</summary>
+        public event EventHandler<TabStripEventArgs> SelectedTabClicked;
         public event EventHandler NewTabRequested;
         /// <summary>Right-click on a tab (Index) or on empty strip (Index -1).</summary>
         public event EventHandler<TabStripMenuEventArgs> ContextRequested;
@@ -611,7 +613,16 @@ namespace PSTerm.Render
                 return;
             }
 
-            if (e.Button == MouseButtons.Left) SelectedIndex = index;
+            if (e.Button == MouseButtons.Left)
+            {
+                bool again = index == _selectedIndex;
+                SelectedIndex = index;
+                if (again)
+                {
+                    EventHandler<TabStripEventArgs> clicked = SelectedTabClicked;
+                    if (clicked != null) clicked(this, new TabStripEventArgs(_items[index], index));
+                }
+            }
         }
 
         private void RaiseClose(int index)

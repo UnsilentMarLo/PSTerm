@@ -1590,6 +1590,104 @@ Test-Case 'an unreadable credential file is copied aside before it can be overwr
 }
 
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'SnippetScriptTests.ps1')
+
+    Write-Host "`nFound in the audit" -ForegroundColor Yellow
+
+    Test-Case 'a session file with no folders imports; a DNS domain in it is not taken over' {
+        $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+        $p = New-PSTermProfile -Name 'sw1'; $p.ssh.host = 'sw1'
+        Assert-Equal 1 (Merge-PSTermImportedSessions -Store $store -Profiles @($p) -Folders $null)
+        $left = [ordered]@{}
+        $q = New-PSTermProfile -Name 'sw2'; $q.dnsDomain = 'their.example'
+        Protect-PSTermImportedProfile -Profile $q -Left $left
+        Assert-Equal '' $q.dnsDomain
+        Assert-True ($left.Contains('DNS domains')) 'the dropped domain was not reported'
+    }
+
+    Test-Case 'a .reg dword with the top bit set is read, not the end of the import' {
+        $file = Join-Path $sandbox 'big-dword.reg'
+        $text = "Windows Registry Editor Version 5.00`r`n`r`n[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\sw1]`r`n" +
+            "`"HostName`"=`"192.0.2.1`"`r`n`"PortNumber`"=dword:00000016`r`n`"SomethingNew`"=dword:ffffffff`r`n"
+        [IO.File]::WriteAllText($file, $text, [Text.Encoding]::Unicode)
+        $sessions = @(Read-PSTermPuttyRegFile -Path $file)
+        Assert-Equal 1 $sessions.Count
+        Assert-Equal 22 $sessions[0].Values['PortNumber']
+        Assert-Equal -1 $sessions[0].Values['SomethingNew']
+    }
+
+    Test-Case 'no DNS domain is added to localhost, to an address or to a name with a dot' {
+        Assert-Equal 'localhost' (Get-PSTermDnsQueryName -Name 'localhost' -Domain 'site.example')
+        Assert-Equal '192.0.2.1' (Get-PSTermDnsQueryName -Name '192.0.2.1' -Domain 'site.example')
+        Assert-Equal 'sw1.other.example' (Get-PSTermDnsQueryName -Name 'sw1.other.example' -Domain 'site.example')
+        Assert-Equal 'sw1.site.example' (Get-PSTermDnsQueryName -Name 'sw1' -Domain 'site.example')
+    }
+
+    Test-Case 'a new connection follows its folder''s width instead of copying it' {
+        $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+        $record = Add-PSTermFolder -Store $store -Path 'Core'
+        $record.defaults = New-PSTermProfile
+        $record.defaults.terminal.columns = '200'
+        $p = New-PSTermProfileInFolder -Store $store -Folder 'Core'
+        Assert-Equal '' ([string]$p.terminal.columns)
+        Assert-Equal 0 (ConvertTo-PSTermColumns -Text '1000') 'wider than 500 columns is refused'
+        Assert-Equal 500 (ConvertTo-PSTermColumns -Text '500')
+    }
+
+    Test-Case 'Ctrl+Alt with a letter, digit or sign is refused for a command (AltGr types those)' {
+        foreach ($k in 'Q', 'D7', 'D0', 'Oem102', 'OemMinus') {
+            Assert-True ([bool](Test-PSTermKeysAllowed -Keys ([System.Windows.Forms.Keys]"Control, Alt, $k"))) "Ctrl+Alt+$k was allowed"
+        }
+        Assert-Equal '' (Test-PSTermKeysAllowed -Keys ([System.Windows.Forms.Keys]'Control, Alt, F5'))
+        Assert-Equal '' (Test-PSTermKeysAllowed -Keys ([System.Windows.Forms.Keys]'Control, Alt, Right'))
+        Assert-Equal '' (Test-PSTermKeysAllowed -Keys ([System.Windows.Forms.Keys]'Control, Shift, K'))
+    }
+
+    Test-Case 'an entry moved to another folder comes last there; a deleted folder''s subfolders keep settings and lines' {
+        $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @(); separators = @() }
+        $a = New-PSTermProfile -Name 'a'; $a.folder = 'Old'; $a | Add-Member -NotePropertyName order -NotePropertyValue 0 -Force
+        $b = New-PSTermProfile -Name 'b'; $b.folder = 'Old/Sub'; $b | Add-Member -NotePropertyName order -NotePropertyValue 1 -Force
+        $store.profiles = @($a, $b)
+        foreach ($f in 'Old', 'Old/Sub', 'Other') { [void](Add-PSTermFolder -Store $store -Path $f) }
+        $sub = Get-PSTermFolderRecord -Store $store -Path 'Old/Sub'
+        $sub.defaults = New-PSTermProfile; $sub.defaults.ssh.user = 'ops'
+        $line = Add-PSTermSeparator -Store $store -Folder 'Old/Sub' -Label 'spare'
+
+        [void](Move-PSTermProfileToFolder -Store $store -Id $a.id -Path 'Other')
+        Assert-True ($null -eq $a.order) 'the old place number came along'
+        [void](Move-PSTermProfileToFolder -Store $store -Id $a.id -Path 'Old')
+
+        [void](Remove-PSTermFolder -Store $store -Path 'Old')
+        Assert-Equal '' ([string]$a.folder)
+        Assert-True ($null -eq $a.order) 'a connection moved up kept its place number'
+        Assert-Equal 'Sub' ([string]$b.folder)
+        Assert-Equal 1 ([int]$b.order) 'a connection in a subfolder lost its place'
+        $moved = Get-PSTermFolderRecord -Store $store -Path 'Sub'
+        Assert-True ($moved -and $moved.defaults -and $moved.defaults.ssh.user -eq 'ops') 'the subfolder lost its settings'
+        Assert-Equal 'Sub' ([string]$line.folder)
+        Assert-Equal 1 @(Get-PSTermSeparators -Store $store).Count 'the subfolder''s separator was dropped'
+        Assert-True (-not (Get-PSTermFolderRecord -Store $store -Path 'Old')) 'the deleted folder is still there'
+    }
+
+    Test-Case 'a profile list with a character .NET refuses in paths does not stop PSTerm, and is kept before it is replaced' {
+        $r = Join-Path $sandbox 'badlist'; New-Item -ItemType Directory -Path $r -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $r 'profile-folders.json'), '[ { "name": "Team", "folder": "\\\\nas\\psterm|team" } ]')
+        $list = @(Get-PSTermProfileList -Root $r -WarningAction SilentlyContinue)
+        Assert-Equal 2 $list.Count
+        [IO.File]::WriteAllText((Join-Path $r 'profile-folders.json'), '[ { broken')
+        Save-PSTermProfileList -Root $r -List @([pscustomobject]@{ Name = 'Lab'; Folder = 'Lab' })
+        Assert-True (@(Get-ChildItem -LiteralPath $r -Filter 'profile-folders.json.corrupt-*').Count -ge 1) 'the unreadable list was not kept'
+    }
+
+    Test-Case 'a background session (plugin, rollout) connects to the same full host name as a tab' {
+        $r = Join-Path $sandbox 'dnsdevice'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+        $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+        $record = Add-PSTermFolder -Store $store -Path 'Site A'
+        $record.defaults = New-PSTermProfile; $record.defaults.dnsDomain = 'a.example'
+        $p = New-PSTermProfile -Name 'sw1'; $p.ssh.host = 'sw1'; $p.ssh.user = 'ops'; $p.folder = 'Site A'
+        $store.profiles = @($p)
+        $login = Resolve-PSTermDeviceLogin -Profile $p -Store $store -Root $r
+        Assert-Equal 'sw1.a.example' $login.HostName
+    }
 }
 finally {
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue

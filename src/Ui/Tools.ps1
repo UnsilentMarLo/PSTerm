@@ -1349,8 +1349,9 @@ function Invoke-PSTermImportSessions {
         if (-not $target) { return }
         Set-PSTermImportFolder -Profiles $imported.Profiles -To $target.Folder -Flatten:$target.Flatten
         # The file's folders (with their settings) move along, or go when everything is put into one folder.
-        $folders = $(if ($target.Flatten) { @() } else {
-                @(foreach ($record in $folders) { $record.path = Join-PSTermFolderPath -Segments (@(Split-PSTermFolderPath -Path $target.Folder) + @(Split-PSTermFolderPath -Path ([string]$record.path))); $record }) })
+        # Assigned in each branch: $(...) turns an empty list into $null, which the merge then read as a folder.
+        if ($target.Flatten) { $folders = @() }
+        else { $folders = @(foreach ($record in $folders) { $record.path = Join-PSTermFolderPath -Segments (@(Split-PSTermFolderPath -Path $target.Folder) + @(Split-PSTermFolderPath -Path ([string]$record.path))); $record }) }
     }
     $added = Merge-PSTermImportedSessions -Store $State.Store -Profiles $imported.Profiles -Folders $folders
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
@@ -1548,6 +1549,10 @@ function Switch-PSTermProfileFolder {
     $State.Collapsed.Clear()
     foreach ($tag in @($settings.collapsedFolders)) { if ($tag) { $State.Collapsed[[string]$tag] = $true } }
     $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
+    # The keys and the split view of the profile switched to, not the one left.
+    $State.KeyMap = $null
+    $layout = $(if ([string]$settings.paneLayout -in @('Columns', 'Rows', 'Grid')) { [string]$settings.paneLayout } else { 'Single' })
+    if ($State.PSObject.Properties['PaneHost'] -and $State.PaneHost -and [string]$State.PaneHost.PaneLayout -ne $layout) { Set-PSTermPaneLayout -State $State -Layout $layout -NoSave }
     Apply-PSTermTheme -State $State
     Update-PSTermTree -State $State
     Update-PSTermHighlights -State $State
@@ -1852,7 +1857,7 @@ function Show-PSTermSettings {
         -Tip 'Puts the selected text on the clipboard when you let go of the mouse button, without Ctrl+C.'
     $widthChoices = @('Fit the window', '80', '132', '160', '200', '250')
     $columns = Add-PSTermField $terminal 'Width (columns)' (New-PSTermComboField -Items $widthChoices -Value $(if ((ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) -gt 0) { [string](ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) } else { 'Fit the window' }) -Editable) $theme -Tips $shell.Tips `
-        -Tip 'How many columns the device is told the terminal has, for connections and folders that set none. Fit the window: as many as fit, changing with the window. A number (20 to 1000) keeps long lines from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways.'
+        -Tip 'How many columns the device is told the terminal has, for connections and folders that set none. Fit the window: as many as fit, changing with the window. A number (20 to 500) keeps long lines from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways.'
 
     # Every colour box on both colour pages, by its settings key.
     $rows = [ordered]@{}

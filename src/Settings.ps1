@@ -95,7 +95,7 @@ function Get-PSTermProfileList {
             $data = [System.IO.File]::ReadAllText($path) | ConvertFrom-Json
             foreach ($entry in @($data)) {
                 if ($entry -and $entry.PSObject.Properties['folder'] -and ([string]$entry.folder).Trim()) {
-                    $name = $(if ($entry.PSObject.Properties['name'] -and ([string]$entry.name).Trim()) { ([string]$entry.name).Trim() } else { Split-Path -Leaf ([string]$entry.folder) })
+                    $name = $(if ($entry.PSObject.Properties['name'] -and ([string]$entry.name).Trim()) { ([string]$entry.name).Trim() } else { @(([string]$entry.folder).Trim().TrimEnd('\', '/') -split '[\\/]')[-1] })
                     [void]$list.Add([pscustomobject]@{ Name = $name; Folder = ([string]$entry.folder).Trim() })
                 }
             }
@@ -119,7 +119,10 @@ function Resolve-PSTermProfileFolderText {
     param([Parameter(Mandatory)][string]$Root, [AllowEmptyString()][string]$Folder)
     $text = $Folder.Trim().Trim('"')
     if (-not $text) { return [System.IO.Path]::Combine($Root, 'Profiles') }
-    [System.IO.Path]::Combine($Root, [System.Environment]::ExpandEnvironmentVariables($text))
+    $expanded = [System.Environment]::ExpandEnvironmentVariables($text)
+    # A character Windows PowerShell's .NET refuses in a path (| < > "), from a hand-edited list: kept as text,
+    # so it matches nothing instead of stopping PSTerm from starting.
+    try { [System.IO.Path]::Combine($Root, $expanded) } catch { $expanded }
 }
 
 function Save-PSTermProfileList {
@@ -134,6 +137,11 @@ function Save-PSTermProfileList {
             [pscustomobject]@{ name = [string]$entry.Name; folder = ([string]$entry.Folder).Trim() }
         })
     $path = [System.IO.Path]::Combine($Root, 'profile-folders.json')
+    # A list that cannot be read (a typo made by hand) was read as Default alone: keep a copy before it is replaced.
+    if ([System.IO.File]::Exists($path)) {
+        try { [void]([System.IO.File]::ReadAllText($path) | ConvertFrom-Json -ErrorAction Stop) }
+        catch { [void](Keep-PSTermUnreadableFile -Path $path) }
+    }
     [System.IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($entries) -Depth 3), (New-Object System.Text.UTF8Encoding($false)))
 }
 
@@ -315,6 +323,16 @@ function Test-PSTermKeysAllowed {
     if ($mods -eq $ctrlShift -and $code -in @([System.Windows.Forms.Keys]::C, [System.Windows.Forms.Keys]::V)) { return 'Ctrl+Shift+C and V copy and paste in the terminal' }
     if ($mods -eq $ctrlShift -and $code -ge [System.Windows.Forms.Keys]::D1 -and $code -le [System.Windows.Forms.Keys]::D9) { return 'Ctrl+Shift+1 to 9 go to a tab' }
     if ($mods -eq [System.Windows.Forms.Keys]::Alt -and $code -eq [System.Windows.Forms.Keys]::F4) { return 'Alt+F4 closes the window' }
+    # AltGr arrives as Ctrl+Alt: on many keyboards Ctrl+Alt with a letter, a digit or a punctuation key types
+    # @ { [ ] } \ | or the euro sign, which the terminal must get.
+    $ctrlAlt = [System.Windows.Forms.Keys]::Control -bor [System.Windows.Forms.Keys]::Alt
+    if (($mods -band $ctrlAlt) -eq $ctrlAlt) {
+        $types = ($code -ge [System.Windows.Forms.Keys]::A -and $code -le [System.Windows.Forms.Keys]::Z) -or
+            ($code -ge [System.Windows.Forms.Keys]::D0 -and $code -le [System.Windows.Forms.Keys]::D9) -or
+            ($code -ge [System.Windows.Forms.Keys]::Oem1 -and $code -le [System.Windows.Forms.Keys]::Oem102) -or
+            $code -in @([System.Windows.Forms.Keys]::Oemplus, [System.Windows.Forms.Keys]::Oemcomma, [System.Windows.Forms.Keys]::OemMinus, [System.Windows.Forms.Keys]::OemPeriod)
+        if ($types) { return 'Ctrl+Alt with a letter, digit or sign is AltGr, which types characters such as @ and |' }
+    }
     ''
 }
 

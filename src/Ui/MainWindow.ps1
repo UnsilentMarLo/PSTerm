@@ -430,6 +430,12 @@ function New-PSTermMainWindow {
         Show-PSTermTabContent -State $state
     }.GetNewClosure())
 
+    # The selected tab clicked again: in the split view it goes to the active pane, when that one is empty.
+    $tabs.Add_SelectedTabClicked({
+        param($sender, $e)
+        Show-PSTermTabContent -State $state
+    }.GetNewClosure())
+
     $tabs.Add_CloseRequested({
         param($sender, $e)
         Close-PSTermTab -State $state -Index $e.Index

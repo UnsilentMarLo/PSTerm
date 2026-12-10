@@ -243,7 +243,12 @@ function Install-PSTermUpdate {
     $replaced = New-Object System.Collections.Generic.List[string]
     $created = New-Object System.Collections.Generic.List[string]
     # From here on it is all or nothing: a cancel is no longer listened to.
-    if ($Progress) { $Progress.Step = 'Install'; $Progress.Done = 0L; $Progress.Total = [long]$files.Count }
+    if ($Progress) {
+        $Progress.Step = 'Install'
+        # A cancel pressed before this point is still honoured; nothing has been changed yet.
+        if ($Progress.Cancel) { throw 'Cancelled.' }
+        $Progress.Done = 0L; $Progress.Total = [long]$files.Count
+    }
     try {
         foreach ($name in $files) {
             if ($Progress) { $Progress.Done++ }

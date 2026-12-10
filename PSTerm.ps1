@@ -71,10 +71,25 @@ if ([string]::IsNullOrWhiteSpace($Root)) { $Root = (Get-Location).Path }
 # PowerShell asks about each one it loads ("Do you want to run ...?"). The question for this file has been
 # answered by now, so the mark is taken off PSTerm's own files, as Unblock-PSTerm.ps1 does, and nothing is
 # asked again. Only when this file still carries the mark, and only in a folder that holds PSTerm.
+# This file first: where the mark cannot be removed (a share that is read-only for this user) the rest is not
+# tried on every start. Linked folders (junctions) are not followed, so nothing outside PSTerm's folder is touched.
 try {
+    $self = Join-Path $Root 'PSTerm.ps1'
     if ((Test-Path -LiteralPath (Join-Path $Root 'src\version.txt')) -and
-        (Get-Item -LiteralPath (Join-Path $Root 'PSTerm.ps1') -Stream 'Zone.Identifier' -ErrorAction SilentlyContinue)) {
-        Get-ChildItem -LiteralPath $Root -Recurse -File -Force -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+        (Get-Item -LiteralPath $self -Stream 'Zone.Identifier' -ErrorAction SilentlyContinue)) {
+        Unblock-File -LiteralPath $self -ErrorAction SilentlyContinue
+        if (-not (Get-Item -LiteralPath $self -Stream 'Zone.Identifier' -ErrorAction SilentlyContinue)) {
+            $folders = New-Object System.Collections.Generic.Queue[string]
+            $folders.Enqueue($Root)
+            while ($folders.Count) {
+                $folder = $folders.Dequeue()
+                foreach ($item in @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue)) {
+                    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+                    if ($item.PSIsContainer) { $folders.Enqueue($item.FullName) }
+                    else { Unblock-File -LiteralPath $item.FullName -ErrorAction SilentlyContinue }
+                }
+            }
+        }
     }
 }
 catch { }
