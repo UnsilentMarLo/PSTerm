@@ -159,7 +159,7 @@ namespace PSTerm
         private void TellLoggerTheScreenHeight(int rows)
         {
             SessionLogger logger = _logger;
-            if (logger != null && _backend is PSTerm.Backends.ConPtyBackend) logger.ScreenRows = rows;
+            if (logger != null && _backend is PSTerm.Backends.IScreenAddressedOutput) logger.ScreenRows = rows;
         }
 
         // =====================================================================
@@ -689,6 +689,10 @@ namespace PSTerm
             _backend.Closed -= OnBackendClosed;
             _backend.Status -= OnBackendStatus;
             _term.TitleChanged -= OnTitle;
+            // A transfer still running ends now: its backend is about to go, and the closed event that would
+            // have ended it is no longer heard. Without this it waited out its timeout on a dead line.
+            PSTerm.Transfer.QueueLink transfer = _transferLink;
+            if (transfer != null) transfer.Close();
             return true;
         }
 

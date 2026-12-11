@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The platform-independent half of src/Core, compiled from where it lives so the Windows
+    build (Bootstrap.ps1, Add-Type) and this one always use the same files. LangVersion 5
+    holds these sources to the rule Windows PowerShell 5.1 imposes on them.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>5</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>PSTerm.Core</AssemblyName>
+    <RootNamespace>PSTerm</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <CoreSrc>$(MSBuildThisFileDirectory)../../src/Core/</CoreSrc>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(CoreSrc)**/*.cs" Exclude="$(CoreSrc)Render/**;$(CoreSrc)Interop/**;$(CoreSrc)Backends/ConPtyBackend.cs;$(CoreSrc)Automation/HostKeyProbe.cs" />
+    <!-- Colour resolution only: System.Drawing.Color is part of every .NET, unlike the rest of System.Drawing. -->
+    <Compile Include="$(CoreSrc)Render/Palette.cs" />
+    <!-- Keyword highlighting: regular expressions and colours, nothing Windows-only. -->
+    <Compile Include="$(CoreSrc)Render/Highlighter.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.IO.Ports" Version="10.0.0" />
+  </ItemGroup>
+</Project>

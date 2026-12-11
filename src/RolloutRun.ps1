@@ -53,7 +53,7 @@ function Write-PSTermRolloutAudit {
     $clean = (($Detail -replace "[\x00-\x1f\x7f]+", ' | ')).Trim()
     $Id = ($Id -replace "[\x00-\x1f\x7f]+", ' ')
     $Event = ($Event -replace "[\x00-\x1f\x7f]+", ' ')
-    $line = ("{0}`t{1}@{2}`t{3}`t{4}`t{5}" -f (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture), $env:USERNAME, $env:COMPUTERNAME, $Id, $Event, $clean) + "`r`n"
+    $line = ("{0}`t{1}@{2}`t{3}`t{4}`t{5}" -f (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture), [Environment]::UserName, [Environment]::MachineName, $Id, $Event, $clean) + "`r`n"
 
     $last = $null
     for ($try = 1; $try -le 4; $try++) {

@@ -1,0 +1,179 @@
+# PSTerm for macOS and Linux (preview)
+
+One app for the Mac and Linux, built with [Avalonia](https://avaloniaui.net) on .NET 10, over the same
+core as the Windows build: the VT emulator, Telnet, serial, session logging, the SSH argument rules, the
+paste filter and the box-drawing table are the files in `src/Core`, compiled unchanged.
+
+Unlike the Windows build, which uses only what ships with Windows, this is a compiled, self-contained
+app: it carries the .NET runtime, Avalonia (with Skia and HarfBuzz) and PowerShell 7.6, about 155 MB.
+A Mac or Linux machine has no in-box C# compiler or PowerShell to build on, so the Windows approach cannot
+carry over. The Windows build stays as it is.
+
+Plugins and rollouts run on PowerShell 7.6 (LTS) inside the app, on the Windows build's own scripts: `src/*.ps1`,
+`src/Plugins`, `src/Drivers` and `src/Templates` are copied into the app when it is built, and
+`PSTerm.Desktop/PowerShell/MacHost.ps1` replaces the few functions that reach Windows itself (how a
+device is connected to, where passwords are kept, where the settings are).
+
+What is specific to the Mac and Linux lives here:
+
+| | |
+|---|---|
+| `PSTerm.Core/` | Project that compiles the platform-independent files of `src/Core` in place (C# 5, as on Windows). |
+| `PSTerm.Desktop/` | The Avalonia app: terminal view, tabs, connection list and editor, menu bar. `Chrome/` draws the window the way the Windows build does (ribbon, tab strip, session tree, colours). `Platform.cs` holds what differs between the Mac and Linux. |
+| `PSTerm.Desktop/PowerShell/MacHost.ps1` | Laid over PSTerm's PowerShell in the app: connections through the app's own SSH, Telnet and serial code, passwords from the Keychain or keyring. |
+| `PSTerm.Desktop/Native/psterm_pty.c` | Pseudo-terminal helper (fork, controlling terminal, exec) used to run `ssh` and the login shell. |
+| `CoreCheck/` | Build check only: all of `src/Core`, WinForms included, against Windows references under C# 5. |
+| `build-app.sh` | Makes `dist/PSTerm.app` (run on a Mac). |
+| `build-linux.sh` | Makes `dist/PSTerm-linux-<arch>.tar.gz` (run on Linux). |
+
+## Build and run
+
+**Mac:** needs the .NET 10 SDK and the Xcode command line tools (`xcode-select --install`).
+
+```bash
+macos-linux/build-app.sh
+open macos-linux/dist/PSTerm.app
+```
+
+**Linux:** needs the .NET 10 SDK and a C compiler (`build-essential` or equivalent). Unpack the
+archive anywhere, run `PSTerm` in it, and `install-menu-entry.sh` once to add it to the application menu.
+
+```bash
+macos-linux/build-linux.sh
+```
+
+For development, `dotnet run --project macos-linux/PSTerm.Desktop`.
+
+GitHub Actions builds both on every push (`macos` and `linux` jobs) and keeps the results as artifacts.
+
+## Where things are kept
+
+`~/Library/Application Support/PSTerm` on the Mac, `~/.config/PSTerm` on Linux (or `$PSTERM_HOME`): `Profiles/profiles.json` is the same file
+the Windows build writes, so a store copied from a PC opens here; fields the Mac build does not use yet
+are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*).
+
+## What works
+
+- The window of the Windows build: the *Connect to* box with Connect and Menu, the ribbon, the session
+  list (Pinned, detected USB serial ports, folders in the order chosen for them on Windows, separators,
+  search, the New / Folder / Edit / Pin / Delete buttons), the tab strip with its state dots, activity
+  lights and mark colours, and the status bar. Dark and light, in the Windows colours (*Theme* in the
+  ribbon).
+- Tabs with SSH (the system's OpenSSH, with keys, agent, `~/.ssh/config`, jump hosts and the
+  legacy-algorithm switch), Telnet, serial (`/dev/cu.*`) and the local login shell.
+- The full emulator: colours, DEC line drawing, box drawing drawn to the cell, wide characters,
+  mouse reporting, bracketed paste, alternate screen.
+- Scrollback, selection (Option-drag for a rectangle), copy and paste with the multi-line paste check,
+  Ctrl+C that also sends Cisco's abort key while a command runs, Ctrl+6 as the abort key itself.
+- Saved passwords, kept in the Keychain on the Mac and in the Secret Service (GNOME Keyring,
+  KWallet, through `secret-tool`) on Linux, never in the connection file. They are typed at the
+  password prompt as on Windows, together with the Telnet user name, an SSH key's passphrase and
+  *enable* with its password. Saved logins and folder logins from a Windows connection file are
+  honoured; passwords saved on Windows without a master password (DPAPI) cannot be read here and are left alone.
+- Find in the scrollback (Cmd+F, Ctrl+Shift+F on Linux): Enter searches back towards older output,
+  Shift+Enter forwards; the match is selected.
+- Saved credentials (*Credentials* in the ribbon): manage the saved logins, or type one's user name
+  or password into the terminal. The same records as on Windows; their passwords live in the Keychain
+  or keyring.
+- Snippets (*Snippets* in the ribbon), the same `snippets.json` as on Windows: `{{variables}}` asked
+  for when used, `{{name}}` and `{{host}}` from the connection, a preview of exactly what is typed, a
+  warning for commands that can interrupt service (reload, erase, ...), and the `@wait`, `@timeout`,
+  `@sleep`, `@secret` and `@type` lines that make a snippet wait for the device.
+- Broadcast: one line to the tabs that are ticked; a tab waiting for a password is skipped.
+- File transfer (*Transfer* in the ribbon, or Shell > File Transfer): send with XMODEM, XMODEM-1K or
+  YMODEM, receive with XMODEM or YMODEM, over a serial port or Telnet, with progress and Cancel. The
+  protocol code is the Windows build's; a file being received replaces an existing one only once it is whole.
+- Import and export (*Import* / *Export* in the ribbon, or the Shell menu): PSTerm session files
+  (`.psterm`, the same format as on Windows, both ways), CSV with a preview, PuTTY `.reg` files,
+  `~/.ssh/config`, SecureCRT's Sessions folder and MobaXterm exports. Passwords never travel, and
+  what a shared file asks for that would run a command, reach a file or use a stored password here is
+  left out (you are told what).
+- Split view (*Layout* in the ribbon, the tab menu or the Window menu): two tabs side by side, one
+  above the other, or four. A click on a tab puts it in the active pane, a click into a pane makes its
+  tab the current one, the gaps can be dragged (a double click centres them), and Cmd+] / Cmd+[
+  (Ctrl+Alt+] / [ on Linux) move to the next pane. The layout is kept for the next start; as on
+  Windows, the gaps start in the middle again.
+- Arranging the session list: drag connections, folders and separator lines into folders, between
+  rows or onto *Pinned*; Option+Up and Down (Alt on Linux) move the selected entry one place. A move
+  inside a sorted folder switches it to *By hand*; *Sort* on a folder's menu sorts it again. Folders can
+  be renamed, and a connection has *Move to folder*. The order is stored as on Windows.
+- The connection editor of the Windows build, with its pages *Connection*, *SSH advanced* (certificate,
+  key passphrase from a saved login, the algorithm lists, other ssh options, remote command),
+  *Terminal* (colour scheme or single colours with a preview, keyword highlighting, encoding,
+  Backspace, function keys, scrollback), *Logging* and *Automation* (commands sent after connecting,
+  *enable*). A connection entered by address only is named after it, then from DNS or from the
+  device's prompt once connected.
+- Folder settings (a folder's menu): new connections in the folder start with them; the colours,
+  highlighting, DNS domain, user name, password and accepting new host keys follow the folder for
+  every connection that sets none itself. The editor marks what comes from a folder, as on Windows.
+- Colour schemes (the eight of the Windows build) and keyword highlighting (down, err-disabled,
+  % Invalid input, error counters; *View > Highlight Keywords* for all connections that do not decide).
+- Host keys: an unknown key is asked about in a dialog with its fingerprint before the session starts
+  (or trusted for good for the connection); a key that changed is shown with the old and new
+  fingerprints and can be forgotten. When ssh cannot agree an algorithm with an old device, PSTerm
+  offers to allow exactly what the device offers, for that connection.
+- Reconnecting by itself (per connection) after a connection drops: after 10 seconds, up to five times,
+  not after a refused login or logging out. Enter connects again by hand.
+- Session logging with the Windows log templates; a serial connection on *First available port*.
+- Option types characters by default (needed for `@ [ ] { } |` on German and French keyboards);
+  *View > Use Option as Meta Key* switches it (*Use Alt as Meta Key* on Linux).
+- *Settings* (Cmd+comma, or the Menu button) with the pages of the Windows build: a default SSH user,
+  a DNS domain for short host names, opening the sessions again that were open at quit; paced paste
+  (Auto, Off, Serial, All, in blocks of lines), what a right click does, copy on select, the terminal
+  colours where no folder or connection sets them; the window's own colours per theme, with a preview;
+  and keys for the commands and for snippets (a snippet on a key is sent at once).
+- The command palette (Cmd+Shift+P, Ctrl+Shift+P on Linux): commands, snippets and every saved connection
+  in one search box.
+- *Collapse all folders* and *Expand all folders* in the session list's menus.
+- The device type of a connection or folder (Cisco IOS, ASA, NX-OS, Arista EOS, Junos, VyOS, and your
+  own in a `Drivers` folder in the PSTerm folder): it picks the keywords that are highlighted.
+- A connection's own font and size (in points, as on Windows; Consolas 10.5 from a PC count as the
+  default), and a fixed terminal width per connection, folder or in Settings: a width wider than the
+  window scrolls sideways with Shift + wheel or a sideways swipe.
+- *Plugins* (ribbon, or *Shell > Plugins...*): the ten plugins of the Windows build (interface and device
+  health, optics, inventory, neighbours and topology, config backup and drift, compliance, find an
+  endpoint, run commands) and your own from a `Plugins` folder in the PSTerm folder, which are approved
+  once before they run. Pick devices, fill in the plugin's form, run; the table sorts by any column,
+  copies to a spreadsheet and saves as CSV; the topology is drawn and saves as SVG or PNG; each run
+  writes a log. Logins come from the connections or from a saved credential, passwords from the Keychain.
+- *Rollouts* (ribbon, or *Shell > Rollout...*): one template with `{{variables}}` and a table of values
+  (pasted, or a CSV from a spreadsheet, comma or semicolon) make a plan with the exact lines for each
+  device. A dry run reads every device and says which lines are already there; only after a dry run of
+  that exact plan can it be applied, and you are asked first. Canary devices go first and the others only
+  follow when they came out clean; each device is told to reload in a few minutes before the first line,
+  and that timer is cancelled only after a second login works. Every command goes into the audit log
+  (`Logs/audit.log` in the PSTerm folder), passwords left out.
+- *Compare backups* (*Shell > Compare Backups...*): two saved configurations of a device from the
+  config backup plugin's folder, side by side as a diff, with what was added and removed counted.
+- Colour fields (Settings, the connection editor) have a *Pick...* button: a colour wheel with a
+  brightness bar, red, green and blue, `#RRGGBB`, ready-made colours and the old colour beside the new.
+- The profile folder (Settings > General, or the *Profile* menu in the Shell menu): connections,
+  credentials, settings and snippets can live in another folder, a shared or synced one, or a PC's PSTerm
+  folder. Several can be kept on a list and switched between; the window title names the one in use.
+- The master password (*Shell > Master Password...*, or Settings > General): the saved passwords are
+  also kept in the profile folder, encrypted under it, in the same `credentials.dat` format as on Windows,
+  so every computer that uses the folder (Macs, Linux and Windows PCs) can read them after asking for it
+  once. The key is then kept in the Keychain. It can be changed, forgotten on one computer or turned off.
+- Import from NetBox (through its API, a folder per site or role) and from the LANCOM Management Cloud
+  (a folder per project and site; importing again brings the connections up to date, keeps what was
+  changed here and marks devices no longer listed). The token and key can be remembered with the
+  passwords, never in the connection file.
+- The update check: once a day (Settings > General), or *Help > Check for Updates...*. A newer release
+  shows an *Update* button beside Menu with what is new and its page. The releases carry the Windows
+  package, so the Mac build does not replace itself. Only the request itself is sent.
+- VoiceOver (and Orca on Linux): the drawn toolbar, tabs, session list and terminal are described as
+  a toolbar, a tab list, a tree and a text area, with names, states and their buttons pressable; the
+  terminal reads out the text on its screen. Every field and button has a name.
+
+## Shortcuts on Linux
+
+The Mac's Command shortcuts become Ctrl+Shift on Linux (Ctrl itself belongs to the device), as in
+GNOME Terminal: Ctrl+Shift+C and V copy and paste, Ctrl+Shift+T opens a local shell, Ctrl+Shift+W closes
+the tab. A Mac shortcut with Shift on top of Command gets Alt as well (Cmd+Shift+D disconnects:
+Ctrl+Shift+Alt+D). Tabs: Ctrl+PageDown and PageUp, Alt+1 to 9. Text size: Ctrl+plus, minus and 0.
+The commands are in the ribbon and the Menu button. Serial ports need the `dialout` group (`uucp` on some systems).
+
+## Not yet
+
+- Developer ID signing and notarization. The Linux build is compiled by CI but has not been tried on a
+  Linux desktop yet.

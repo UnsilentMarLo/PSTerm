@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Build check only, never shipped. Compiles all of src/Core - the WinForms renderer and the
+    ConPTY transport included - against the Windows reference assemblies under C# 5, the rule
+    Windows PowerShell 5.1 sets. EnableWindowsTargeting lets this run on macOS and Linux, so a
+    change to a Windows-only file is caught on any machine.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>5</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);CA1416;WFO1000</NoWarn>
+    <CoreSrc>$(MSBuildThisFileDirectory)../../src/Core/</CoreSrc>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(CoreSrc)**/*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="System.IO.Ports" Version="10.0.0" />
+  </ItemGroup>
+</Project>

@@ -280,6 +280,21 @@ Test-Case 'a host or user starting with a dash is refused' {
     }
 }
 
+Test-Case 'an extra option that ssh would read as a banned keyword is refused' {
+    # ssh takes a keyword in double quotes and splits at CR and LF as well as at '=' and blanks.
+    foreach ($bad in @('"ProxyCommand" calc', "ProxyCommand`rcalc", "ProxyCommand`ncalc", "'ProxyCommand' calc", 'XAuthLocation=calc')) {
+        $o = New-Object PSTerm.Backends.SshLaunchOptions
+        $o.Host = 'h'; $o.ExtraOptions.Add($bad)
+        $message = ''
+        try { [void][PSTerm.Backends.ConPtyCommands]::BuildSshCommandLine($o) }
+        catch { $message = $_.Exception.Message }
+        Assert-True ($message -match 'not allowed|not in the form') "'$($bad -replace "`r",'\r' -replace "`n",'\n')' was not refused (got '$message')"
+    }
+    $o = New-Object PSTerm.Backends.SshLaunchOptions
+    $o.Host = 'h'; $o.ExtraOptions.Add('SetEnv FOO="a b"'); $o.ExtraOptions.Add("ServerAliveInterval`t30")
+    [void][PSTerm.Backends.ConPtyCommands]::BuildSshCommandLine($o)
+}
+
 Test-Case 'quoting follows the Windows command-line rules' {
     $q = [PSTerm.Backends.ConPtyCommands]
     Assert-Equal 'plain'              ($q::Quote('plain'))

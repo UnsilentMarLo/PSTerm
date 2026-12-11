@@ -54,6 +54,15 @@ namespace PSTerm.Backends
         }
     }
 
+    /// <summary>
+    /// A transport whose output moves to the next line with absolute cursor positions instead of
+    /// line breaks, as the Windows pseudo-console does. The session logger is told the screen height
+    /// for these so it can read such a move as the line break it is (see LineAssembler).
+    /// </summary>
+    public interface IScreenAddressedOutput
+    {
+    }
+
     public interface ITerminalBackend : IDisposable
     {
         /// <summary>Raised on a background thread as bytes arrive. The buffer is

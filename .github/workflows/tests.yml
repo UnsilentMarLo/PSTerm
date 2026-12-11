@@ -43,3 +43,44 @@ jobs:
             foreach ($l in $interesting) { Write-Host ("::error::" + ($l -replace '[\r\n%]', ' ')) }
             exit $code
           }
+
+  macos:
+    # The Mac and Linux app (macos-linux/) and a compile of all of src/Core - WinForms renderer included - against
+    # the Windows reference assemblies under C# 5, so a change that would break Windows PowerShell 5.1 fails here too.
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Shared core under C# 5 (Windows references)
+        run: dotnet build macos-linux/CoreCheck -nologo
+      - name: Desktop app
+        run: dotnet build macos-linux/PSTerm.Desktop -nologo
+      - name: App bundle
+        run: macos-linux/build-app.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PSTerm-macOS-arm64
+          path: macos-linux/dist/PSTerm.app
+          retention-days: 14
+
+  linux:
+    # The same app on Linux: the pseudo-terminal helper is built with the runner's cc.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Desktop app
+        run: dotnet build macos-linux/PSTerm.Desktop -nologo
+      - name: Package
+        run: macos-linux/build-linux.sh x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PSTerm-linux-x64
+          path: macos-linux/dist/PSTerm-linux-x64.tar.gz
+          retention-days: 14

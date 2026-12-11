@@ -32,3 +32,8 @@ Profiles/profiles.json.tmp
 *.pfx
 
 Profiles/*.bak
+
+# .NET build output of the Mac and Linux app (macos-linux/)
+obj/
+macos-linux/out/
+macos-linux/dist/
