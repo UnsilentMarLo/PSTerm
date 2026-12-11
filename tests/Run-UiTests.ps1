@@ -2314,9 +2314,16 @@ try {
     }
 
     Test-Case 'the device list can be dragged wider and opens that wide the next time' {
+        # The room the divider leaves the list: the output on its right keeps MinExtra.
+        $most = { param($d) $d.DevicePanel.Parent.ClientSize.Width - $d.DevicePanel.Parent.Padding.Right - $d.DevicePanel.Left - $d.Splitter.Width - $d.Splitter.MinExtra }
         $dlg = New-PluginDialog
         try {
+            # On a small screen (the hosted test runner's is 1024 wide) the window opens too narrow to widen the
+            # list at all, so it is made as wide as the screen first.
+            $area = [System.Windows.Forms.Screen]::FromControl($dlg.Form).WorkingArea
+            if ($dlg.Form.Width -lt $area.Width) { $dlg.Form.Width = $area.Width; Pump 100 }
             $before = $dlg.DevicePanel.Width
+            Assert-True ((& $most $dlg) -gt $before) "no room to widen the list: $(& $most $dlg) for a list $before wide, window $($dlg.Form.Width) on a screen $($area.Width) wide"
             $dlg.Splitter.SplitPosition = $before + 60; Pump 100
             $wider = $dlg.DevicePanel.Width
             Assert-True ($wider -gt $before) "width $before -> $wider"
@@ -2331,8 +2338,15 @@ try {
             $wider = $dlg.DevicePanel.Width
         }
         finally { Close-PluginDialog $dlg }
+        $scale = $dlg.Shell.Scale
+        $saved = [int](Import-PSTermSettings -Root $sandbox).pluginDeviceWidth
+        Assert-True ([Math]::Abs($saved * $scale - $wider) -le 2) "kept $saved (x $scale) instead of $wider"
         $dlg = New-PluginDialog
-        try { Assert-True ([Math]::Abs($dlg.DevicePanel.Width - $wider) -le 2) "reopened $($dlg.DevicePanel.Width) wide instead of $wider" }
+        try {
+            # As wide as it was left, as far as the window it opens in has room for (on a small screen it opens narrower).
+            $expected = [Math]::Max($dlg.Splitter.MinSize, [Math]::Min($wider, (& $most $dlg)))
+            Assert-True ([Math]::Abs($dlg.DevicePanel.Width - $expected) -le 2) "reopened $($dlg.DevicePanel.Width) wide instead of $expected (left at $wider)"
+        }
         finally {
             Close-PluginDialog $dlg
             $settings = Import-PSTermSettings -Root $sandbox

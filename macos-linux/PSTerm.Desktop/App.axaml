@@ -1,0 +1,99 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="PSTerm.Desktop.App"
+             Name="PSTerm"
+             RequestedThemeVariant="Dark">
+  <Application.Styles>
+    <FluentTheme />
+
+    <!-- The flat, square buttons and fields of the Windows build (Theme.ps1, Set-PSTermFormTheme):
+         field colour, a one-pixel border, the hover colour on hover and the selection colour when pressed.
+         The brushes are set by ChromeTheme.Use. -->
+    <Style Selector="Button.chrome">
+      <Setter Property="Background" Value="{DynamicResource PSTerm.Field}" />
+      <Setter Property="Foreground" Value="{DynamicResource PSTerm.Text}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PSTerm.Border}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="Padding" Value="10,0" />
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="12.5" />
+    </Style>
+    <Style Selector="Button.chrome:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PSTerm.FieldHover}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PSTerm.Border}" />
+      <Setter Property="Foreground" Value="{DynamicResource PSTerm.Text}" />
+    </Style>
+    <Style Selector="Button.chrome:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PSTerm.Selection}" />
+    </Style>
+    <Style Selector="Button.chrome:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PSTerm.Field}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PSTerm.Border}" />
+      <Setter Property="Foreground" Value="{DynamicResource PSTerm.TextDisabled}" />
+    </Style>
+    <Style Selector="Button.chrome:pressed">
+      <Setter Property="RenderTransform" Value="{x:Null}" />
+    </Style>
+
+    <!-- The glyph-only button at the end of the search row, and the one that brings the list back. -->
+    <Style Selector="Button.glyph">
+      <Setter Property="Padding" Value="0" />
+    </Style>
+
+    <Style Selector="TextBox.chrome">
+      <Setter Property="Background" Value="{DynamicResource PSTerm.Field}" />
+      <Setter Property="Foreground" Value="{DynamicResource PSTerm.Text}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PSTerm.Border}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="Padding" Value="8,0" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="CaretBrush" Value="{DynamicResource PSTerm.Text}" />
+      <Setter Property="SelectionBrush" Value="{DynamicResource PSTerm.Selection}" />
+    </Style>
+    <Style Selector="TextBox.chrome:pointerover /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="{DynamicResource PSTerm.Field}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PSTerm.BorderStrong}" />
+    </Style>
+    <Style Selector="TextBox.chrome:focus /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="{DynamicResource PSTerm.Field}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PSTerm.Accent}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="TextBox.chrome /template/ TextBlock#PART_PlaceholderText">
+      <Setter Property="Foreground" Value="{DynamicResource PSTerm.TextMuted}" />
+    </Style>
+    <Style Selector="TextBox.chrome:pointerover /template/ TextBlock#PART_PlaceholderText">
+      <Setter Property="Foreground" Value="{DynamicResource PSTerm.TextMuted}" />
+    </Style>
+    <Style Selector="TextBox.chrome:focus /template/ TextBlock#PART_PlaceholderText">
+      <Setter Property="Foreground" Value="{DynamicResource PSTerm.TextMuted}" />
+    </Style>
+
+    <!-- Menus in the window's colours (Windows: ThemedMenuRenderer). -->
+    <Style Selector="ContextMenu, MenuFlyoutPresenter">
+      <Setter Property="Background" Value="{DynamicResource PSTerm.Surface}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PSTerm.BorderStrong}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="Padding" Value="0,3" />
+    </Style>
+    <Style Selector="MenuItem">
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="Padding" Value="12,5" />
+    </Style>
+    <Style Selector="ToolTip">
+      <Setter Property="Background" Value="{DynamicResource PSTerm.Surface}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PSTerm.BorderStrong}" />
+      <Setter Property="Foreground" Value="{DynamicResource PSTerm.Text}" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="MaxWidth" Value="420" />
+    </Style>
+  </Application.Styles>
+</Application>

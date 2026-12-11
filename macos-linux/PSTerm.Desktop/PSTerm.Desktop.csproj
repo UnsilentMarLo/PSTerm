@@ -1,0 +1,79 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>PSTerm</AssemblyName>
+    <RootNamespace>PSTerm.Desktop</RootNamespace>
+    <ApplicationIcon></ApplicationIcon>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <Version>2.5.0</Version>
+    <NativeOut>$(BaseIntermediateOutputPath)native/</NativeOut>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../PSTerm.Core/PSTerm.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.0" />
+    <!-- PowerShell 7.6 (LTS), run inside PSTerm for plugins and rollouts: the same scripts the Windows build runs. -->
+    <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.6.11" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The same icon the Windows build uses. -->
+    <AvaloniaResource Include="../../icon.png" Link="Assets/icon.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The device types (src/Drivers), the same files the Windows build reads. -->
+    <EmbeddedResource Include="../../src/Drivers/*.json" LogicalName="Drivers.%(Filename)%(Extension)" Visible="false" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <!-- PowerShell's own messages in English only (the app is in English); saves the translations. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- PSTerm's PowerShell, the same files the Windows build runs, beside MacHost.ps1 in PowerShell/.
+         Bootstrap.ps1 (compiles the core on Windows) and the window code (Ui/) are not needed here. -->
+    <Content Include="../../src/*.ps1;../../src/version.txt" Exclude="../../src/Bootstrap.ps1" Link="PowerShell/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <Content Include="../../src/Plugins/**/*" Link="PowerShell/Plugins/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <Content Include="../../src/Drivers/*.json" Link="PowerShell/Drivers/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <Content Include="../../src/Templates/**/*" Link="PowerShell/Templates/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <Content Include="PowerShell/MacHost.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- PowerShell's own modules (Join-Path, ConvertTo-Json, ...). A build finds them under runtimes/, but a published
+       app looks in Modules/ beside the program, so a publish puts them there. The Windows ones are not needed. -->
+  <Target Name="PlacePowerShellModules" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' != '' and !$(RuntimeIdentifier.StartsWith('win'))">
+    <ItemGroup>
+      <PowerShellModule Include="$(PublishDir)runtimes/unix/lib/$(TargetFramework)/Modules/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PowerShellModule)" DestinationFiles="@(PowerShellModule->'$(PublishDir)Modules/%(RecursiveDir)%(Filename)%(Extension)')" />
+    <RemoveDir Directories="$(PublishDir)runtimes/unix/lib/$(TargetFramework)/Modules;$(PublishDir)runtimes/win" />
+  </Target>
+
+  <!-- The pseudo-terminal helper (Native/psterm_pty.c), built for Apple Silicon and Intel in one file. -->
+  <Target Name="BuildNativePty" BeforeTargets="BeforeBuild" Condition="$([MSBuild]::IsOSPlatform('OSX'))"
+          Inputs="Native/psterm_pty.c" Outputs="$(NativeOut)libpsterm_pty.dylib">
+    <MakeDir Directories="$(NativeOut)" />
+    <Exec Command="clang -O2 -Wall -Wextra -fvisibility=hidden -dynamiclib -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 -install_name @rpath/libpsterm_pty.dylib -o &quot;$(NativeOut)libpsterm_pty.dylib&quot; Native/psterm_pty.c" />
+  </Target>
+  <Target Name="BuildNativePtyLinux" BeforeTargets="BeforeBuild" Condition="$([MSBuild]::IsOSPlatform('Linux'))"
+          Inputs="Native/psterm_pty.c" Outputs="$(NativeOut)libpsterm_pty.so">
+    <MakeDir Directories="$(NativeOut)" />
+    <Exec Command="cc -O2 -Wall -fPIC -fvisibility=hidden -shared -o &quot;$(NativeOut)libpsterm_pty.so&quot; Native/psterm_pty.c -lutil" />
+  </Target>
+  <ItemGroup>
+    <None Include="$(NativeOut)libpsterm_pty.dylib" Condition="$([MSBuild]::IsOSPlatform('OSX'))" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="libpsterm_pty.dylib" Visible="false" />
+    <None Include="$(NativeOut)libpsterm_pty.so" Condition="$([MSBuild]::IsOSPlatform('Linux'))" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="libpsterm_pty.so" Visible="false" />
+  </ItemGroup>
+</Project>

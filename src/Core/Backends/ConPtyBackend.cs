@@ -22,7 +22,7 @@ using PSTerm.Interop;
 
 namespace PSTerm.Backends
 {
-    public sealed class ConPtyBackend : ITerminalBackend
+    public sealed class ConPtyBackend : ITerminalBackend, IScreenAddressedOutput
     {
         private readonly string _commandLine;
         private readonly string _workingDirectory;
@@ -348,21 +348,13 @@ namespace PSTerm.Backends
         }
 
         /// <summary>
-        /// Build an ssh.exe command line. Options are passed with -o so a saved
-        /// profile can override ~/.ssh/config without editing it.
+        /// Build an ssh.exe command line: the shared arguments (SshArguments), each quoted for
+        /// CommandLineToArgvW, with the remote command passed on as typed.
         /// </summary>
         public static string BuildSshCommandLine(SshLaunchOptions options)
         {
-            if (options == null) throw new ArgumentNullException("options");
-
-            if (string.IsNullOrEmpty(options.Host))
-                throw new ArgumentException("An SSH connection needs a host.");
-
-            // A destination that starts with '-' would be read by ssh as an option -
-            // "-oProxyCommand=..." runs a program - and profiles are plain files that
-            // get shared, imported and edited by hand.
-            if (options.Host.StartsWith("-", StringComparison.Ordinal) || (options.User != null && options.User.StartsWith("-", StringComparison.Ordinal)))
-                throw new ArgumentException("The SSH host and user name cannot start with '-'.");
+            // Checked first so a bad profile is reported as such, wherever ssh is.
+            System.Collections.Generic.List<string> args = SshArguments.Build(options);
 
             string ssh = FindSsh();
             if (ssh == null)
@@ -372,104 +364,13 @@ namespace PSTerm.Backends
 
             StringBuilder sb = new StringBuilder();
             sb.Append(Quote(ssh));
-
-            // Force a PTY: without it, a device that offers only a shell channel
-            // will not give a usable interactive session.
-            sb.Append(" -t -t");
-
-            if (options.Port > 0 && options.Port != 22)
-                sb.Append(" -p ").Append(options.Port.ToString());
-
-            if (!string.IsNullOrEmpty(options.IdentityFile))
-                sb.Append(" -i ").Append(Quote(options.IdentityFile));
-
-            // The quotes inside are for ssh's own reading of the option, so a path with spaces stays one.
-            if (!string.IsNullOrEmpty(options.CertificateFile))
-                sb.Append(" -o ").Append(Quote("CertificateFile=\"" + options.CertificateFile.Replace("\"", "") + "\""));
-
-            // Without this ssh also offers every key of the agent and of .ssh, and a server that counts
-            // each of them as a failed login hangs up before the right one has had its turn.
-            if (options.IdentitiesOnly)
-                sb.Append(" -o ").Append(Quote("IdentitiesOnly=yes"));
-
-            if (!string.IsNullOrEmpty(options.ProxyJump))
-                sb.Append(" -J ").Append(Quote(options.ProxyJump));
-
-            if (options.ForwardAgent)
-                sb.Append(" -A");
-
-            if (options.Compression)
-                sb.Append(" -C");
-
-            // Older network equipment often speaks only legacy algorithms. These are
-            // off by default and enabled per-profile, so the default stays modern.
-            if (options.AllowLegacyAlgorithms)
-            {
-                sb.Append(" -o ").Append(Quote("KexAlgorithms=+diffie-hellman-group1-sha1,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1"));
-                sb.Append(" -o ").Append(Quote("HostKeyAlgorithms=+ssh-rsa,ssh-dss"));
-                sb.Append(" -o ").Append(Quote("PubkeyAcceptedAlgorithms=+ssh-rsa"));
-                sb.Append(" -o ").Append(Quote("Ciphers=+aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc"));
-                sb.Append(" -o ").Append(Quote("MACs=+hmac-sha1"));
-            }
-
-            if (options.KeepAliveSeconds > 0)
-            {
-                sb.Append(" -o ").Append(Quote("ServerAliveInterval=" + options.KeepAliveSeconds.ToString()));
-                sb.Append(" -o ").Append(Quote("ServerAliveCountMax=3"));
-            }
-
-            foreach (string extra in options.ExtraOptions)
-            {
-                if (string.IsNullOrEmpty(extra)) continue;
-                // These make ssh run a program on this computer. A profile is a file that gets shared and
-                // imported, so it may not carry them (ProxyJump is the way to reach a device through another).
-                string key = extra.Trim().Split(new char[] { '=', ' ', '\t' }, 2)[0];
-                foreach (string banned in new string[] { "ProxyCommand", "LocalCommand", "PermitLocalCommand", "KnownHostsCommand", "SecurityKeyProvider", "PKCS11Provider" })
-                {
-                    if (string.Equals(key, banned, StringComparison.OrdinalIgnoreCase))
-                        throw new ArgumentException("The SSH option '" + key + "' can run a program on this computer and is not allowed in a connection.");
-                }
-                sb.Append(" -o ").Append(Quote(extra));
-            }
-
-            // Old devices sign RSA with SHA-1 only. After the connection's own options: ssh takes the first
-            // value of an option, so a list typed there wins.
-            if (options.RsaSha1)
-            {
-                sb.Append(" -o ").Append(Quote("PubkeyAcceptedAlgorithms=+ssh-rsa"));
-                sb.Append(" -o ").Append(Quote("HostKeyAlgorithms=+ssh-rsa"));
-            }
-
-            // "--" ends option parsing, so nothing after it can be taken for a flag.
-            sb.Append(" -- ");
-            if (!string.IsNullOrEmpty(options.User))
-                sb.Append(Quote(options.User + "@" + options.Host));
-            else
-                sb.Append(Quote(options.Host));
+            foreach (string arg in args)
+                sb.Append(' ').Append(Quote(arg));
 
             if (!string.IsNullOrEmpty(options.RemoteCommand))
                 sb.Append(' ').Append(options.RemoteCommand);
 
             return sb.ToString();
         }
-    }
-
-    public sealed class SshLaunchOptions
-    {
-        public string Host;
-        public string User;
-        public int Port = 22;
-        public string IdentityFile;
-        public string CertificateFile;
-        public bool IdentitiesOnly;
-        public bool RsaSha1;
-        public string ProxyJump;
-        public string RemoteCommand;
-        public bool ForwardAgent;
-        public bool Compression;
-        public bool AllowLegacyAlgorithms;
-        public int KeepAliveSeconds;
-        public System.Collections.Generic.List<string> ExtraOptions =
-            new System.Collections.Generic.List<string>();
     }
 }

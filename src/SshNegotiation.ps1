@@ -170,7 +170,7 @@ function Test-PSTermSshOptionLine {
     if (-not $text) { return '' }
     if ($text -notmatch '^(?<key>[A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+)(?<value>\S.*)$') { return "'$text' is not an option: write it as Key=value." }
     $key = $Matches['key']
-    if ($key -in @('ProxyCommand', 'LocalCommand', 'PermitLocalCommand', 'KnownHostsCommand', 'SecurityKeyProvider', 'PKCS11Provider')) {
+    if ($key -in @('ProxyCommand', 'LocalCommand', 'PermitLocalCommand', 'KnownHostsCommand', 'SecurityKeyProvider', 'PKCS11Provider', 'XAuthLocation')) {
         return "$key can run a program on this computer and is not allowed in a connection."
     }
     if ($key -in (Get-PSTermSshAlgorithmKeys) -and -not (Test-PSTermSshAlgorithmList -Value $Matches['value'])) {

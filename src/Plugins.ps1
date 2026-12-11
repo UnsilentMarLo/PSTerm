@@ -628,7 +628,7 @@ function Write-PSTermPluginLog {
     $out.Add("Files     : sha256 $($Run.Plugin.Hash)")
     $accessNote = $(if ($Run.Plugin.PSObject.Properties['AccessNote']) { [string]$Run.Plugin.AccessNote } else { 'the session refuses anything that is not a look-only command' })
     $out.Add("Access    : $($Run.Plugin.Access) ($accessNote)")
-    $out.Add("Started   : $($Run.Started.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))   by $($env:USERNAME) on $($env:COMPUTERNAME)")
+    $out.Add("Started   : $($Run.Started.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))   by $([Environment]::UserName) on $([Environment]::MachineName)")
     $out.Add("Finished  : $($Run.Finished.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))")
     $pairs = @()
     foreach ($key in @($Run.Parameter.Keys | Sort-Object)) { $pairs += ('{0}={1}' -f $key, $Run.Parameter[$key]) }

@@ -2132,21 +2132,7 @@ namespace PSTerm.Render
         /// <summary>Remove control characters other than Tab and CR from pasted text.</summary>
         public static string StripPasteControls(string text)
         {
-            StringBuilder sb = null;
-            for (int i = 0; i < text.Length; i++)
-            {
-                char c = text[i];
-                bool drop = (c < 0x20 && c != '\t' && c != '\r') || c == 0x7f || (c >= 0x80 && c < 0xa0);
-                if (drop)
-                {
-                    if (sb == null) sb = new StringBuilder(text, 0, i, text.Length);
-                }
-                else if (sb != null)
-                {
-                    sb.Append(c);
-                }
-            }
-            return sb == null ? text : sb.ToString();
+            return PSTerm.Vt.PasteText.StripControls(text);
         }
 
         // =====================================================================
