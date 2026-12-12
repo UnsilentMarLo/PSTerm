@@ -240,7 +240,12 @@ if ($profileFolder -ne (Join-Path $Root 'Profiles') -and -not (Test-Path -Litera
     Set-PSTermProfileFolder -Root $Root
 }
 
-$form = New-PSTermMainWindow -Root $Root
+try { $form = New-PSTermMainWindow -Root $Root }
+catch {
+    # A connection list another program holds, say. Starting with an empty one would begin a new list in its place.
+    [void](Show-PSTermMessage -Theme (New-PSTermChromeTheme -Mode Dark) -Title 'PSTerm' -Level Warning -Message "PSTerm cannot start:`r`n`r`n$($_.Exception.Message)")
+    exit 1
+}
 
 # An error in one handler should cost that action, not the window and every open
 # session with it. Record it where it can be found - there is no console to read it

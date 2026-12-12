@@ -198,9 +198,11 @@ function Import-PSTermProfiles {
         return $store
     }
 
-    $reason = ''; $backup = ''
+    $reason = ''; $backup = ''; $raw = ''
+    # Not being able to open the file (another program holds it) is not a broken file: nothing is moved or replaced.
+    try { $raw = Read-PSTermFileText -Path $path }
+    catch { throw "The connection list could not be opened: $($_.Exception.Message)" }
     try {
-        $raw = Get-Content -Raw -LiteralPath $path -Encoding UTF8
         if ([string]::IsNullOrWhiteSpace($raw)) { throw 'The profile file is empty.' }
         $data = $raw | ConvertFrom-Json
         # A hand-edited file can hold a number or a string; everything below reads properties.
@@ -217,7 +219,7 @@ function Import-PSTermProfiles {
         if (Test-Path -LiteralPath "$path.bak") {
             try {
                 $rawBackup = Get-Content -Raw -LiteralPath "$path.bak" -Encoding UTF8
-                if (-not [string]::IsNullOrWhiteSpace($rawBackup)) { $data = $rawBackup | ConvertFrom-Json }
+                if (-not [string]::IsNullOrWhiteSpace($rawBackup)) { $data = $rawBackup | ConvertFrom-Json; $raw = $rawBackup }
             }
             catch { $data = $null }
         }
@@ -250,6 +252,28 @@ function Import-PSTermProfiles {
         Save-PSTermProfiles -Root $Root -Store $store
         return $store
     }
+
+    $store = ConvertTo-PSTermStoreData -Data $data
+    Set-PSTermLoaded -Object $store -Path $path -Text $raw
+    # A file written by an older version or edited by hand may hold two connections with one name.
+    $renamed = @(Repair-PSTermDuplicateProfileNames -Store $store)
+    if ($renamed.Count -gt 0) {
+        Write-Warning ("Connections with the same name were renamed so that each name is used once: " + ($renamed -join '; ') + '.')
+    }
+    # Connections written without an id (by hand) were given one; it is saved, so that it stays the same one.
+    $unnamed = [bool](@(if ($data.PSObject.Properties['profiles']) { @($data.profiles) }) | Where-Object { $_ -is [System.Management.Automation.PSCustomObject] -and -not ($_.PSObject.Properties['id'] -and $raw.Contains([string]$_.id)) })
+    if ($renamed.Count -gt 0 -or $unnamed) {
+        try { Save-PSTermProfiles -Root $Root -Store $store } catch { Write-Warning "The connection list could not be saved: $($_.Exception.Message)" }
+    }
+    $store
+}
+
+function ConvertTo-PSTermStoreData {
+    <# The connection store a parsed profiles.json (version 2) stands for. #>
+    param([Parameter(Mandatory)]$Data)
+
+    $data = $Data
+    $names = @($data.PSObject.Properties.Name)
 
     # Fill in anything a newer version added, so an older file still loads.
     $profiles = @()
@@ -286,12 +310,6 @@ function Import-PSTermProfiles {
         $separators = @(@($data.separators) | Where-Object { $_ -is [System.Management.Automation.PSCustomObject] -and $_.PSObject.Properties['id'] -and $_.id } | ForEach-Object {
                 [pscustomobject]@{ id = [string]$_.id; folder = [string]$_.folder; order = $(if ($_.PSObject.Properties['order']) { $_.order }); label = [string]$_.label } })
         $store | Add-Member -NotePropertyName separators -NotePropertyValue $separators
-    }
-    # A file written by an older version or edited by hand may hold two connections with one name.
-    $renamed = @(Repair-PSTermDuplicateProfileNames -Store $store)
-    if ($renamed.Count -gt 0) {
-        Write-Warning ("Connections with the same name were renamed so that each name is used once: " + ($renamed -join '; ') + '.')
-        try { Save-PSTermProfiles -Root $Root -Store $store } catch { Write-Warning "The new names could not be saved: $($_.Exception.Message)" }
     }
     $store
 }
@@ -497,8 +515,134 @@ function Save-PSTermProfiles {
     )
 
     $path = Get-PSTermProfilePath -Root $Root
-    # Written through a temporary file, so an interrupted save cannot leave a truncated store behind.
-    Write-PSTermFileAtomic -Path $path -Text ($Store | ConvertTo-Json -Depth 8)
+    $lock = Lock-PSTermFile -Path $path
+    try {
+        # Another PC on the same folder may have saved since this list was read: its changes are kept.
+        $loaded = Get-PSTermLoaded -Object $Store
+        if ($loaded -and $loaded.Path -ne $path -and [System.IO.File]::Exists($path)) {
+            # The profile folder was switched under this list (from another PC, or a switch that did not finish).
+            throw "Not saved: the profile folder is now $(Split-Path -Parent $path), and this list was read from $(Split-Path -Parent $loaded.Path). Close PSTerm and start it again."
+        }
+        [void](Sync-PSTermProfiles -Root $Root -Store $Store)
+        $text = $Store | ConvertTo-Json -Depth 8
+        # Written through a temporary file, so an interrupted save cannot leave a truncated store behind.
+        Write-PSTermFileAtomic -Path $path -Text $text
+        Set-PSTermLoaded -Object $Store -Path $path -Text $text
+    }
+    finally { if ($lock) { $lock.Dispose() } }
+}
+
+function Sync-PSTermProfiles {
+    <#
+    .SYNOPSIS
+        Take into a loaded connection list what has been saved to its file since it was read, keeping what
+        was changed here. $true when the file had changed.
+    .DESCRIPTION
+        Only the records that differ in the file from what was read are looked at, so it takes no longer than
+        what the other PC did. Everything else stays as it is here, with whatever was changed or deleted.
+    #>
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)]$Store)
+
+    $path = Get-PSTermProfilePath -Root $Root
+    $loaded = Get-PSTermLoaded -Object $Store
+    if (-not $loaded -or $loaded.Path -ne $path -or -not [System.IO.File]::Exists($path)) { return $false }
+    $disk = Read-PSTermFileText -Path $path
+    if ($disk -ceq $loaded.Text) { return $false }
+
+    try {
+        $theirs = $disk | ConvertFrom-Json
+        if (-not $theirs -or -not $theirs.PSObject.Properties['version']) { throw 'Not a connection list.' }
+        $base = $loaded.Text | ConvertFrom-Json
+        if (-not $base) { throw 'Nothing to compare with.' }
+    }
+    catch {
+        # What is there cannot be read: keep a copy before it is written over.
+        [void](Keep-PSTermUnreadableFile -Path $path)
+        return $false
+    }
+
+    $value = { param($from, $name) if ($from.PSObject.Properties[$name]) { $from.$name } }
+    foreach ($pair in @(@('profiles', 'id'), @('folders', 'path'), @('credentials', 'id'), @('separators', 'id'))) {
+        $name, $key = $pair
+        $was = @{}; $now = @{}
+        foreach ($set in @(@($was, $base), @($now, $theirs))) {
+            foreach ($record in @(& $value $set[1] $name)) {
+                if ($null -eq $record) { continue }
+                $id = $(if ($record -is [string]) { $record } elseif ($record.PSObject.Properties[$key]) { [string]$record.$key } else { '' })
+                if (-not $id -and $key -eq 'id') {
+                    # Written into the file by hand. The same record gets the same id every time it is read.
+                    $content = ConvertTo-Json -InputObject $record -Depth 16 -Compress
+                    $n = 1
+                    do { $id = Get-PSTermContentId -Text "$content`n$n"; $n++ } while ($set[0].ContainsKey($id))
+                    $record | Add-Member -NotePropertyName id -NotePropertyValue $id -Force
+                }
+                if ($id) { $set[0][$id] = $record }
+            }
+        }
+        $here = @{}
+        foreach ($record in @(& $value $Store $name)) { if ($record) { $here[[string]$record.$key] = $record } }
+        $gone = @{}
+        $added = New-Object System.Collections.ArrayList
+        foreach ($id in @(@($was.Keys) + @($now.Keys) | Select-Object -Unique)) {
+            $old = $was[$id]; $new = $now[$id]
+            if ($null -ne $old -and $null -ne $new -and (ConvertTo-Json -InputObject $old -Depth 16 -Compress) -ceq (ConvertTo-Json -InputObject $new -Depth 16 -Compress)) { continue }
+            if ($null -ne $old) { $old = ConvertTo-PSTermStoreRecord -Record $old -List $name }
+            if ($null -ne $new) { $new = ConvertTo-PSTermStoreRecord -Record $new -List $name }
+            $mine = $here[$id]
+            if ($null -eq $new) {
+                # Deleted there. Gone here too, unless it was changed here: its place number alone does not count.
+                if ($mine -and (Test-PSTermSameValue $mine $old -Ignore 'order')) { $gone[$id] = $true }
+            }
+            elseif ($mine) { Set-PSTermFromTree -Target $mine -Source (Merge-PSTermValue $old $mine $new) }
+            elseif ($null -eq $old -or -not (Test-PSTermSameValue $new $old -Ignore 'order')) {
+                # New there, or deleted here and changed there.
+                [void]$added.Add($new)
+            }
+        }
+        if (-not $gone.Count -and -not $added.Count) { continue }
+        $list = @(@(& $value $Store $name) | Where-Object { $_ -and -not $gone.ContainsKey([string]$_.$key) }) + @($added)
+        if ($Store.PSObject.Properties[$name]) { $Store.$name = $list }
+        else { $Store | Add-Member -NotePropertyName $name -NotePropertyValue $list }
+    }
+
+    # Pins: what either side added, without what either side took away.
+    $b = @(& $value $base 'pinned'); $m = @(& $value $Store 'pinned'); $t = @(& $value $theirs 'pinned')
+    $Store.pinned = @(@($m | Where-Object { $t -contains $_ -or $b -notcontains $_ }) + @($t | Where-Object { $m -notcontains $_ -and $b -notcontains $_ }) | Where-Object { $_ })
+
+    foreach ($name in 'sort', 'descending') {
+        $merged = Merge-PSTermValue (& $value $base $name) (& $value $Store $name) (& $value $theirs $name)
+        if ($null -ne $merged) { $Store | Add-Member -NotePropertyName $name -NotePropertyValue $merged -Force }
+    }
+    # Both may have added a connection, or a saved login, of the same name.
+    [void]@(Repair-PSTermDuplicateProfileNames -Store $Store)
+    Repair-PSTermDuplicateCredentialNames -Store $Store
+    # What the file holds is what later changes are measured against.
+    Set-PSTermLoaded -Object $Store -Path $path -Text $disk
+    $true
+}
+
+function ConvertTo-PSTermStoreRecord {
+    <# One record of a profiles.json list, filled in as loading the whole file fills it in. #>
+    param([Parameter(Mandatory)]$Record, [Parameter(Mandatory)][string]$List)
+    switch ($List) {
+        'profiles' { Merge-PSTermProfileDefaults -Profile $Record }
+        'folders' { ConvertTo-PSTermFolderRecord -Value $Record }
+        'separators' { [pscustomobject]@{ id = [string]$Record.id; folder = [string]$Record.folder; order = $(if ($Record.PSObject.Properties['order']) { $Record.order }); label = [string]$Record.label } }
+        default { $Record }
+    }
+}
+
+function Repair-PSTermDuplicateCredentialNames {
+    <# Saved logins are picked by name, so each name is used once. #>
+    param([Parameter(Mandatory)]$Store)
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $later = @(foreach ($c in @($Store.credentials)) { if ($c -and -not $seen.Add([string]$c.name)) { $c } })
+    foreach ($c in $later) {
+        $old = [string]$c.name
+        $i = 2
+        while (-not $seen.Add("$old ($i)")) { $i++ }
+        $c.name = "$old ($i)"
+    }
 }
 
 function Get-PSTermProfileByName {

@@ -298,6 +298,8 @@ function New-PSTermFolderMarks {
         # The "Saved login" drop-downs, one beside each password.
         $LoginBoxes = @(),
         $FolderBox,
+        # A password of its own is saved that this PC cannot read, so the box is empty.
+        [bool]$HiddenPassword,
         # Editing the settings of this folder: only what it takes from the folders above is marked.
         [string]$FolderModePath = '',
         [Parameter(Mandatory)]$Hint
@@ -305,7 +307,7 @@ function New-PSTermFolderMarks {
 
     $marks = @{
         State = $State; Theme = $Theme; Tips = $Tips; Fields = $Fields; UserBox = $UserBox; PasswordPanels = @($PasswordPanels); LoginBoxes = @($LoginBoxes)
-        TrustBox = $TrustBox; OwnTrust = $OwnTrust; FolderBox = $FolderBox; FolderModePath = $FolderModePath; Hint = $Hint
+        TrustBox = $TrustBox; OwnTrust = $OwnTrust; FolderBox = $FolderBox; FolderModePath = $FolderModePath; Hint = $Hint; HiddenPassword = $HiddenPassword
         DriverList = $DriverList; Factory = (Get-PSTermEditorValues -Profile (New-PSTermProfile) -Store $State.Store -DriverList $DriverList)
         Labels = @{}; Grids = @{}; Busy = $false; Width = 0
     }
@@ -434,7 +436,12 @@ function Update-PSTermFolderMarks {
             $uses = [bool]($login.CredentialKey -and -not $own -and -not $panel.Tag.Text)
             if ($uses) { $passwordFrom = $login.PasswordFolder }
             Set-PSTermFolderMark -Marks $Marks -Key "password$n" -Live -Folder $(if ($uses) { $login.PasswordFolder } else { '' })
-            [PSTerm.Render.NativeTheme]::SetCueBanner($panel.Tag, $(if (-not $uses) { '' } elseif ($login.Credential) { "from the saved login '$($login.Credential)'" } else { 'saved in the folder' }))
+            # Its own password that this PC cannot read, or one that comes from elsewhere: **** either way.
+            $cue = if ($uses -and $login.Credential) { "$($script:PSTermSavedPasswordMark)  from the saved login '$($login.Credential)'" }
+                elseif ($uses) { "$($script:PSTermSavedPasswordMark)  saved in the folder" }
+                elseif ($Marks.HiddenPassword) { $script:PSTermSavedPasswordMark }
+                else { '' }
+            [PSTerm.Render.NativeTheme]::SetCueBanner($panel.Tag, $cue)
             $n++
         }
 
@@ -472,6 +479,8 @@ function Invoke-PSTermEditProfile {
     $theme = $State.Theme
     $scale = Get-PSTermScale -Control $State.Form
     $settings = Import-PSTermSettings -Root $State.Root
+    # What another PC saved is shown from the start, not found out about on OK.
+    Update-PSTermFromDisk -State $State -Now
 
     $isNew = -not $Profile
     $record = $null
@@ -494,6 +503,10 @@ function Invoke-PSTermEditProfile {
         }
     }
     $originalName = [string]$Profile.name
+    # As it was opened. On OK only what was changed here goes onto the connection, which may meanwhile have
+    # been changed elsewhere (a save while this window is open takes that in).
+    $snapshot = $(if (-not $isNew) { ConvertTo-PSTermTree $Profile })
+    $loginsAtOpen = @(foreach ($c in @($State.Store.credentials)) { if ($c) { [pscustomobject]@{ id = [string]$c.id; name = [string]$c.name } } })
 
     $secretKey = if ($FolderMode) { "folder:$FolderPath" } else { "profile:$($Profile.id)" }
     $existingSecret = if ($Profile.credentialKey) { Get-PSTermSecret -Root $State.Root -Key ([string]$Profile.credentialKey) } else { $null }
@@ -887,7 +900,7 @@ function Invoke-PSTermEditProfile {
     }
     $marks = New-PSTermFolderMarks -State $State -Theme $theme -Tips $tips -DriverList $driverList -Fields $markFields `
         -UserBox $sshUser -PasswordPanels @($sshPasswordPanel, $telnetPasswordPanel) -LoginBoxes @($sshLogin, $telnetLogin) -TrustBox $sshAccept -OwnTrust ([bool]$Profile.ssh.autoAcceptHostKey) `
-        -FolderBox $folderBox -FolderModePath $(if ($FolderMode) { $FolderPath } else { '' }) -Hint $marksHint
+        -FolderBox $folderBox -FolderModePath $(if ($FolderMode) { $FolderPath } else { '' }) -Hint $marksHint -HiddenPassword ([bool]$unreadableTip)
     & $applyLogin $sshLogin
     Update-PSTermFolderMarks -Marks $marks
     # The marks have a column of their own; the dialog grows by it rather than squeezing the fields.
@@ -981,6 +994,13 @@ function Invoke-PSTermEditProfile {
     }
 
     # ---- read back -------------------------------------------------------
+    $live = $null
+    $gone = $false
+    if ($snapshot) {
+        $live = $(if ($FolderMode) { (Add-PSTermFolder -Store $State.Store -Path $FolderPath).defaults } else { Get-PSTermProfileById -Store $State.Store -Id ([string]$snapshot.id) })
+        $gone = -not $live
+        $Profile = ConvertTo-PSTermTree $snapshot
+    }
     $Profile.type = [string]$typeBox.SelectedItem
     $pickedPreset = [string](@($driverList | Where-Object { $_.Description -eq [string]$presetBox.SelectedItem } | Select-Object -First 1 | ForEach-Object { $_.Name }))
     $Profile | Add-Member -NotePropertyName devicePreset -NotePropertyValue $(if ($pickedPreset -and $pickedPreset -ne 'cisco-ios') { $pickedPreset } else { '' }) -Force
@@ -994,7 +1014,17 @@ function Invoke-PSTermEditProfile {
     $Profile.ssh.certificateFile = $advCert.Text.Trim()
     $Profile.ssh.identitiesOnly = [bool]$advOnly.Checked
     $Profile.ssh.rsaSha1 = [bool]$advRsa.Checked
-    $phrase = @($State.Store.credentials) | Where-Object { $_.name -eq [string]$advPassphrase.SelectedItem } | Select-Object -First 1
+    # The saved login a box names. One renamed elsewhere meanwhile is still found by the id it had under that name.
+    $loginNamed = {
+        param([string]$Name)
+        $login = @($State.Store.credentials) | Where-Object { $_.name -eq $Name } | Select-Object -First 1
+        if (-not $login) {
+            $was = $loginsAtOpen | Where-Object { $_.name -eq $Name } | Select-Object -First 1
+            if ($was) { $login = Get-PSTermCredentialById -Store $State.Store -Id $was.id }
+        }
+        $login
+    }
+    $phrase = & $loginNamed ([string]$advPassphrase.SelectedItem)
     $Profile.ssh.passphraseCredentialId = $(if ($phrase) { [string]$phrase.id } else { '' })
     $Profile.ssh.proxyJump = $sshJump.Text.Trim()
     $Profile.ssh.keepAliveSeconds = ConvertTo-PSTermInt $sshKeepAlive.Text 30
@@ -1063,7 +1093,7 @@ function Invoke-PSTermEditProfile {
     $Profile.autoEnable.command = $(if ($enableCmd.Text.Trim()) { $enableCmd.Text.Trim() } else { 'enable' })
     $Profile.autoEnable.delayMs = ConvertTo-PSTermInt $enableDelay.Text 500
     $chosen = [string]$enableCred.SelectedItem
-    $credential = @($State.Store.credentials) | Where-Object { $_.name -eq $chosen } | Select-Object -First 1
+    $credential = & $loginNamed $chosen
     $Profile.autoEnable.credentialId = $(if ($credential) { [string]$credential.id } else { '' })
     $Profile.autoEnable.useUsername = $enableUser.Checked
 
@@ -1071,10 +1101,12 @@ function Invoke-PSTermEditProfile {
     # whichever type is chosen supplies it.
     $panel = if ($Profile.type -eq 'Telnet') { $telnetPasswordPanel } else { $sshPasswordPanel }
     $secret = [string]$panel.Tag.Text
+    # A password left as it was is not written again: another PC may have changed it meanwhile.
+    $secretChanged = $isNew -or $gone -or $secret -cne [string]$existingSecret
 
     # A saved login takes the place of the typed user name and password.
     $loginName = [string]$sshLogin.SelectedItem
-    $picked = @($State.Store.credentials) | Where-Object { $_.name -eq $loginName } | Select-Object -First 1
+    $picked = & $loginNamed $loginName
     if (-not $FolderMode -and $Profile.type -notin @('SSH', 'Telnet')) { $picked = $null }
     $Profile.loginCredentialId = $(if ($picked) { [string]$picked.id } else { '' })
     if ($picked) {
@@ -1082,17 +1114,25 @@ function Invoke-PSTermEditProfile {
         if ($picked.username) { $Profile.ssh.user = '' }
     }
     if ($secret) {
-        [void](Set-PSTermSecret -Root $State.Root -Key $secretKey -Value $secret)
-        $Profile.credentialKey = $secretKey
+        if ($secretChanged -or [string]$Profile.credentialKey -ne $secretKey) {
+            [void](Set-PSTermSecret -Root $State.Root -Key $secretKey -Value $secret)
+            $Profile.credentialKey = $secretKey
+        }
     }
     # Empty because this PC cannot read what is saved is not the same as emptied.
-    elseif ($Profile.credentialKey -and ($picked -or -not (Test-PSTermSecretUnreadable -Root $State.Root -Key ([string]$Profile.credentialKey)))) {
+    elseif ($Profile.credentialKey -and ($picked -or ($secretChanged -and -not (Test-PSTermSecretUnreadable -Root $State.Root -Key ([string]$Profile.credentialKey))))) {
         Remove-PSTermSecret -Root $State.Root -Key ([string]$Profile.credentialKey)
         $Profile.credentialKey = ''
     }
 
     if ($FolderMode) {
-        $record.defaults = $Profile
+        # The folder's record is looked up again: the one from when the window opened may be gone.
+        $record = Add-PSTermFolder -Store $State.Store -Path $FolderPath
+        if ($snapshot -and $record.defaults) {
+            Set-PSTermFromTree -Target $record.defaults -Source (Merge-PSTermValue $snapshot $Profile (ConvertTo-PSTermTree $record.defaults))
+            $Profile = $record.defaults
+        }
+        else { $record.defaults = $Profile }
         Save-PSTermProfiles -Root $State.Root -Store $State.Store
         $tips.Dispose(); $dialog.Dispose()
         Update-PSTermHighlights -State $State
@@ -1103,7 +1143,6 @@ function Invoke-PSTermEditProfile {
     $name = $nameBox.Text.Trim()
     $hostText = switch ($Profile.type) { 'SSH' { $Profile.ssh.host } 'Telnet' { $Profile.telnet.host } 'Serial' { if (Test-PSTermAutoPort -Name $Profile.serial.portName) { 'Serial console' } else { $Profile.serial.portName } } default { '' } }
     $Profile.folder = $folderBox.Text.Trim()
-    if ($Profile.folder) { [void](Add-PSTermFolder -Store $State.Store -Path $Profile.folder) }
 
     if (-not $name -or ($isNew -and $name -eq 'New connection')) {
         if ($hostText) {
@@ -1114,6 +1153,13 @@ function Invoke-PSTermEditProfile {
         else { $name = 'New connection' }
     }
     elseif ($name -ne $originalName) { $Profile.autoName = $false }
+    $Profile.name = $name
+    if ($live) {
+        Set-PSTermFromTree -Target $live -Source (Merge-PSTermValue $snapshot $Profile (ConvertTo-PSTermTree $live))
+        $Profile = $live
+        $name = [string]$Profile.name
+    }
+    if ($Profile.folder) { [void](Add-PSTermFolder -Store $State.Store -Path $Profile.folder) }
     # Names identify a connection in plugin results and backups, so one name belongs to one connection.
     $unique = Get-PSTermUniqueProfileName -Store $State.Store -Name $name -ExceptId ([string]$Profile.id)
     $renamedNote = ''
@@ -1152,13 +1198,13 @@ function Invoke-PSTermDeleteProfile {
         -Message "Delete '$($profile.name)'?"
     if ($answer -ne 'Yes') { return }
 
-    if ($profile.credentialKey) {
-        Remove-PSTermSecret -Root $State.Root -Key ([string]$profile.credentialKey)
-    }
-
-    Remove-PSTermProfile -Store $State.Store -Id ([string]$profile.id) | Out-Null
-    Set-PSTermPinned -Store $State.Store -Id ([string]$profile.id) -Pinned $false
+    $goneId = [string]$profile.id
+    $secretKey = [string]$profile.credentialKey
+    Remove-PSTermProfile -Store $State.Store -Id $goneId | Out-Null
+    Set-PSTermPinned -Store $State.Store -Id $goneId -Pinned $false
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    # The password goes only when the connection is really gone: one another PC changed meanwhile is kept.
+    if ($secretKey -and -not (Get-PSTermProfileById -Store $State.Store -Id $goneId)) { Remove-PSTermSecret -Root $State.Root -Key $secretKey }
     Update-PSTermTree -State $State
     Set-PSTermStatusMessage -State $State -Message "Deleted '$($profile.name)'."
 }
@@ -1231,6 +1277,7 @@ function Show-PSTermCommandPalette {
     Add-Command 'Import MobaXterm sessions' 'From an export file'          { Invoke-PSTermImportMobaXterm -State $State }.GetNewClosure()
     Add-Command 'Import from NetBox'     'Devices through the API'     { Invoke-PSTermImportNetBox -State $State }.GetNewClosure()
     Add-Command 'Import from LANCOM LMC' 'Projects through the API'    { Invoke-PSTermImportLmc -State $State }.GetNewClosure()
+    Add-Command 'Scan the network for SSH' 'Find devices in an address range' { Show-PSTermNetworkScan -State $State }.GetNewClosure()
     Add-Command 'Toggle theme'           'Dark and light'              { Invoke-PSTermToggleTheme -State $State }.GetNewClosure()
     Add-Command 'Create shortcuts'       'Desktop and Start menu'      { Show-PSTermShortcutDialog -State $State }.GetNewClosure()
     Add-Command 'Check for updates'      'Newer release of PSTerm'     { Invoke-PSTermUpdate -State $State }.GetNewClosure()
@@ -1562,6 +1609,7 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'Import MobaXterm export...' { Invoke-PSTermImportMobaXterm -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Import from NetBox...' { Invoke-PSTermImportNetBox -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Import from LANCOM LMC...' { Invoke-PSTermImportLmc -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Scan the network for SSH...' { Show-PSTermNetworkScan -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Export all connections...' { Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'Settings...' { Show-PSTermSettings -State $State }.GetNewClosure())
@@ -1686,6 +1734,7 @@ function Merge-PSTermImported {
     #>
     param($State, $Profiles)
 
+    Update-PSTermFromDisk -State $State -Now
     $added = Merge-PSTermImportedSessions -Store $State.Store -Profiles $Profiles
 
     if ($added -gt 0) {

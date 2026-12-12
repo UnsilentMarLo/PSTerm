@@ -516,6 +516,45 @@ function Get-PSTermDnsQueryName {
 }
 
 # =============================================================================
+# Connections from a network scan
+# =============================================================================
+
+function Get-PSTermScanKnown {
+    <# The name of an SSH connection that already reaches this address or name on this port, or ''. #>
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Found)
+    $names = @($Found.Address)
+    if ($Found.Name) { $names += $Found.Name, ($Found.Name -split '\.')[0] }
+    foreach ($p in @($Store.profiles)) {
+        if ([string]$p.type -ne 'SSH' -or [int]$p.ssh.port -ne $Found.Port) { continue }
+        if ($names -contains ([string]$p.ssh.host).Trim()) { return [string]$p.name }
+    }
+    ''
+}
+
+function Add-PSTermScanned {
+    <#
+    .SYNOPSIS
+        Make SSH connections for devices a scan found, in a folder (with its default settings), named by DNS
+        where it has a name. Returns how many were made.
+    #>
+    param([Parameter(Mandatory)]$Store, [AllowEmptyCollection()][object[]]$Found, [AllowEmptyString()][string]$Folder)
+
+    if ($Folder) { [void](Add-PSTermFolder -Store $Store -Path $Folder) }
+    $added = 0
+    foreach ($device in @($Found)) {
+        $name = $(if ($device.Name) { ($device.Name -split '\.')[0] } else { $device.Address })
+        if ($name -match '^\d+$') { $name = $device.Address }
+        $profile = New-PSTermProfileInFolder -Store $Store -Folder $Folder -Name (Get-PSTermUniqueProfileName -Store $Store -Name $name) -Type 'SSH'
+        $profile.type = 'SSH'
+        $profile.ssh.host = $device.Address
+        $profile.ssh.port = $device.Port
+        $Store.profiles = @(@($Store.profiles) + $profile)
+        $added++
+    }
+    $added
+}
+
+# =============================================================================
 # Pinned connections
 # =============================================================================
 
@@ -616,10 +655,10 @@ function Set-PSTermCredential {
 }
 
 function Remove-PSTermCredential {
+    <# Delete a saved login, save the list, and then its password if the login is really gone. #>
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Id)
     $cred = Get-PSTermCredentialById -Store $Store -Id $Id
     if (-not $cred) { return }
-    Remove-PSTermSecret -Root $Root -Key ([string]$cred.secretKey)
     $Store.credentials = @(@($Store.credentials) | Where-Object { $_.id -ne $Id })
     # Whatever pointed at it no longer does. The user name is not a secret and stays where it was used.
     foreach ($p in @(@($Store.profiles) + @($Store.folders | ForEach-Object { $_.defaults }))) {
@@ -631,6 +670,9 @@ function Remove-PSTermCredential {
             if (-not $p.ssh.user -and $cred.username) { $p.ssh.user = [string]$cred.username }
         }
     }
+    Save-PSTermProfiles -Root $Root -Store $Store
+    # One another PC changed meanwhile is still there, and keeps its password.
+    if (-not (Get-PSTermCredentialById -Store $Store -Id $Id)) { Remove-PSTermSecret -Root $Root -Key ([string]$cred.secretKey) }
 }
 
 function Get-PSTermFolderLogin {
@@ -1062,13 +1104,13 @@ function Merge-PSTermImportedSessions {
 }
 
 # ---- the order of the session list ---------------------------------------------------
-# Each folder (and the top level) is ordered by name, by host or IP address, by type, or by hand. A folder
+# Each folder (and the top level) is ordered by name, by host name, by IP address, by type, or by hand. A folder
 # without its own choice is ordered like the folder above it. Connections, folder records and separators carry an
 # "order" number: by hand it is the order itself; otherwise it only says which part between two separators an
 # entry is in, and each part is sorted on its own, folders first.
 
 function Get-PSTermSortChoices {
-    [ordered]@{ name = 'By name'; host = 'By host or IP address'; type = 'By type'; manual = 'By hand (drag to arrange)' }
+    [ordered]@{ name = 'By name'; host = 'By host name'; ip = 'By IP address'; type = 'By type'; manual = 'By hand (drag to arrange)' }
 }
 
 function Get-PSTermNaturalKey {
@@ -1092,6 +1134,49 @@ function Get-PSTermHostSortKey {
     }
     if ($hostName) { return '1|' + (Get-PSTermNaturalKey -Text $hostName) + '|' + $name }
     '2|' + $name
+}
+
+# Addresses looked up for sorting by IP address: connections with a host name instead of an address. By
+# connection id, with the host name it was looked up for. Ids still to look up are collected while sorting
+# (SessionTree.ps1 looks them up without holding the window).
+$script:PSTermSortAddresses = @{}
+$script:PSTermSortWanted = @{}
+
+function ConvertTo-PSTermAddressKey {
+    <# An address as text that sorts by its numbers ('' when the text is no address): IPv4 before IPv6. #>
+    param([AllowEmptyString()][string]$Text)
+    if ($Text -match '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$') {
+        return '0|' + ((1..4 | ForEach-Object { ([int]$Matches[$_]).ToString('000') }) -join '.')
+    }
+    $address = $null
+    if ($Text.Contains(':') -and [System.Net.IPAddress]::TryParse($Text, [ref]$address)) {
+        return '1|' + [BitConverter]::ToString($address.GetAddressBytes())
+    }
+    ''
+}
+
+function Get-PSTermAddressSortKey {
+    <#
+    .SYNOPSIS
+        Sorts by IP address: the address entered, else the one its host name was looked up as. Connections
+        without a known address follow, by host name.
+    #>
+    param([Parameter(Mandatory)]$Profile)
+    $hostName = switch ([string]$Profile.type) {
+        'SSH' { ([string]$Profile.ssh.host).Trim() }
+        'Telnet' { ([string]$Profile.telnet.host).Trim() }
+        default { '' }
+    }
+    $name = Get-PSTermNaturalKey -Text ([string]$Profile.name)
+    if (-not $hostName) { return '3|' + $name }
+    $key = ConvertTo-PSTermAddressKey -Text $hostName
+    if (-not $key) {
+        $known = $script:PSTermSortAddresses[[string]$Profile.id]
+        if ($known -and $known.Host -eq $hostName) { $key = ConvertTo-PSTermAddressKey -Text $known.Address }
+        else { $script:PSTermSortWanted[[string]$Profile.id] = $true }
+    }
+    if ($key) { return $key + '|' + $name }
+    '2|' + (Get-PSTermNaturalKey -Text $hostName) + '|' + $name
 }
 
 function Get-PSTermSeparators {
@@ -1165,6 +1250,7 @@ function Sort-PSTermEntries {
     }
     $key = switch ($sort.By) {
         'host' { { if ($_.Kind -eq 'p') { Get-PSTermHostSortKey -Profile $_.Object } else { Get-PSTermNaturalKey $_.Name } } }
+        'ip' { { if ($_.Kind -eq 'p') { Get-PSTermAddressSortKey -Profile $_.Object } else { Get-PSTermNaturalKey $_.Name } } }
         'type' { { if ($_.Kind -eq 'p') { [string]$_.Object.type + '|' + (Get-PSTermNaturalKey $_.Name) } else { Get-PSTermNaturalKey $_.Name } } }
         default { { Get-PSTermNaturalKey $_.Name } }
     }

@@ -315,3 +315,235 @@ function Start-PSTermPromptNameWatch {
 # =============================================================================
 # Connecting
 # =============================================================================
+
+# =============================================================================
+# Scanning the network for SSH
+# =============================================================================
+
+function Get-PSTermScanSuggestion {
+    <# The /24 of this PC's own network (the adapter with a gateway first), or ''. #>
+    try {
+        $found = foreach ($adapter in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($adapter.OperationalStatus -ne 'Up' -or $adapter.NetworkInterfaceType -eq 'Loopback') { continue }
+            $properties = $adapter.GetIPProperties()
+            foreach ($address in $properties.UnicastAddresses) {
+                if ($address.Address.AddressFamily -ne 'InterNetwork') { continue }
+                $bytes = $address.Address.GetAddressBytes()
+                if ($bytes[0] -eq 169 -and $bytes[1] -eq 254) { continue }
+                [pscustomobject]@{ Text = "$($bytes[0]).$($bytes[1]).$($bytes[2]).0/24"; Gateway = [bool]$properties.GatewayAddresses.Count }
+            }
+        }
+        $pick = @($found | Where-Object { $_.Gateway }) + @($found) | Select-Object -First 1
+        if ($pick) { return $pick.Text }
+    }
+    catch { }
+    ''
+}
+
+function Update-PSTermScanView {
+    <# Take what the scanner has found into the table, and say how far it is. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Scan)
+
+    $scanner = $Scan.Scanner
+    if (-not $scanner) { return }
+    $running = $scanner.Running
+    foreach ($found in $scanner.TakeFound()) {
+        $known = Get-PSTermScanKnown -Store $State.Store -Found $found
+        $software = $(if ($found.Banner) { $found.Software } else { 'no SSH greeting' })
+        # Ticked from the start: SSH servers that are not in the list yet.
+        $tick = $(if ($found.Banner -and -not $known) { $Scan.On } else { $Scan.Off })
+        $at = $Scan.Grid.Rows.Add(@($tick, $found.Address, [string]$found.Port, $found.Name, $software, $known))
+        $Scan.Grid.Rows[$at].Tag = $found
+    }
+    $count = $Scan.Grid.Rows.Count
+    $Scan.Status.Text = "Looked at $($scanner.Done) of $($scanner.Total): $count found."
+    if ($running) { return }
+
+    $Scan.Timer.Stop()
+    if ($count) { $Scan.Grid.Sort($Scan.Grid.Columns[1], [System.ComponentModel.ListSortDirection]::Ascending) }
+    $Scan.Status.Text = $(if ($scanner.Done -lt $scanner.Total) { "Stopped after $($scanner.Done) of $($scanner.Total): $count found." }
+        else { "Done: $count found at $($scanner.Total) address(es) and port(s)." })
+    $Scan.Button.Text = 'Scan'
+}
+
+function Start-PSTermScan {
+    <# The Scan button: start, or stop when one is running. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Scan)
+
+    if ($Scan.Scanner -and $Scan.Scanner.Running) {
+        $Scan.Scanner.Cancel()
+        $Scan.Status.Text = 'Stopping...'
+        return
+    }
+    try {
+        $targets = [PSTerm.Automation.SshScanner]::ParseTargets($Scan.Addresses.Text)
+        $ports = [PSTerm.Automation.SshScanner]::ParsePorts($Scan.Ports.Text)
+    }
+    catch {
+        # The message of the .NET exception, without PowerShell's wrapping.
+        $Scan.Status.Text = $_.Exception.GetBaseException().Message
+        return
+    }
+    $Scan.Grid.Rows.Clear()
+    $Scan.Scanner = New-Object PSTerm.Automation.SshScanner($targets, $ports, 1500, 64)
+    $Scan.Scanner.Start()
+    $Scan.Button.Text = 'Stop'
+    $Scan.Status.Text = "Looking at $($targets.Count) address(es)..."
+    $Scan.Timer.Start()
+}
+
+function Set-PSTermScanTick {
+    <# Tick or untick rows; -Toggle turns each the other way round. #>
+    param([Parameter(Mandatory)]$Scan, [object[]]$Rows, [switch]$Toggle, [bool]$On)
+    foreach ($row in @($Rows)) {
+        $value = $(if ($Toggle) { if ([string]$row.Cells[0].Value -eq $Scan.On) { $Scan.Off } else { $Scan.On } } elseif ($On) { $Scan.On } else { $Scan.Off })
+        $row.Cells[0].Value = $value
+    }
+}
+
+function Show-PSTermNetworkScan {
+    <#
+    .SYNOPSIS
+        Find SSH servers in an address range and add the ones picked as connections.
+    #>
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '')
+
+    $theme = $State.Theme
+    $shell = New-PSTermDialogShell -State $State -Title 'Scan the network for SSH' -Width 780 -Height 520 -OkText 'Add ticked' -CancelText 'Close'
+    $scale = $shell.Scale
+    $shell.Form.FormBorderStyle = 'Sizable'
+    $shell.Form.MinimumSize = New-Object System.Drawing.Size([int](620 * $scale), [int](420 * $scale))
+
+    $fields = New-PSTermFieldGrid
+    $fields.Dock = 'Top'
+    $addressRow = New-PSTermPickRow -Control (New-PSTermTextField (Get-PSTermScanSuggestion)) -Button 'Scan'
+    [void](Add-PSTermField $fields 'Addresses' $addressRow $theme -Tips $shell.Tips -Tip 'A network (192.168.1.0/24), a range (192.168.1.10-60), single addresses or host names, separated by commas. Up to 4096 addresses at once. Only scan networks you are allowed to.')
+    $portBox = Add-PSTermField $fields 'Port' (New-PSTermTextField '22') $theme -Tips $shell.Tips -Tip 'The SSH port. Several separated by commas, such as 22, 2222.'
+    $top = '(top level)'
+    $folderBox = Add-PSTermField $fields 'Add to folder' (New-PSTermComboField -Items (@($top) + @(Get-PSTermAllFolderPaths -Store $State.Store)) -Value $(if ($Folder) { $Folder } else { $top }) -Editable) $theme -Tips $shell.Tips `
+        -Tip 'The folder new connections go into: one that exists, or a new name. They take its default settings (user name, saved login, password).'
+    $fields.ResumeLayout()
+
+    $status = New-Object System.Windows.Forms.Label
+    $status.Dock = 'Top'
+    $status.Height = [int]((New-PSTermFont).Height * 1.9)
+    $status.ForeColor = $theme.TextMuted; $status.Tag = 'muted'
+    $status.Padding = New-Object System.Windows.Forms.Padding(8, 4, 0, 0)
+    $status.Text = 'Looks for SSH servers: it connects to the port and reads the greeting. Nothing is logged in to.'
+
+    $grid = New-Object System.Windows.Forms.DataGridView
+    $grid.Dock = 'Fill'
+    $grid.ReadOnly = $true; $grid.AllowUserToAddRows = $false; $grid.AllowUserToDeleteRows = $false
+    $grid.RowHeadersVisible = $false; $grid.SelectionMode = 'FullRowSelect'
+    $grid.AllowUserToResizeRows = $false; $grid.ColumnHeadersHeightSizeMode = 'AutoSize'
+    $grid.AutoSizeColumnsMode = 'Fill'
+    $grid.Font = $shell.Form.Font
+    $grid.AccessibleName = 'Devices found'
+    [System.Windows.Forms.DataGridView].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic,Instance').SetValue($grid, $true, $null)
+    foreach ($column in @(@('Add', 9), @('Address', 26), @('Port', 10), @('Name in DNS', 32), @('SSH server', 30), @('In the list as', 24))) {
+        $at = $grid.Columns.Add(($column[0] -replace '\s', ''), $column[0])
+        $grid.Columns[$at].FillWeight = $column[1]
+    }
+    Set-PSTermGridTheme -Grid $grid -Theme $theme
+
+    # The Add column holds Yes or No (read out to a screen reader) and is painted as PSTerm's check box:
+    # the grid's own are white in the dark theme.
+    $scan = @{
+        On = 'Yes'; Off = 'No'; BoxTheme = (New-PSTermControlTheme -Theme $theme)
+        Grid = $grid; Status = $status; Button = $addressRow.Controls[1]; Addresses = $addressRow.Tag; Ports = $portBox; Scanner = $null; Timer = $null
+    }
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 250
+    $scan.Timer = $timer
+    $timer.Add_Tick({ Update-PSTermScanView -State $State -Scan $scan }.GetNewClosure())
+
+    $scan.Button.Add_Click({ Start-PSTermScan -State $State -Scan $scan }.GetNewClosure())
+    $shell.Tips.SetTip($scan.Button, 'Look for SSH servers at these addresses; press again to stop.')
+    # Enter in the address or port box starts the scan. Anywhere else it does nothing, so that it cannot
+    # start one over and throw away the ticks.
+    $shell.Form.AcceptButton = $null
+    foreach ($box in $scan.Addresses, $scan.Ports) {
+        $box.Add_KeyDown({
+            param($sender, $e)
+            if ($e.KeyCode -ne 'Return') { return }
+            $e.SuppressKeyPress = $true
+            Start-PSTermScan -State $State -Scan $scan
+        }.GetNewClosure())
+    }
+
+    $grid.Add_CellPainting({
+        param($sender, $e)
+        if ($e.ColumnIndex -ne 0 -or $e.RowIndex -lt 0) { return }
+        $selected = [bool]($e.State -band [System.Windows.Forms.DataGridViewElementStates]::Selected)
+        $e.PaintBackground($e.CellBounds, $selected)
+        $size = [int]($e.CellStyle.Font.Height * 0.85)
+        $box = New-Object System.Drawing.Rectangle(($e.CellBounds.Left + [int]($size / 2)), ($e.CellBounds.Top + [int](($e.CellBounds.Height - $size) / 2)), $size, $size)
+        [PSTerm.Render.ThemedCheckBox]::DrawBox($e.Graphics, $box, ([string]$e.Value -eq $scan.On), $true, $false, $scan.BoxTheme)
+        $e.Handled = $true
+    }.GetNewClosure())
+    $grid.Add_CellClick({
+        param($sender, $e)
+        if ($e.RowIndex -ge 0 -and $e.ColumnIndex -eq 0) { Set-PSTermScanTick -Scan $scan -Rows @($sender.Rows[$e.RowIndex]) -Toggle }
+    }.GetNewClosure())
+    $grid.Add_KeyDown({
+        param($sender, $e)
+        if ($e.KeyCode -ne [System.Windows.Forms.Keys]::Space) { return }
+        $e.SuppressKeyPress = $true
+        Set-PSTermScanTick -Scan $scan -Rows @($sender.SelectedRows) -Toggle
+    }.GetNewClosure())
+    # Addresses and ports sort by number, not as text.
+    $grid.Add_SortCompare({
+        param($sender, $e)
+        if ($e.Column.Index -notin 1, 2) { return }
+        $a = [string]$e.CellValue1; $b = [string]$e.CellValue2
+        if ($e.Column.Index -eq 2) { $e.SortResult = ([int]$a).CompareTo([int]$b) }
+        else {
+            $ka = ConvertTo-PSTermAddressKey -Text $a; if (-not $ka) { $ka = "9|$a" }
+            $kb = ConvertTo-PSTermAddressKey -Text $b; if (-not $kb) { $kb = "9|$b" }
+            $e.SortResult = [string]::CompareOrdinal($ka, $kb)
+        }
+        $e.Handled = $true
+    })
+
+    $tickAll = New-Object System.Windows.Forms.Button; $tickAll.Text = 'Tick all'
+    $tickNone = New-Object System.Windows.Forms.Button; $tickNone.Text = 'Untick all'
+    foreach ($button in $tickAll, $tickNone) { $button.Width = [int](96 * $scale); $button.Height = $shell.RowHeight }
+    $tickAll.Add_Click({ Set-PSTermScanTick -Scan $scan -Rows @($scan.Grid.Rows) -On $true }.GetNewClosure())
+    $tickNone.Add_Click({ Set-PSTermScanTick -Scan $scan -Rows @($scan.Grid.Rows) -On $false }.GetNewClosure())
+    $shell.Flow.Controls.Add($tickNone)
+    $shell.Flow.Controls.Add($tickAll)
+
+    $shell.Body.Controls.Add($grid)
+    $shell.Body.Controls.Add($status)
+    $shell.Body.Controls.Add($fields)
+
+    # "Add ticked" only closes the window when something is ticked.
+    $shell.Ok.DialogResult = 'None'
+    $shell.Ok.Add_Click({
+        if (@($scan.Grid.Rows | Where-Object { [string]$_.Cells[0].Value -eq $scan.On }).Count) { $shell.Form.DialogResult = 'OK' }
+        else { $scan.Status.Text = 'Nothing is ticked yet. Scan, then tick the devices to add.' }
+    }.GetNewClosure())
+
+    Set-PSTermFormTheme -Control $shell.Form -Theme $theme
+    try {
+        if ($shell.Form.ShowDialog($State.Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $picked = @($scan.Grid.Rows | Where-Object { [string]$_.Cells[0].Value -eq $scan.On } | ForEach-Object { $_.Tag })
+        $target = $folderBox.Text.Trim()
+        if ($target -eq $top) { $target = '' }
+        $target = Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path $target)
+        # Not twice what another PC added while this window was open.
+        $known = @($picked | Where-Object { Get-PSTermScanKnown -Store $State.Store -Found $_ })
+        Update-PSTermFromDisk -State $State -Now
+        $picked = @($picked | Where-Object { $known -contains $_ -or -not (Get-PSTermScanKnown -Store $State.Store -Found $_) })
+        $added = Add-PSTermScanned -Store $State.Store -Found $picked -Folder $target
+        Save-PSTermProfiles -Root $State.Root -Store $State.Store
+        Update-PSTermTree -State $State
+        Set-PSTermStatusMessage -State $State -Message "Added $added connection(s) from the scan$(if ($target) { " to '$target'" })."
+    }
+    finally {
+        $timer.Stop(); $timer.Dispose()
+        if ($scan.Scanner) { $scan.Scanner.Dispose() }
+        $shell.Tips.Dispose()
+        $shell.Form.Dispose()
+    }
+}

@@ -102,17 +102,14 @@ function Import-PSTermSnippets {
 
     $path = Get-PSTermSnippetPath -Root $Root
     if (-not (Test-Path -LiteralPath $path)) { return @(New-PSTermSampleSnippets) }
+    try { $raw = Read-PSTermFileText -Path $path }
+    catch {
+        Write-Warning "snippets.json could not be opened: $($_.Exception.Message)"
+        return @(New-PSTermSampleSnippets)
+    }
     try {
-        $raw = Get-Content -Raw -LiteralPath $path -Encoding UTF8
         if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
-        $data = $raw | ConvertFrom-Json
-        @($data | Where-Object { $_ -and $_.PSObject.Properties['name'] -and $_.PSObject.Properties['text'] } | ForEach-Object {
-            [pscustomobject]@{
-                id   = $(if ($_.PSObject.Properties['id'] -and $_.id) { [string]$_.id } else { [guid]::NewGuid().ToString('N') })
-                name = [string]$_.name
-                text = [string]$_.text
-            }
-        })
+        @(ConvertFrom-PSTermSnippetText -Text $raw)
     }
     catch {
         $kept = Keep-PSTermUnreadableFile -Path $path
@@ -121,9 +118,47 @@ function Import-PSTermSnippets {
     }
 }
 
+function ConvertFrom-PSTermSnippetText {
+    <# The snippets in a snippets.json text. One without an id gets the same one every time it is read. #>
+    param([Parameter(Mandatory)][string]$Text)
+    $data = $Text | ConvertFrom-Json
+    $seen = @{}
+    foreach ($entry in @($data | Where-Object { $_ -and $_.PSObject.Properties['name'] -and $_.PSObject.Properties['text'] })) {
+        $id = $(if ($entry.PSObject.Properties['id']) { [string]$entry.id } else { '' })
+        if (-not $id) {
+            $content = "$($entry.name)`n$($entry.text)"
+            $seen[$content] = 1 + [int]$seen[$content]
+            $id = Get-PSTermContentId -Text "$content`n$($seen[$content])"
+        }
+        [pscustomobject]@{ id = $id; name = [string]$entry.name; text = [string]$entry.text }
+    }
+}
+
 function Save-PSTermSnippets {
+    <#
+    .SYNOPSIS
+        Save the snippets. With -Base (the list as the caller read it), what another PC on the same folder
+        saved since then is kept, and the list as written is returned.
+    #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Snippet)
-    $json = ConvertTo-Json -InputObject @($Snippet) -Depth 4
-    Write-PSTermFileAtomic -Path (Get-PSTermSnippetPath -Root $Root) -Text $json
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Snippet, [AllowEmptyCollection()][object[]]$Base)
+    $path = Get-PSTermSnippetPath -Root $Root
+    $lock = Lock-PSTermFile -Path $path
+    try {
+        $list = @($Snippet)
+        if ($PSBoundParameters.ContainsKey('Base') -and (Test-Path -LiteralPath $path)) {
+            # Read strictly: the examples that stand in for an unreadable file must not be merged with.
+            $text = Read-PSTermFileText -Path $path
+            if (-not [string]::IsNullOrWhiteSpace($text)) {
+                try {
+                    $theirs = @(ConvertFrom-PSTermSnippetText -Text $text)
+                    $list = Merge-PSTermRecords -Base @($Base) -Mine $list -Theirs $theirs -Key 'id'
+                }
+                catch { [void](Keep-PSTermUnreadableFile -Path $path) }
+            }
+        }
+        Write-PSTermFileAtomic -Path $path -Text (ConvertTo-Json -InputObject @($list) -Depth 4)
+        if ($PSBoundParameters.ContainsKey('Base')) { $list }
+    }
+    finally { if ($lock) { $lock.Dispose() } }
 }

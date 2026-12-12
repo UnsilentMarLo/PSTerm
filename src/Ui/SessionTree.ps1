@@ -248,6 +248,7 @@ function Update-PSTermTree {
 
     Update-PSTermTreeScroll -State $State
     Update-PSTermTreeButtons -State $State
+    Start-PSTermAddressLookup -State $State
 }
 
 function Update-PSTermTreeButtons {
@@ -493,6 +494,60 @@ function Invoke-PSTermMoveEntry {
     if ($result -eq 'manual') { Show-PSTermArrangedByHand -State $State -Folder (Get-PSTermEntryFolder -Store $State.Store -Kind $Kind -Value $Value) }
 }
 
+function Start-PSTermAddressLookup {
+    <#
+    .SYNOPSIS
+        Look up the host names that sorting by IP address asked for, without holding the window; the list is
+        sorted again when they are all answered.
+    #>
+    param([Parameter(Mandatory)]$State)
+    if (-not $script:PSTermSortWanted.Count) { return }
+    if ((Test-Path variable:script:PSTermLookupRunning) -and $script:PSTermLookupRunning) { return }
+
+    $settings = Import-PSTermSettings -Root $State.Root
+    $pending = New-Object System.Collections.ArrayList
+    foreach ($id in @($script:PSTermSortWanted.Keys)) {
+        $script:PSTermSortWanted.Remove($id)
+        $profile = Get-PSTermProfileById -Store $State.Store -Id $id
+        if (-not $profile -or [string]$profile.type -notin @('SSH', 'Telnet')) { continue }
+        $section = ([string]$profile.type).ToLowerInvariant()
+        $entered = ([string]$profile.$section.host).Trim()
+        # The name it connects to: with the DNS domain of the connection or its folder added.
+        $full = ([string](Get-PSTermConnectProfile -Store $State.Store -Profile $profile -Settings $settings).$section.host).Trim()
+        $task = $null
+        try { $task = [System.Net.Dns]::GetHostAddressesAsync($full) } catch { }
+        [void]$pending.Add(@{ Id = $id; Host = $entered; Task = $task })
+    }
+    if (-not $pending.Count) { return }
+
+    $script:PSTermLookupRunning = $true
+    Set-PSTermStatusMessage -State $State -Message "Looking up $($pending.Count) address(es) to sort by..."
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 150
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    $timer.Add_Tick({ Complete-PSTermAddressLookup -State $State -Pending $pending -Timer $timer -Until $until }.GetNewClosure())
+    $timer.Start()
+}
+
+function Complete-PSTermAddressLookup {
+    param([Parameter(Mandatory)]$State, $Pending, $Timer, [DateTime]$Until)
+    if ([DateTime]::UtcNow -lt $Until -and @($Pending | Where-Object { $_.Task -and -not $_.Task.IsCompleted }).Count) { return }
+    $Timer.Stop(); $Timer.Dispose()
+    foreach ($item in $Pending) {
+        $address = ''
+        if ($item.Task -and $item.Task.IsCompleted -and -not $item.Task.IsFaulted -and -not $item.Task.IsCanceled) {
+            $found = @($item.Task.Result)
+            $first = @($found | Where-Object { $_.AddressFamily -eq 'InterNetwork' }) + $found | Select-Object -First 1
+            if ($first) { $address = $first.ToString() }
+        }
+        $script:PSTermSortAddresses[$item.Id] = @{ Host = $item.Host; Address = $address }
+    }
+    $script:PSTermLookupRunning = $false
+    if ($State.Tree.IsDisposed) { return }
+    Set-PSTermStatusMessage -State $State -Message ''
+    Update-PSTermTree -State $State
+}
+
 function Invoke-PSTermSetSort {
     param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder, [AllowEmptyString()][string]$By, [bool]$Descending)
     Set-PSTermFolderSort -Store $State.Store -Path $Folder -By $By -Descending $Descending
@@ -513,7 +568,7 @@ function Invoke-PSTermLabelSeparator {
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Id)
     $separator = Get-PSTermSeparators -Store $State.Store | Where-Object { $_.id -eq $Id } | Select-Object -First 1
     if (-not $separator) { return }
-    $answer = Show-PSTermInputDialog -State $State -Title 'Separator' -Prompt 'Text on the line (empty for a plain line):' -Value ([string]$separator.label)
+    $answer = Show-PSTermInputDialog -State $State -Title 'Rename separator' -Prompt 'Label (leave empty for a plain line):' -Value ([string]$separator.label)
     if (-not $answer) { return }
     $separator.label = $answer.Value.Trim()
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
@@ -540,7 +595,7 @@ function Add-PSTermArrangeMenu {
     [void](Add-PSTermMenuItem $menu 'Move up' { Invoke-PSTermMoveEntry -State $State -Kind $Kind -Value $Value -Delta -1 }.GetNewClosure() "One place up (Alt+Up). You can also drag it.$note" ($index -gt 0))
     [void](Add-PSTermMenuItem $menu 'Move down' { Invoke-PSTermMoveEntry -State $State -Kind $Kind -Value $Value -Delta 1 }.GetNewClosure() "One place down (Alt+Down). You can also drag it.$note" ($index -ge 0 -and $index -lt $entries.Count - 1))
     if ($Kind -ne 's') {
-        [void](Add-PSTermMenuItem $menu 'Add separator below' { Invoke-PSTermAddSeparator -State $State -Folder $folder -AfterKind $Kind -AfterValue $Value }.GetNewClosure() 'A line below this, with text if you like. Sorting by name, host or type keeps to each side of a line.')
+        [void](Add-PSTermMenuItem $menu 'Add separator below' { Invoke-PSTermAddSeparator -State $State -Folder $folder -AfterKind $Kind -AfterValue $Value }.GetNewClosure() 'A line below this, with a label if you like. Sorting keeps to each side of a line.')
     }
 }
 
@@ -549,7 +604,7 @@ function Add-PSTermSortMenu {
     param($Menu, [Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder)
     $sort = Get-PSTermFolderSort -Store $State.Store -Path $Folder
     $item = $Menu.Items.Add('Sort')
-    $item.ToolTipText = $(if ($Folder) { 'How this folder''s connections and subfolders are ordered. Subfolders without their own choice follow it.' } else { 'How the top of the list is ordered. Folders without their own choice follow it.' })
+    $item.ToolTipText = $(if ($Folder) { "How the connections and subfolders of '$Folder' are ordered. Subfolders without their own choice follow it." } else { 'How the top of the list is ordered. Folders without their own choice follow it.' })
     $item.DropDown.Renderer = $Menu.Renderer
     $item.DropDown.BackColor = $State.Theme.Surface
     $item.DropDown.ForeColor = $State.Theme.Text
@@ -598,8 +653,9 @@ function Show-PSTermTreeContext {
         [void](Add-PSTermMenuItem $menu 'Expand all folders' { Set-PSTermAllFolders -State $State -Folded $false }.GetNewClosure() 'Open every folder in the list.')
         [void]$menu.Items.Add('-')
         Add-PSTermSortMenu -Menu $menu -State $State -Folder ''
-        [void](Add-PSTermMenuItem $menu 'Add separator' { Invoke-PSTermAddSeparator -State $State -Folder '' }.GetNewClosure() 'A line at the end of the top level, with text if you like. Sorting by name, host or type keeps to each side of a line.')
+        [void](Add-PSTermMenuItem $menu 'Add separator' { Invoke-PSTermAddSeparator -State $State -Folder '' }.GetNewClosure() 'A line at the end of the top level, with a label if you like. Sorting keeps to each side of a line.')
         [void]$menu.Items.Add('-')
+        [void](Add-PSTermMenuItem $menu 'Scan the network for SSH...' { Show-PSTermNetworkScan -State $State }.GetNewClosure() 'Find SSH servers in an address range and add the ones you pick.')
         [void](Add-PSTermMenuItem $menu 'Import from CSV...' { Invoke-PSTermImportCsv -State $State }.GetNewClosure() 'Create connections from a spreadsheet export.')
         [void](Add-PSTermMenuItem $menu 'Import PSTerm session file...' { Invoke-PSTermImportSessions -State $State }.GetNewClosure())
         $menu.Show($Location)
@@ -638,6 +694,7 @@ function Show-PSTermTreeContext {
                 $entry.Enabled = ([string]$profile.folder -ne $target)
                 $entry.Add_Click({ [void](Move-PSTermProfileToFolder -Store $State.Store -Id $id -Path $target); Save-PSTermProfiles -Root $State.Root -Store $State.Store; Update-PSTermTree -State $State }.GetNewClosure())
             }
+            if (-not ($Node.Parent -and [string]$Node.Parent.Tag -eq 'pin:')) { Add-PSTermSortMenu -Menu $menu -State $State -Folder ([string]$profile.folder) }
             Add-PSTermArrangeMenu -Menu $menu -State $State -Kind p -Value $id
 
             [void]$menu.Items.Add('-')
@@ -662,11 +719,13 @@ function Show-PSTermTreeContext {
             [void]$menu.Items.Add('-')
             [void](Add-PSTermMenuItem $menu 'Export folder...' { Invoke-PSTermExportSessions -State $State -Scope Folder -Target $path }.GetNewClosure() 'Save this folder, its settings and its connections to a file you can share.')
             [void](Add-PSTermMenuItem $menu 'Import CSV into this folder...' { Invoke-PSTermImportCsv -State $State -Folder $path }.GetNewClosure())
+            [void](Add-PSTermMenuItem $menu 'Scan for SSH into this folder...' { Show-PSTermNetworkScan -State $State -Folder $path }.GetNewClosure() 'Find SSH servers in an address range and add the ones you pick here.')
             [void](Add-PSTermMenuItem $menu 'Delete folder' { Invoke-PSTermDeleteFolder -State $State -Path $path }.GetNewClosure() 'Delete the folder.')
         }
         's' {
             $sid = $info.Value
-            [void](Add-PSTermMenuItem $menu 'Text...' { Invoke-PSTermLabelSeparator -State $State -Id $sid }.GetNewClosure() 'The text on the line, such as "Core" or "Access". Empty for a plain line.')
+            [void](Add-PSTermMenuItem $menu 'Rename...' { Invoke-PSTermLabelSeparator -State $State -Id $sid }.GetNewClosure() 'The label on the line, such as "Core" or "Access"; empty for a plain line (F2).')
+            Add-PSTermSortMenu -Menu $menu -State $State -Folder ([string](Get-PSTermEntryFolder -Store $State.Store -Kind s -Value $sid))
             Add-PSTermArrangeMenu -Menu $menu -State $State -Kind s -Value $sid
             [void]$menu.Items.Add('-')
             [void](Add-PSTermMenuItem $menu 'Remove separator' { Invoke-PSTermRemoveSeparator -State $State -Id $sid }.GetNewClosure() 'Take the line away. The connections stay where they are.')
@@ -789,11 +848,12 @@ function Invoke-PSTermDeleteFolder {
     }
 
     $deleted = @(Remove-PSTermFolder -Store $State.Store -Path $Path -DeleteContents:$contents)
-    foreach ($id in $deleted) {
-        foreach ($key in @("profile:$id")) { Remove-PSTermSecret -Root $State.Root -Key $key }
-    }
-    Remove-PSTermSecret -Root $State.Root -Key "folder:$Path"
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    # Passwords go only for what is really gone: what another PC changed meanwhile is kept.
+    foreach ($id in $deleted) {
+        if (-not (Get-PSTermProfileById -Store $State.Store -Id $id)) { Remove-PSTermSecret -Root $State.Root -Key "profile:$id" }
+    }
+    if (-not (@($State.Store.folders) | Where-Object { $_ -and $_.path -eq $Path })) { Remove-PSTermSecret -Root $State.Root -Key "folder:$Path" }
     Update-PSTermTree -State $State
 }
 

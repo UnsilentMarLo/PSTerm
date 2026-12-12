@@ -273,7 +273,8 @@ namespace PSTerm.Render
             Rectangle[] panes = PaneBounds();
             for (int i = 0; i < panes.Length; i++)
             {
-                if (_panes[i] == null) DrawEmpty(g, ContentOf(panes[i]), s);
+                // With one pane and nothing open there is nothing to explain: the area is simply empty.
+                if (_panes[i] == null && PaneCount > 1) DrawEmpty(g, ContentOf(panes[i]), s);
                 if (PaneCount > 1) DrawHeader(g, HeaderOf(panes[i]), i, s);
             }
         }
