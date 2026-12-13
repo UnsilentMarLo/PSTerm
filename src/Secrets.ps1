@@ -99,8 +99,11 @@ function Import-PSTermSecrets {
     $path = Get-PSTermSecretPath -Root $Root
     if (-not (Test-Path -LiteralPath $path)) { return @{} }
 
+    # Held by someone else is not broken: it fails, rather than passing for a store with nothing in it
+    # (which the next password saved would replace).
+    try { $raw = Read-PSTermFileText -Path $path }
+    catch { throw "The saved passwords could not be opened: $($_.Exception.Message)" }
     try {
-        $raw = Get-Content -Raw -LiteralPath $path -Encoding UTF8
         if ([string]::IsNullOrWhiteSpace($raw)) { return @{} }
         $data = $raw | ConvertFrom-Json
 
@@ -144,17 +147,22 @@ function Set-PSTermSecret {
         [Parameter(Mandatory)][AllowEmptyString()][string]$Value
     )
 
-    $secrets = Import-PSTermSecrets -Root $Root
-    if ([string]::IsNullOrEmpty($Value)) {
-        $secrets.Remove($Key) | Out-Null
+    # Read and written under one lock: another PC on the folder may be saving a password too.
+    $lock = Lock-PSTermFile -Path (Get-PSTermSecretPath -Root $Root)
+    try {
+        $secrets = Import-PSTermSecrets -Root $Root
+        if ([string]::IsNullOrEmpty($Value)) {
+            $secrets.Remove($Key) | Out-Null
+        }
+        else {
+            # Locked (a master password this PC was not given): kept for this PC only, and moved under the
+            # master password by Update-PSTermVaultEntries once the PC is unlocked.
+            $vaultKey = Get-PSTermVaultKey -Secrets $secrets
+            $secrets[$Key] = if ($vaultKey) { 'v:' + (Protect-PSTermVaultString -Key $vaultKey -Name $Key -Value $Value) } else { Protect-PSTermString -Value $Value }
+        }
+        Save-PSTermSecrets -Root $Root -Secrets $secrets
     }
-    else {
-        # Locked (a master password this PC was not given): kept for this PC only, and moved under the
-        # master password by Update-PSTermVaultEntries once the PC is unlocked.
-        $vaultKey = Get-PSTermVaultKey -Secrets $secrets
-        $secrets[$Key] = if ($vaultKey) { 'v:' + (Protect-PSTermVaultString -Key $vaultKey -Name $Key -Value $Value) } else { Protect-PSTermString -Value $Value }
-    }
-    Save-PSTermSecrets -Root $Root -Secrets $secrets
+    finally { if ($lock) { $lock.Dispose() } }
     $Key
 }
 
@@ -172,6 +180,14 @@ function Get-PSTermSecret {
     $secrets = Import-PSTermSecrets -Root $Root
     if (-not $secrets.ContainsKey($Key)) { return $null }
     Read-PSTermSecretEntry -Secrets $secrets -Key $Key
+}
+
+function Test-PSTermSecretSaved {
+    <# True when something is saved under the key, whether or not this PC can read it. #>
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][AllowEmptyString()][string]$Key)
+
+    if ([string]::IsNullOrWhiteSpace($Key)) { return $false }
+    (Import-PSTermSecrets -Root $Root).ContainsKey($Key)
 }
 
 function Test-PSTermSecretUnreadable {
@@ -192,11 +208,15 @@ function Remove-PSTermSecret {
         [Parameter(Mandatory)][string]$Root,
         [Parameter(Mandatory)][string]$Key
     )
-    $secrets = Import-PSTermSecrets -Root $Root
-    if ($secrets.ContainsKey($Key)) {
-        $secrets.Remove($Key) | Out-Null
-        Save-PSTermSecrets -Root $Root -Secrets $secrets
+    $lock = Lock-PSTermFile -Path (Get-PSTermSecretPath -Root $Root)
+    try {
+        $secrets = Import-PSTermSecrets -Root $Root
+        if ($secrets.ContainsKey($Key)) {
+            $secrets.Remove($Key) | Out-Null
+            Save-PSTermSecrets -Root $Root -Secrets $secrets
+        }
     }
+    finally { if ($lock) { $lock.Dispose() } }
 }
 
 # =============================================================================
@@ -390,20 +410,25 @@ function Update-PSTermVaultEntries {
     #>
     param([Parameter(Mandatory)][string]$Root)
 
-    $secrets = Import-PSTermSecrets -Root $Root
-    $vaultKey = Get-PSTermVaultKey -Secrets $secrets
-    if (-not $vaultKey) { return 0 }
-    $moved = 0
-    foreach ($name in @($secrets.Keys)) {
-        $value = [string]$secrets[$name]
-        if ($name -eq $script:PSTermVaultEntry -or $value.StartsWith('v:')) { continue }
-        $plain = Unprotect-PSTermString -Value $value
-        if ($null -eq $plain) { continue }
-        $secrets[$name] = 'v:' + (Protect-PSTermVaultString -Key $vaultKey -Name $name -Value $plain)
-        $moved++
+    # Read and written under one lock: another PC on the folder may be saving a password meanwhile.
+    $lock = Lock-PSTermFile -Path (Get-PSTermSecretPath -Root $Root)
+    try {
+        $secrets = Import-PSTermSecrets -Root $Root
+        $vaultKey = Get-PSTermVaultKey -Secrets $secrets
+        if (-not $vaultKey) { return 0 }
+        $moved = 0
+        foreach ($name in @($secrets.Keys)) {
+            $value = [string]$secrets[$name]
+            if ($name -eq $script:PSTermVaultEntry -or $value.StartsWith('v:')) { continue }
+            $plain = Unprotect-PSTermString -Value $value
+            if ($null -eq $plain) { continue }
+            $secrets[$name] = 'v:' + (Protect-PSTermVaultString -Key $vaultKey -Name $name -Value $plain)
+            $moved++
+        }
+        if ($moved) { Save-PSTermVaultFile -Root $Root -Secrets $secrets }
+        $moved
     }
-    if ($moved) { Save-PSTermVaultFile -Root $Root -Secrets $secrets }
-    $moved
+    finally { if ($lock) { $lock.Dispose() } }
 }
 
 function Enable-PSTermVault {
@@ -420,31 +445,36 @@ function Enable-PSTermVault {
         [int]$Iterations = $script:PSTermVaultIterations
     )
 
-    $secrets = Import-PSTermSecrets -Root $Root
-    $old = Get-PSTermVaultHeader -Secrets $secrets
-    if (-not $old -and $secrets.ContainsKey($script:PSTermVaultEntry)) { throw 'credentials.dat has a master password entry that this version cannot read.' }
-    if ($old -and -not (Get-PSTermVaultKey -Secrets $secrets)) { throw 'Unlock with the current master password first.' }
+    # Read and written under one lock: another PC on the folder may be saving a password meanwhile.
+    $lock = Lock-PSTermFile -Path (Get-PSTermSecretPath -Root $Root)
+    try {
+        $secrets = Import-PSTermSecrets -Root $Root
+        $old = Get-PSTermVaultHeader -Secrets $secrets
+        if (-not $old -and $secrets.ContainsKey($script:PSTermVaultEntry)) { throw 'credentials.dat has a master password entry that this version cannot read.' }
+        if ($old -and -not (Get-PSTermVaultKey -Secrets $secrets)) { throw 'Unlock with the current master password first.' }
 
-    $plain = @{}
-    $unreadable = 0
-    foreach ($name in @($secrets.Keys)) {
-        if ($name -eq $script:PSTermVaultEntry) { continue }
-        $value = Read-PSTermSecretEntry -Secrets $secrets -Key $name
-        if ($null -eq $value) { $unreadable++ } else { $plain[$name] = $value }
+        $plain = @{}
+        $unreadable = 0
+        foreach ($name in @($secrets.Keys)) {
+            if ($name -eq $script:PSTermVaultEntry) { continue }
+            $value = Read-PSTermSecretEntry -Secrets $secrets -Key $name
+            if ($null -eq $value) { $unreadable++ } else { $plain[$name] = $value }
+        }
+
+        $id = [guid]::NewGuid().ToString('N')
+        $dataKey = New-PSTermRandomBytes -Count 64
+        $salt = New-PSTermRandomBytes -Count 16
+        $passwordKey = Get-PSTermPasswordKey -Password $Password -Salt $salt -Iterations $Iterations
+        $wrapped = Protect-PSTermVaultString -Key $passwordKey -Name $id -Value ([Convert]::ToBase64String($dataKey))
+        $secrets[$script:PSTermVaultEntry] = "1|$id|$Iterations|$([Convert]::ToBase64String($salt))|$wrapped"
+        foreach ($name in @($plain.Keys)) { $secrets[$name] = 'v:' + (Protect-PSTermVaultString -Key $dataKey -Name $name -Value $plain[$name]) }
+
+        Save-PSTermVaultKey -Id $id -Key $dataKey
+        Save-PSTermVaultFile -Root $Root -Secrets $secrets
+        if ($old) { Remove-PSTermVaultKey -Id $old.Id }
+        [pscustomobject]@{ Moved = $plain.Count; Unreadable = $unreadable }
     }
-
-    $id = [guid]::NewGuid().ToString('N')
-    $dataKey = New-PSTermRandomBytes -Count 64
-    $salt = New-PSTermRandomBytes -Count 16
-    $passwordKey = Get-PSTermPasswordKey -Password $Password -Salt $salt -Iterations $Iterations
-    $wrapped = Protect-PSTermVaultString -Key $passwordKey -Name $id -Value ([Convert]::ToBase64String($dataKey))
-    $secrets[$script:PSTermVaultEntry] = "1|$id|$Iterations|$([Convert]::ToBase64String($salt))|$wrapped"
-    foreach ($name in @($plain.Keys)) { $secrets[$name] = 'v:' + (Protect-PSTermVaultString -Key $dataKey -Name $name -Value $plain[$name]) }
-
-    Save-PSTermVaultKey -Id $id -Key $dataKey
-    Save-PSTermVaultFile -Root $Root -Secrets $secrets
-    if ($old) { Remove-PSTermVaultKey -Id $old.Id }
-    [pscustomobject]@{ Moved = $plain.Count; Unreadable = $unreadable }
+    finally { if ($lock) { $lock.Dispose() } }
 }
 
 function Unlock-PSTermVault {
@@ -472,30 +502,40 @@ function Disable-PSTermVault {
     <# Back to DPAPI: the passwords stay readable on this PC only. #>
     param([Parameter(Mandatory)][string]$Root)
 
-    $secrets = Import-PSTermSecrets -Root $Root
-    $header = Get-PSTermVaultHeader -Secrets $secrets
-    if (-not $header) { return }
-    if (-not (Get-PSTermVaultKey -Secrets $secrets)) { throw 'Unlock with the master password first.' }
-    foreach ($name in @($secrets.Keys)) {
-        if ($name -eq $script:PSTermVaultEntry -or -not ([string]$secrets[$name]).StartsWith('v:')) { continue }
-        $value = Read-PSTermSecretEntry -Secrets $secrets -Key $name
-        if ($null -ne $value) { $secrets[$name] = Protect-PSTermString -Value $value }
+    # Read and written under one lock: another PC on the folder may be saving a password meanwhile.
+    $lock = Lock-PSTermFile -Path (Get-PSTermSecretPath -Root $Root)
+    try {
+        $secrets = Import-PSTermSecrets -Root $Root
+        $header = Get-PSTermVaultHeader -Secrets $secrets
+        if (-not $header) { return }
+        if (-not (Get-PSTermVaultKey -Secrets $secrets)) { throw 'Unlock with the master password first.' }
+        foreach ($name in @($secrets.Keys)) {
+            if ($name -eq $script:PSTermVaultEntry -or -not ([string]$secrets[$name]).StartsWith('v:')) { continue }
+            $value = Read-PSTermSecretEntry -Secrets $secrets -Key $name
+            if ($null -ne $value) { $secrets[$name] = Protect-PSTermString -Value $value }
+        }
+        $secrets.Remove($script:PSTermVaultEntry)
+        Save-PSTermVaultFile -Root $Root -Secrets $secrets
+        Remove-PSTermVaultKey -Id $header.Id
     }
-    $secrets.Remove($script:PSTermVaultEntry)
-    Save-PSTermVaultFile -Root $Root -Secrets $secrets
-    Remove-PSTermVaultKey -Id $header.Id
+    finally { if ($lock) { $lock.Dispose() } }
 }
 
 function Remove-PSTermVault {
     <# For a forgotten master password: it goes, and with it every password saved under it. Returns how many. #>
     param([Parameter(Mandatory)][string]$Root)
 
-    $secrets = Import-PSTermSecrets -Root $Root
-    $header = Get-PSTermVaultHeader -Secrets $secrets
-    $lost = @($secrets.Keys | Where-Object { ([string]$secrets[$_]).StartsWith('v:') })
-    foreach ($name in $lost) { $secrets.Remove($name) }
-    $secrets.Remove($script:PSTermVaultEntry)
-    Save-PSTermVaultFile -Root $Root -Secrets $secrets
-    if ($header) { Remove-PSTermVaultKey -Id $header.Id }
-    $lost.Count
+    # Read and written under one lock: another PC on the folder may be saving a password meanwhile.
+    $lock = Lock-PSTermFile -Path (Get-PSTermSecretPath -Root $Root)
+    try {
+        $secrets = Import-PSTermSecrets -Root $Root
+        $header = Get-PSTermVaultHeader -Secrets $secrets
+        $lost = @($secrets.Keys | Where-Object { ([string]$secrets[$_]).StartsWith('v:') })
+        foreach ($name in $lost) { $secrets.Remove($name) }
+        $secrets.Remove($script:PSTermVaultEntry)
+        Save-PSTermVaultFile -Root $Root -Secrets $secrets
+        if ($header) { Remove-PSTermVaultKey -Id $header.Id }
+        $lost.Count
+    }
+    finally { if ($lock) { $lock.Dispose() } }
 }

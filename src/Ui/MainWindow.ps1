@@ -72,6 +72,10 @@ function New-PSTermMainWindow {
         # Connections waiting for a reverse-DNS answer.
         Lookups     = (New-Object System.Collections.Generic.List[psobject])
         MainTimer   = $null
+        # When the connection list is next compared with its file (another PC on the folder may save it),
+        # and what the file looked like then.
+        NextDiskCheck = [DateTime]::MinValue
+        DiskStamp   = ''
         # Lines sent with the broadcast window, newest first.
         BroadcastHistory = @()
         # Snippets with @wait directives that are running, and the timer that carries them on.
@@ -549,6 +553,10 @@ function New-PSTermMainWindow {
             $e.SuppressKeyPress = $true
             Invoke-PSTermRenameFolder -State $state -Path $info.Value
         }
+        elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::F2 -and $info.Kind -eq 's') {
+            $e.SuppressKeyPress = $true
+            Invoke-PSTermLabelSeparator -State $state -Id $info.Value
+        }
     }.GetNewClosure())
 
     $tree.Add_NodeContext({
@@ -812,6 +820,7 @@ function Show-PSTermImportMenu {
 
     $menu = New-PSTermMenu -Theme $State.Theme
     $items = @(
+        @('Scan the network for SSH...', { Show-PSTermNetworkScan -State $State }, 'Find SSH servers in an address range and add the ones you pick.'),
         @('From CSV file...', { Invoke-PSTermImportCsv -State $State }, 'Create connections from a spreadsheet export, for example a NetBox IP address list.'),
         @('From PSTerm session file...', { Invoke-PSTermImportSessions -State $State }, 'Load a .psterm file exported from PSTerm.'),
         @('From PuTTY sessions', { Invoke-PSTermImportPutty -State $State }, 'Read the sessions saved by PuTTY on this PC.'),
@@ -879,9 +888,37 @@ function Start-PSTermBackgroundWork {
         Update-PSTermDetectedPorts -State $State
         Update-PSTermLookups -State $State
         Update-PSTermTabActivity -State $State
+        Update-PSTermFromDisk -State $State
     }.GetNewClosure())
     $timer.Start()
     $State.MainTimer = $timer
+}
+
+function Update-PSTermFromDisk {
+    <# Show what was saved to the connection list elsewhere (another PC using the same profile folder). #>
+    param([Parameter(Mandatory)]$State, [switch]$Now)
+    if (-not $Now) {
+        if ([DateTime]::UtcNow -lt $State.NextDiskCheck) { return }
+        # Not while a dialog is open over the window (it works on what it was opened with), nor mid-drag.
+        if ([System.Windows.Forms.Form]::ActiveForm -ne $State.Form -or [System.Windows.Forms.Control]::MouseButtons -ne 'None') { return }
+    }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        $file = New-Object System.IO.FileInfo((Get-PSTermProfilePath -Root $State.Root))
+        if ($file.Exists) {
+            $stamp = "$($file.FullName)|$($file.LastWriteTimeUtc.Ticks)|$($file.Length)"
+            if ($stamp -ne $State.DiskStamp) {
+                $State.DiskStamp = $stamp
+                if (Sync-PSTermProfiles -Root $State.Root -Store $State.Store) {
+                    Update-PSTermTree -State $State
+                    Set-PSTermStatusMessage -State $State -Message 'The connection list was changed elsewhere and has been updated here.'
+                }
+            }
+        }
+    }
+    catch { $State.DiskStamp = '' }
+    # A share that answers slowly, or not at all, is asked less often.
+    $State.NextDiskCheck = [DateTime]::UtcNow.AddSeconds($(if ($watch.ElapsedMilliseconds -gt 500) { 60 } else { 3 }))
 }
 
 function Set-PSTermStatusMessage {

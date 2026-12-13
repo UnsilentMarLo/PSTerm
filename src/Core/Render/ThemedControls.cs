@@ -379,6 +379,39 @@ namespace PSTerm.Render
 
         private int BoxSize { get { return Math.Max(13, (int)Math.Round(Font.Height * 0.95)); } }
 
+        /// <summary>The box and its tick, for a check box and for a table cell that holds one.</summary>
+        public static void DrawBox(Graphics g, Rectangle box, bool isChecked, bool enabled, bool hover, ControlTheme theme)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int size = box.Width;
+            if (isChecked)
+            {
+                using (SolidBrush brush = new SolidBrush(enabled ? theme.Accent : theme.TextDisabled))
+                    g.FillRectangle(brush, box);
+
+                // Check glyph drawn as two strokes, so it stays crisp at any size.
+                using (Pen pen = new Pen(theme.AccentText, Math.Max(1.6f, size / 8f)))
+                {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    pen.LineJoin = LineJoin.Round;
+                    float l = box.Left, t = box.Top, s = size;
+                    g.DrawLines(pen, new PointF[] {
+                        new PointF(l + s * 0.24f, t + s * 0.52f),
+                        new PointF(l + s * 0.43f, t + s * 0.72f),
+                        new PointF(l + s * 0.77f, t + s * 0.30f)
+                    });
+                }
+            }
+            else
+            {
+                using (SolidBrush brush = new SolidBrush(hover ? theme.FieldHover : theme.Field))
+                    g.FillRectangle(brush, box);
+                using (Pen pen = new Pen(hover ? theme.BorderStrong : theme.Border))
+                    g.DrawRectangle(pen, box.Left, box.Top, box.Width - 1, box.Height - 1);
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -396,33 +429,7 @@ namespace PSTerm.Render
 
             int size = BoxSize;
             Rectangle box = new Rectangle(1, (Height - size) / 2, size, size);
-
-            if (Checked)
-            {
-                using (SolidBrush brush = new SolidBrush(Enabled ? _theme.Accent : _theme.TextDisabled))
-                    g.FillRectangle(brush, box);
-
-                // Check glyph drawn as two strokes, so it stays crisp at any size.
-                using (Pen pen = new Pen(_theme.AccentText, Math.Max(1.6f, size / 8f)))
-                {
-                    pen.StartCap = LineCap.Round;
-                    pen.EndCap = LineCap.Round;
-                    pen.LineJoin = LineJoin.Round;
-                    float l = box.Left, t = box.Top, s = size;
-                    g.DrawLines(pen, new PointF[] {
-                        new PointF(l + s * 0.24f, t + s * 0.52f),
-                        new PointF(l + s * 0.43f, t + s * 0.72f),
-                        new PointF(l + s * 0.77f, t + s * 0.30f)
-                    });
-                }
-            }
-            else
-            {
-                using (SolidBrush brush = new SolidBrush(_hover ? _theme.FieldHover : _theme.Field))
-                    g.FillRectangle(brush, box);
-                using (Pen pen = new Pen(_hover ? _theme.BorderStrong : _theme.Border))
-                    g.DrawRectangle(pen, box.Left, box.Top, box.Width - 1, box.Height - 1);
-            }
+            DrawBox(g, box, Checked, Enabled, _hover, _theme);
 
             g.SmoothingMode = SmoothingMode.None;
 

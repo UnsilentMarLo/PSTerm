@@ -38,6 +38,8 @@ public sealed class SessionTreeView : Control
     public event Action<SessionNode?, Point>? MenuRequested;
     public event Action<SessionNode>? ExpandedChanged;
     public event Action<SessionNode>? DeleteRequested;
+    /// <summary>F2 on a separator line.</summary>
+    public event Action<SessionNode>? RenameRequested;
     /// <summary>Alt+Up (-1) or Alt+Down (1) on a row.</summary>
     public event Action<SessionNode, int>? MoveRequested;
     /// <summary>Asked while dragging: may the row be dropped there? Target null: the empty space below the rows.</summary>
@@ -573,6 +575,10 @@ public sealed class SessionTreeView : Control
                     if (_selected.Kind is NodeKind.Profile or NodeKind.Port) Activated?.Invoke(_selected);
                     else Toggle(_selected);
                 }
+                break;
+            case Key.F2:
+                if (_selected?.Kind != NodeKind.Separator) return;
+                RenameRequested?.Invoke(_selected);
                 break;
             case Key.Delete:
             case Key.Back when e.KeyModifiers.HasFlag(KeyModifiers.Meta):

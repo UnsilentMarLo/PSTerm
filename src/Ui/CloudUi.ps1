@@ -167,6 +167,7 @@ function Invoke-PSTermImportLmc {
         $total = [ordered]@{ Added = 0; Updated = 0; Unchanged = 0; NoAddress = 0; Missing = 0 }
         $problems = New-Object System.Collections.ArrayList
         $devices = 0
+        Update-PSTermFromDisk -State $State -Now
         foreach ($project in @($read.Result)) {
             if ($project.Error) { [void]$problems.Add("$($project.Name): $($project.Error)"); continue }
             $devices += @($project.Devices).Count

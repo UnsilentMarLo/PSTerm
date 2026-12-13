@@ -10,7 +10,7 @@
     <RootNamespace>PSTerm.Desktop</RootNamespace>
     <ApplicationIcon></ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <NativeOut>$(BaseIntermediateOutputPath)native/</NativeOut>
   </PropertyGroup>
 

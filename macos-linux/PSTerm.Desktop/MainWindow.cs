@@ -81,29 +81,78 @@ public sealed class MacSettings
 
     private static string FilePath => Path.Combine(DataPaths.ProfileFolder, "mac-settings.json");
 
+    /// <summary>What the file held when these settings were read from it or written to it.</summary>
+    private string _loaded = "";
+
     /// <summary>Take every value from other settings (another profile folder's), keeping this object.</summary>
     public void CopyFrom(MacSettings other)
     {
         foreach (var p in typeof(MacSettings).GetProperties())
             if (p.CanRead && p.CanWrite) p.SetValue(this, p.GetValue(other));
+        _loaded = other._loaded;
+    }
+
+    public string ToJson() => JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+
+    public static MacSettings FromJson(string json) => JsonSerializer.Deserialize<MacSettings>(json) ?? new MacSettings();
+
+    /// <summary>Settings as text with every property there, so that two of them compare like with like.</summary>
+    private static System.Text.Json.Nodes.JsonNode? Tree(string json)
+        => System.Text.Json.Nodes.JsonNode.Parse((json.Length > 0 ? FromJson(json) : new MacSettings()).ToJson());
+
+    /// <summary>Take in what differs between <paramref name="was"/> (settings as they were) and
+    /// <paramref name="changed"/>, on top of these; where both changed one value, <paramref name="changed"/> wins.</summary>
+    public void Take(string was, string changed)
+    {
+        var merged = JsonMerge.Merge(Tree(was), Tree(changed), Tree(ToJson()));
+        string keep = _loaded;
+        CopyFrom(FromJson(merged!.ToJsonString()));
+        _loaded = keep;
     }
 
     public static MacSettings Load()
     {
         try
         {
-            if (File.Exists(FilePath)) return JsonSerializer.Deserialize<MacSettings>(File.ReadAllText(FilePath)) ?? new MacSettings();
+            if (File.Exists(FilePath))
+            {
+                string text = SharedFile.Read(FilePath);
+                var settings = FromJson(text);
+                settings._loaded = text;
+                return settings;
+            }
         }
         catch (Exception) { }
         return new MacSettings();
     }
 
+    /// <summary>Write the settings, keeping what another computer on the same profile folder saved since they
+    /// were read.</summary>
     public void Save()
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            using var held = SharedFile.Lock(FilePath);
+            if (File.Exists(FilePath))
+            {
+                string disk = SharedFile.Read(FilePath);
+                if (disk != _loaded && !string.IsNullOrWhiteSpace(disk))
+                {
+                    // Here wins where both changed one thing. A file that cannot be read is written over.
+                    try
+                    {
+                        var merged = JsonMerge.Merge(Tree(_loaded), Tree(ToJson()), Tree(disk));
+                        string keep = _loaded;
+                        CopyFrom(FromJson(merged!.ToJsonString()));
+                        _loaded = keep;
+                    }
+                    catch (JsonException) { SharedFile.KeepUnreadable(FilePath); }
+                }
+            }
+            string text = ToJson();
+            SharedFile.Write(FilePath, text);
+            _loaded = text;
         }
         catch (Exception) { }
     }
@@ -208,7 +257,8 @@ public sealed class MainWindow : Window
         _timer.Start();
 
         Closing += OnClosing;
-        Vault.KnownKeys = () => _store.SecretKeys();
+        // Asked for from a worker thread too (Vault.Update), while this thread may be changing the list.
+        Vault.KnownKeys = () => Dispatcher.UIThread.CheckAccess() ? _store.SecretKeys().ToList() : Dispatcher.UIThread.Invoke(() => _store.SecretKeys().ToList());
         Opened += async (_, _) =>
         {
             _quickBox.Focus();
@@ -324,6 +374,7 @@ public sealed class MainWindow : Window
             _settings.Save();
         };
         _tree.DeleteRequested += n => _ = DeleteNode(n);
+        _tree.RenameRequested += n => _ = RenameSeparator(n.Value);
         _tree.CanDrag = SessionMoves.CanDrag;
         _tree.DropQuery = (source, target, position) =>
         {
@@ -893,6 +944,45 @@ public sealed class MainWindow : Window
         var roots = SessionTreeModel.Build(_store, _searchBox.Text ?? "", _collapsed, _detectedPorts, _settings.DetectedPortBaud);
         _tree.SetNodes(roots, new HashSet<string>(_store.Pinned()));
         UpdateTreeButtons();
+        _ = LookUpAddresses();
+    }
+
+    private bool _lookingUp;
+
+    /// <summary>Look up the host names that sorting by IP address asked for, without holding the window; the
+    /// list is sorted again when they are all answered (Start-PSTermAddressLookup).</summary>
+    private async Task LookUpAddresses()
+    {
+        if (_lookingUp || SessionTreeModel.Wanted.Count == 0) return;
+        var pending = new List<(string Id, string Host, Task<System.Net.IPAddress[]> Answer)>();
+        foreach (string id in SessionTreeModel.Wanted.ToList())
+        {
+            SessionTreeModel.Wanted.Remove(id);
+            var p = _store.Profiles.FirstOrDefault(x => x.Id == id);
+            if (p == null || p.Type is not ("SSH" or "Telnet")) continue;
+            string section = p.Type == "SSH" ? "ssh" : "telnet";
+            string entered = Profile.Str(p.Section(section), "host").Trim();
+            // The name it connects to: with the DNS domain of the connection or its folder added.
+            string full = Profile.Str(FolderSettings.ConnectProfile(_store, p).Section(section), "host").Trim();
+            Task<System.Net.IPAddress[]> answer;
+            try { answer = System.Net.Dns.GetHostAddressesAsync(full); }
+            catch (Exception ex) { answer = Task.FromException<System.Net.IPAddress[]>(ex); }
+            pending.Add((id, entered, answer));
+        }
+        if (pending.Count == 0) return;
+        _lookingUp = true;
+        SetStatusMessage("Looking up " + pending.Count + " address(es) to sort by...");
+        await Task.WhenAny(Task.WhenAll(pending.Select(x => x.Answer)), Task.Delay(20000));
+        foreach (var (id, host, answer) in pending)
+        {
+            var found = answer.IsCompletedSuccessfully ? answer.Result : Array.Empty<System.Net.IPAddress>();
+            var first = found.FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) ?? found.FirstOrDefault();
+            SessionTreeModel.Addresses[id] = (host, first?.ToString() ?? "");
+            SessionTreeModel.Wanted.Remove(id);
+        }
+        _lookingUp = false;
+        SetStatusMessage("Ready");
+        RefreshTree();
     }
 
     private bool Filtering => (_searchBox.Text ?? "").Trim().Length > 0;
@@ -965,6 +1055,37 @@ public sealed class MainWindow : Window
         if (Find(_tree.Roots, "f:" + target, true) is { } node) _tree.Select(node);
     }
 
+    private async Task RenameSeparator(string id)
+    {
+        RefreshFromDisk();
+        var line = _store.Separators().FirstOrDefault(s => Profile.Str(s, "id") == id);
+        if (line == null) return;
+        string? label = await Ask.Input(this, "Rename separator", "Label (leave empty for a plain line):", Profile.Str(line, "label"));
+        if (label == null) return;
+        line = _store.Separators().FirstOrDefault(s => Profile.Str(s, "id") == id);
+        if (line == null) return;
+        line["label"] = label.Trim();
+        SaveStore();
+        RefreshTree();
+        if (Find(_tree.Roots, "s:" + id, true) is { } node) _tree.Select(node);
+    }
+
+    private async Task ScanNetwork(string folder)
+    {
+        RefreshFromDisk();
+        var dlg = new NetworkScanWindow(_store, folder);
+        await dlg.ShowDialog(this);
+        if (dlg.Picked == null) return;
+        // Not twice what another computer added while this window was open. What was listed already when the
+        // scan found it, and is ticked all the same, is meant.
+        RefreshFromDisk();
+        var picked = dlg.Picked.Where(f => dlg.KnownWhenFound.Contains(f) || NetworkScan.Known(_store, f).Length == 0).ToList();
+        int added = NetworkScan.Add(_store, picked, dlg.Folder);
+        SaveStore();
+        RefreshTree();
+        SetStatusMessage("Added " + added + " connection(s) from the scan" + (dlg.Folder.Length > 0 ? " to '" + dlg.Folder + "'" : "") + ".");
+    }
+
     private void SetSort(string folder, string by, bool descending)
     {
         SessionMoves.SetFolderSort(_store, folder, by, descending);
@@ -994,7 +1115,7 @@ public sealed class MainWindow : Window
             like.ToggleType = MenuItemToggleType.Radio; like.IsChecked = own.Length == 0;
             items.Add(like);
         }
-        foreach (var (by, text) in new[] { ("name", "By name"), ("host", "By host or IP address"), ("type", "By type"), ("manual", "By hand (drag to arrange)") })
+        foreach (var (by, text) in new[] { ("name", "By name"), ("host", "By host name"), ("ip", "By IP address"), ("type", "By type"), ("manual", "By hand (drag to arrange)") })
         {
             string b = by;
             var m = MenuEntry(text, () => SetSort(sortFolder, b, current.Descending));
@@ -1099,6 +1220,12 @@ public sealed class MainWindow : Window
             entries.Add(new Separator());
             Entry("Delete...", () => _ = DeleteNode(node));
         }
+        else if (node?.Kind == NodeKind.Separator)
+        {
+            Entry("Rename...", () => _ = RenameSeparator(node.Value), tip: "The label on the line, such as \"Core\" or \"Access\"; empty for a plain line (F2).");
+            entries.Add(new Separator());
+            AddArrangeEntries(entries, node, SessionMoves.EntryFolder(_store, 's', node.Value) ?? "");
+        }
         else if (node?.Kind == NodeKind.Folder)
         {
             string path = node.Value;
@@ -1106,6 +1233,7 @@ public sealed class MainWindow : Window
             Entry("New folder inside...", () => _ = NewFolder(path));
             Entry("Rename...", () => _ = RenameFolder(path), tip: "Rename the folder; its connections and subfolders go with it. A slash moves it: Lab/Old.");
             Entry("Folder settings...", () => _ = EditFolderSettings(path), tip: "What new connections in this folder start with, and what its connections follow: colours, DNS domain, user name and password, accepting new host keys.");
+            Entry("Scan network for SSH...", () => _ = ScanNetwork(path), tip: "Find SSH servers in an address range and add them to this folder.");
             entries.Add(new Separator());
             AddArrangeEntries(entries, node, path);
             entries.Add(new Separator());
@@ -1135,6 +1263,7 @@ public sealed class MainWindow : Window
         {
             Entry("New connection...", () => _ = NewConnection(""));
             Entry("New folder...", () => _ = NewFolder(""));
+            Entry("Scan network for SSH...", () => _ = ScanNetwork(""), tip: "Find SSH servers in an address range and add them as connections.");
             entries.Add(new Separator());
             Entry("Collapse all folders", () => SetAllFolders(true), tip: "Fold every folder in the list.");
             Entry("Expand all folders", () => SetAllFolders(false), tip: "Open every folder in the list.");
@@ -1229,6 +1358,7 @@ public sealed class MainWindow : Window
 
     private void ShowCredentialManager()
     {
+        RefreshFromDisk();
         var w = new CredentialManager(_store, SaveStoreQuiet);
         w.Closed += (_, _) => RefreshTree();
         _ = w.ShowDialog(this);
@@ -1560,6 +1690,7 @@ public sealed class MainWindow : Window
             _store = ProfileStore.Load(Path.Combine(Path.GetTempPath(), "psterm-unsaved-" + Guid.NewGuid().ToString("N") + ".json"));
         }
         _collapsed.Clear();
+        _seenRevision = 0;
         foreach (var tag in _settings.CollapsedFolders) _collapsed.Add(tag);
         ChromeTheme.Use(_settings.ChromeTheme());
         if (Enum.TryParse<PaneLayout>(_settings.PaneLayout, out var layout) && _paneHost.Layout != layout) SetPaneLayout(layout);
@@ -1611,6 +1742,7 @@ public sealed class MainWindow : Window
     private async Task EditFolderSettings(string path)
     {
         if (string.IsNullOrEmpty(path)) return;
+        RefreshFromDisk();
         var dlg = ConnectDialog.ForFolder(path, _store);
         await dlg.ShowDialog(this);
         if (dlg.Result == ConnectAction.Cancel) return;
@@ -1624,11 +1756,26 @@ public sealed class MainWindow : Window
 
     private async Task Edit(Profile profile)
     {
-        bool saved = _store.Profiles.Contains(profile);
-        var dlg = new ConnectDialog(profile, !saved, _store);
+        // A tab may hold the connection as it was before the list was read again, or from another profile folder.
+        bool saved = _store.Profiles.Any(p => p.Id == profile.Id);
+        RefreshFromDisk();
+        var listed = _store.Profiles.FirstOrDefault(p => p.Id == profile.Id);
+        if (saved && listed == null) { SetStatusMessage("'" + profile.Name + "' was deleted on another computer.", 1); return; }
+        saved = listed != null;
+        if (listed != null) profile = listed;
+        else if (profile.Node.Parent != null) profile = new Profile((System.Text.Json.Nodes.JsonObject)profile.Node.DeepClone());
+        // The editor works on a copy: what another computer changes while it is open is kept.
+        var opened = (System.Text.Json.Nodes.JsonObject)profile.Node.DeepClone();
+        var draft = new Profile((System.Text.Json.Nodes.JsonObject)opened.DeepClone());
+        var dlg = new ConnectDialog(draft, !saved, _store);
         await dlg.ShowDialog(this);
         if (dlg.Result == ConnectAction.Cancel) return;
         if (dlg.PasswordProblem != null) await Ask.Show(this, "Password", "The password could not be saved in " + SecretStore.PlaceName + ".", dlg.PasswordProblem, "OK");
+        var live = _store.Profiles.FirstOrDefault(p => p.Id == profile.Id);
+        profile = live ?? profile;
+        JsonMerge.Apply(profile.Node, (System.Text.Json.Nodes.JsonObject)JsonMerge.Merge(opened, draft.Node, profile.Node)!);
+        // Changed here and deleted there: it stays.
+        if (saved && live == null && !JsonMerge.Same(opened, draft.Node)) _store.Add(profile);
         if (!saved && dlg.SaveRequested) _store.Add(profile);
         if (saved || dlg.SaveRequested) SaveStore();
         RefreshTree();
@@ -1682,9 +1829,10 @@ public sealed class MainWindow : Window
             int answer = await Ask.Show(this, "Delete connection", "Delete '" + p.Name + "' from the connection list?", null, "Cancel", "Delete");
             if (answer != 1) return;
             _store.Remove(p);
-            SaveStore();
-            // The password goes with it (only from this system's store: one saved on Windows stays there).
-            SecretStore.Remove(Profile.Str(p.Node, "credentialKey"));
+            // The password goes with it (only from this system's store: one saved on Windows stays there), once
+            // the connection is gone for good: one changed on another computer meanwhile stays.
+            if (SaveStoreQuiet() is { } problem) await Ask.Show(this, "PSTerm", "The connection list could not be saved.", problem, "OK");
+            else if (!_store.Profiles.Any(x => x.Id == p.Id)) SecretStore.Remove(Profile.Str(p.Node, "credentialKey"));
             RefreshTree();
         }
         else if (node.Kind == NodeKind.Folder)
@@ -1698,6 +1846,13 @@ public sealed class MainWindow : Window
             }
             int answer = await Ask.Show(this, "Delete folder", "Delete the empty folder '" + path + "'?", null, "Cancel", "Delete");
             if (answer != 1) return;
+            // Another computer may have put something into it meanwhile.
+            RefreshFromDisk();
+            if (_store.Profiles.Any(x => x.Folder.Equals(path, StringComparison.OrdinalIgnoreCase) || x.Folder.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase)))
+            {
+                SetStatusMessage("'" + path + "' holds connections now; it was not deleted.", 1);
+                return;
+            }
             _store.RemoveEmptyFolder(path);
             SaveStore();
             RefreshTree();
@@ -1992,6 +2147,8 @@ public sealed class MainWindow : Window
         new Separator(),
         MenuEntry("From NetBox...", () => _ = ImportNetBox(), true, "Read the devices of a NetBox server through its API, with a folder per site or role."),
         MenuEntry("From LANCOM LMC...", () => _ = ImportLmc(), true, "Read the devices of LANCOM Management Cloud projects, with a folder per project and site. Run it again to bring them up to date."),
+        new Separator(),
+        MenuEntry("Scan network for SSH...", () => _ = ScanNetwork(SelectedFolder()), true, "Find SSH servers in an address range and add them as connections."),
     };
 
     private List<object> ExportEntries()
@@ -2079,6 +2236,7 @@ public sealed class MainWindow : Window
             else foreach (var record in folders)
                 record["path"] = ProfileStore.JoinFolder(ProfileStore.SplitFolder(target.Value.Folder).Concat(ProfileStore.SplitFolder(Profile.Str(record, "path"))));
         }
+        RefreshFromDisk();
         int added = SessionFiles.Merge(_store, imported.Profiles, folders);
         SaveStore();
         RefreshTree();
@@ -2113,6 +2271,7 @@ public sealed class MainWindow : Window
             if (target == null) return;
             SessionFiles.MoveIntoFolder(profiles, askFolder, target.Value.Folder, target.Value.Flatten);
         }
+        RefreshFromDisk();
         int added = SessionFiles.Merge(_store, profiles);
         if (added > 0) { SaveStore(); RefreshTree(); }
         int skipped = profiles.Count - added;
@@ -2147,6 +2306,7 @@ public sealed class MainWindow : Window
         var dlg = new LmcImportWindow(_store);
         await dlg.ShowDialog(this);
         if (dlg.Read == null) return;
+        RefreshFromDisk();
         var (summary, _) = ApplyLmc(dlg.Read, dlg.Folder, dlg.Group);
         await Ask.Show(this, "Import from LANCOM LMC", summary, null, "OK");
     }
@@ -2233,6 +2393,7 @@ public sealed class MainWindow : Window
         var dlg = new CsvImportDialog(_store, table, System.IO.Path.GetFileName(path));
         await dlg.ShowDialog(this);
         if (dlg.Result == null || dlg.Result.Count == 0) return;
+        RefreshFromDisk();
         int added = SessionFiles.Merge(_store, dlg.Result);
         SaveStore();
         RefreshTree();
@@ -2499,8 +2660,41 @@ public sealed class MainWindow : Window
 
     /// <summary>Every 0.7 s, as on Windows: the activity lights of background tabs, and serial adapters
     /// that were plugged in or pulled out.</summary>
+    private int _seenRevision;
+    private int _diskTicks;
+
+    /// <summary>Show what another computer on the same profile folder saved, once it has been read in.</summary>
+    private void ShowStoreChanges()
+    {
+        if (_store.Revision == _seenRevision || _tree.IsDragging) return;
+        _seenRevision = _store.Revision;
+        RefreshTree();
+        UpdateLooks();
+        foreach (var t in _tabs) UpdateTab(t);
+        UpdateStatus();
+    }
+
+    /// <summary>Read in what another computer saved, before something is shown or changed.</summary>
+    private void RefreshFromDisk()
+    {
+        _store.ReloadIfChanged();
+        ShowStoreChanges();
+    }
+
     private void OnTimer()
     {
+        // Not while a dialog is open over the window (it works on what it was opened with); what it saves is
+        // merged with the file anyway.
+        if (!OwnedWindows.Any(w => w.IsDialog))
+        {
+            if (++_diskTicks >= 4)
+            {
+                _diskTicks = 0;
+                _store.ReloadIfChanged();
+            }
+            ShowStoreChanges();
+        }
+
         bool changed = false;
         foreach (var tab in _tabs)
         {
@@ -2845,6 +3039,7 @@ public sealed class MainWindow : Window
             new("Import MobaXterm sessions...", "From an export file", () => _ = ImportMobaXterm()),
             new("Import from NetBox...", "Devices through the API", () => _ = ImportNetBox()),
             new("Import from LANCOM LMC...", "Projects through the API", () => _ = ImportLmc()),
+            new("Scan network for SSH...", "Find devices in an address range", () => _ = ScanNetwork(SelectedFolder())),
             new("Check for updates...", "Asks GitHub for the newest release", () => _ = CheckForUpdatesNow()),
             new("Export all connections...", ".psterm", () => _ = ExportSessions("All", "")),
             new("Toggle session list", K("sidebar", "Show or hide"), () => SetSidebar(!_sidebar.IsVisible)),

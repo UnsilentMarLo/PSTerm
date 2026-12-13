@@ -1562,6 +1562,49 @@ try {
     function Get-LoginCombo { param($Dialog) $row = Find-Field $Dialog 'Saved login'; if ($row -is [PSTerm.Render.ThemedComboBox]) { $row } else { $row.Tag } }
     function Test-FieldShown { param($Dialog, [string]$Name) try { [void](Find-Field $Dialog $Name); $true } catch { $false } }
 
+    Test-Case 'saving the editor keeps what another PC changed while it was open' {
+        Reset-Store
+        $p = Add-TestProfile 'sw1' '' '10.0.0.1'
+        $p.credentialKey = "profile:$($p.id)"
+        [void](Set-PSTermSecret -Root $state.Root -Key $p.credentialKey -Value 'old-secret')
+        Save-PSTermProfiles -Root $state.Root -Store $state.Store
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
+            param($f)
+            $other = Import-PSTermProfiles -Root $state.Root
+            $theirs = Get-PSTermProfileById -Store $other -Id $p.id
+            $theirs.ssh.host = '198.51.100.9'; $theirs.name = 'renamed-there'
+            Save-PSTermProfiles -Root $state.Root -Store $other
+            [void](Set-PSTermSecret -Root $state.Root -Key $p.credentialKey -Value 'new-secret')
+            # A save here meanwhile (managing credentials, say) takes their changes in.
+            Save-PSTermProfiles -Root $state.Root -Store $state.Store
+            (Find-Field $f 'Port').Text = '2222'
+        }
+        $saved = Get-PSTermProfileById -Store (Import-PSTermProfiles -Root $state.Root) -Id $p.id
+        Assert-Equal 2222 $saved.ssh.port 'the change made in the editor'
+        Assert-Equal '198.51.100.9' $saved.ssh.host 'their host was undone'
+        Assert-Equal 'renamed-there' $saved.name 'their name was undone'
+        Assert-Equal 'new-secret' (Get-PSTermSecret -Root $state.Root -Key $saved.credentialKey) 'their password was undone'
+    }
+
+    Test-Case 'saving the editor works when the picked saved login was renamed meanwhile' {
+        Reset-Store
+        $c = Set-PSTermCredential -Store $state.Store -Root $state.Root -Name 'Core' -Username 'netadmin' -Secret 'core-secret'
+        $p = Add-TestProfile 'sw1' '' '10.0.0.1'
+        $p.loginCredentialId = $c.id
+        Save-PSTermProfiles -Root $state.Root -Store $state.Store
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
+            param($f)
+            $other = Import-PSTermProfiles -Root $state.Root
+            (Get-PSTermCredentialById -Store $other -Id $c.id).name = 'Core switches'
+            Save-PSTermProfiles -Root $state.Root -Store $other
+            Save-PSTermProfiles -Root $state.Root -Store $state.Store
+            (Find-Field $f 'Port').Text = '2222'
+        }
+        $saved = Get-PSTermProfileById -Store (Import-PSTermProfiles -Root $state.Root) -Id $p.id
+        Assert-Equal 2222 $saved.ssh.port
+        Assert-Equal $c.id $saved.loginCredentialId 'the saved login was dropped'
+    }
+
     Test-Case 'the editor offers the saved credentials: picking one replaces the typed user and password' {
         Reset-Store
         $c = Set-PSTermCredential -Store $state.Store -Root $state.Root -Name 'Core' -Username 'netadmin' -Secret 'core-secret'

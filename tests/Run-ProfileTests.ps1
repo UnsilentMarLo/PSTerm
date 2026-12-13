@@ -1688,6 +1688,262 @@ Test-Case 'an unreadable credential file is copied aside before it can be overwr
         $login = Resolve-PSTermDeviceLogin -Profile $p -Store $store -Root $r
         Assert-Equal 'sw1.a.example' $login.HostName
     }
+
+    Write-Host "`nTwo PCs on one profile folder" -ForegroundColor Yellow
+
+    # Each "PC" holds its own loaded list, as two PSTerm windows on a share do.
+    function New-SharedFolder([string]$Name) {
+        $r = Join-Path $sandbox $Name; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+        $store = Import-PSTermProfiles -Root $r
+        $store.profiles = @()
+        foreach ($n in 'sw1', 'sw2', 'sw3') { $p = New-PSTermProfile -Name $n; $p.ssh.host = "192.0.2.$($n.Substring(2))"; $store.profiles = @($store.profiles) + $p }
+        Save-PSTermProfiles -Root $r -Store $store
+        $r
+    }
+    function Get-ByName($Store, [string]$Name) { @($Store.profiles) | Where-Object { $_.name -eq $Name } | Select-Object -First 1 }
+
+    Test-Case 'what each PC added, changed and deleted is all kept, whoever saves last' {
+        $r = New-SharedFolder 'share1'
+        $a = Import-PSTermProfiles -Root $r
+        $b = Import-PSTermProfiles -Root $r
+
+        (Get-ByName $a 'sw1').ssh.user = 'alice'
+        $added = New-PSTermProfile -Name 'from-a'; $a.profiles = @($a.profiles) + $added
+        [void](Add-PSTermFolder -Store $a -Path 'Site A')
+        Save-PSTermProfiles -Root $r -Store $a
+
+        (Get-ByName $b 'sw1').ssh.port = 2222
+        (Get-ByName $b 'sw2').ssh.host = '198.51.100.2'
+        $b.profiles = @(@($b.profiles) | Where-Object { $_.name -ne 'sw3' })
+        $held = Get-ByName $b 'sw1'
+        Save-PSTermProfiles -Root $r -Store $b
+
+        $now = Import-PSTermProfiles -Root $r
+        Assert-Equal 'alice' (Get-ByName $now 'sw1').ssh.user "A's change was lost"
+        Assert-Equal 2222 (Get-ByName $now 'sw1').ssh.port "B's change to the same connection was lost"
+        Assert-Equal '198.51.100.2' (Get-ByName $now 'sw2').ssh.host
+        Assert-True ([bool](Get-ByName $now 'from-a')) "A's new connection was lost"
+        Assert-True (-not (Get-ByName $now 'sw3')) "B's deletion was undone"
+        Assert-True ([bool](Get-PSTermFolderRecord -Store $now -Path 'Site A')) "A's folder was lost"
+        # What B holds is up to date, and the objects it held are still the ones in its list.
+        Assert-Equal 'alice' $held.ssh.user
+        Assert-True ([object]::ReferenceEquals($held, (Get-ByName $b 'sw1'))) 'the object in use was replaced'
+
+        # A has seen nothing of this yet; saving something else there undoes none of it.
+        (Get-ByName $a 'sw2').ssh.user = 'alice2'
+        Save-PSTermProfiles -Root $r -Store $a
+        $now = Import-PSTermProfiles -Root $r
+        Assert-Equal 2222 (Get-ByName $now 'sw1').ssh.port
+        Assert-Equal '198.51.100.2' (Get-ByName $now 'sw2').ssh.host
+        Assert-Equal 'alice2' (Get-ByName $now 'sw2').ssh.user
+        Assert-True (-not (Get-ByName $now 'sw3')) 'a deleted connection came back'
+    }
+
+    Test-Case 'both change one value: the one saving wins; changed here and deleted there: it stays' {
+        $r = New-SharedFolder 'share2'
+        $a = Import-PSTermProfiles -Root $r
+        $b = Import-PSTermProfiles -Root $r
+        (Get-ByName $a 'sw1').ssh.user = 'alice'
+        $a.profiles = @(@($a.profiles) | Where-Object { $_.name -ne 'sw2' })
+        Save-PSTermProfiles -Root $r -Store $a
+        (Get-ByName $b 'sw1').ssh.user = 'bob'
+        (Get-ByName $b 'sw2').ssh.user = 'bob'
+        Save-PSTermProfiles -Root $r -Store $b
+        $now = Import-PSTermProfiles -Root $r
+        Assert-Equal 'bob' (Get-ByName $now 'sw1').ssh.user
+        Assert-Equal 'bob' (Get-ByName $now 'sw2').ssh.user
+        Assert-Equal 3 @($now.profiles).Count
+    }
+
+    Test-Case 'pins, separators, sort choices and saved logins from both PCs are kept; one name stays one connection' {
+        $r = New-SharedFolder 'share3'
+        $a = Import-PSTermProfiles -Root $r
+        $b = Import-PSTermProfiles -Root $r
+        Set-PSTermPinned -Store $a -Id (Get-ByName $a 'sw1').id -Pinned $true
+        $line = Add-PSTermSeparator -Store $a -Folder '' -Label 'core'
+        [void](Set-PSTermCredential -Store $a -Root $r -Name 'alice' -Username 'alice' -Secret 'pw-a')
+        $a.profiles = @($a.profiles) + (New-PSTermProfile -Name 'new')
+        Save-PSTermProfiles -Root $r -Store $a
+
+        Set-PSTermPinned -Store $b -Id (Get-ByName $b 'sw2').id -Pinned $true
+        Set-PSTermFolderSort -Store $b -Path '' -By ip -Descending $true
+        [void](Set-PSTermCredential -Store $b -Root $r -Name 'bob' -Username 'bob' -Secret 'pw-b')
+        $b.profiles = @($b.profiles) + (New-PSTermProfile -Name 'new')
+        Save-PSTermProfiles -Root $r -Store $b
+
+        $now = Import-PSTermProfiles -Root $r
+        Assert-Equal 2 @($now.pinned).Count
+        Assert-Equal 1 @(Get-PSTermSeparators -Store $now).Count
+        Assert-Equal 'ip' $now.sort
+        Assert-Equal 'alice,bob' ((@($now.credentials | ForEach-Object { $_.name }) | Sort-Object) -join ',')
+        Assert-Equal 'pw-a' (Get-PSTermSecret -Root $r -Key ($now.credentials | Where-Object { $_.name -eq 'alice' }).secretKey)
+        Assert-Equal 'new,new (2),sw1,sw2,sw3' ((@($now.profiles | ForEach-Object { $_.name }) | Sort-Object) -join ',')
+        Assert-Equal 0 @(Get-ChildItem -LiteralPath (Join-Path $r 'Profiles') -Filter '*.lock').Count 'a lock file was left behind'
+        Assert-Equal 0 @(Get-ChildItem -LiteralPath (Join-Path $r 'Profiles') -Filter '*.tmp').Count 'a temporary file was left behind'
+    }
+
+    Test-Case 'a window that changes nothing takes the other PC''s changes and leaves them be' {
+        $r = New-SharedFolder 'share4'
+        $a = Import-PSTermProfiles -Root $r
+        $b = Import-PSTermProfiles -Root $r
+        Assert-True (-not (Sync-PSTermProfiles -Root $r -Store $b)) 'nothing had changed'
+        (Get-ByName $a 'sw3').ssh.user = 'alice'
+        Save-PSTermProfiles -Root $r -Store $a
+        Assert-True (Sync-PSTermProfiles -Root $r -Store $b)
+        Assert-Equal 'alice' (Get-ByName $b 'sw3').ssh.user
+        Save-PSTermProfiles -Root $r -Store $b
+        Assert-Equal 'alice' (Get-ByName (Import-PSTermProfiles -Root $r) 'sw3').ssh.user
+    }
+
+    Test-Case 'a blank settings file does not put the settings back to their defaults' {
+        $r = New-SharedFolder 'share6'
+        $a = New-PSTermDefaultSettings
+        Save-PSTermSettings -Root $r -Settings $a
+        $a.theme = 'Light'
+        Save-PSTermSettings -Root $r -Settings $a
+        [System.IO.File]::WriteAllText((Get-PSTermSettingsPath -Root $r), '')
+        $a.scrollback = 4321
+        Save-PSTermSettings -Root $r -Settings $a
+        $now = Import-PSTermSettings -Root $r
+        Assert-Equal 'Light' $now.theme
+        Assert-Equal 4321 $now.scrollback
+    }
+
+    Test-Case 'settings and snippets changed on two PCs keep both changes' {
+        $r = New-SharedFolder 'share5'
+        Save-PSTermSettings -Root $r -Settings (New-PSTermDefaultSettings)
+        $a = Import-PSTermSettings -Root $r
+        $b = Import-PSTermSettings -Root $r
+        $a.defaultSshUser = 'alice'
+        Save-PSTermSettings -Root $r -Settings $a
+        $b.scrollback = 4321
+        Save-PSTermSettings -Root $r -Settings $b
+        $now = Import-PSTermSettings -Root $r
+        Assert-Equal 'alice' $now.defaultSshUser
+        Assert-Equal 4321 $now.scrollback
+
+        $one = [pscustomobject]@{ id = 'one'; name = 'one'; text = 'show version' }
+        [void](Save-PSTermSnippets -Root $r -Snippet @($one))
+        $first = @(Import-PSTermSnippets -Root $r)
+        $mine = @($first) + [pscustomobject]@{ id = 'a'; name = 'a'; text = 'a' }
+        $theirs = @($first) + [pscustomobject]@{ id = 'b'; name = 'b'; text = 'b' }
+        [void](Save-PSTermSnippets -Root $r -Snippet $theirs -Base $first)
+        $written = @(Save-PSTermSnippets -Root $r -Snippet $mine -Base $first)
+        Assert-Equal 'a,b,one' ((@($written | ForEach-Object { $_.name }) | Sort-Object) -join ',')
+        Assert-Equal 3 @(Import-PSTermSnippets -Root $r).Count
+    }
+
+    Test-Case 'sorting by IP address orders by number, then looks names up' {
+        $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+        foreach ($pair in @(@('c', '10.0.0.10'), @('a', '10.0.0.9'), @('d', 'named'), @('e', 'unknown-name'), @('b', '9.9.9.9'))) {
+            $p = New-PSTermProfile -Name $pair[0]; $p.ssh.host = $pair[1]; $store.profiles = @($store.profiles) + $p
+        }
+        $script:PSTermSortWanted.Clear()
+        $script:PSTermSortAddresses[[string]$store.profiles[2].id] = @{ Host = 'named'; Address = '10.0.0.1' }
+        Set-PSTermFolderSort -Store $store -Path '' -By ip -Descending $false
+        $names = @(Get-PSTermFolderEntries -Store $store -Path '' | ForEach-Object { $_.Name }) -join ','
+        Assert-Equal 'b,d,a,c,e' $names
+        Assert-Equal 1 $script:PSTermSortWanted.Count 'only the name without a known address is looked up'
+    }
+
+    Test-Case 'renumbering here does not bring back what was deleted there, and saved logins keep their own names' {
+        $r = New-SharedFolder 'share-order'
+        $a = Import-PSTermProfiles -Root $r
+        $b = Import-PSTermProfiles -Root $r
+        [void](Move-PSTermEntry -Store $a -Kind p -Value (Get-ByName $a 'sw1').id -Delta 1)
+        $b.profiles = @(@($b.profiles) | Where-Object { $_.name -ne 'sw3' })
+        $b.credentials = @([pscustomobject]@{ id = 'from-b'; name = 'admin'; username = 'b'; secretKey = 'credential:from-b' })
+        Save-PSTermProfiles -Root $r -Store $b
+        $a.credentials = @([pscustomobject]@{ id = 'from-a'; name = 'admin'; username = 'a'; secretKey = 'credential:from-a' })
+        Save-PSTermProfiles -Root $r -Store $a
+        $now = Import-PSTermProfiles -Root $r
+        Assert-True (-not (Get-ByName $now 'sw3')) 'a deleted connection came back'
+        Assert-Equal 'admin,admin (2)' (@(@($now.credentials) | ForEach-Object { $_.name } | Sort-Object) -join ',')
+    }
+
+    Test-Case 'a file somebody holds for a moment is read and written all the same' {
+        $r = New-SharedFolder 'share-busy'
+        $path = Get-PSTermProfilePath -Root $r
+        $a = Import-PSTermProfiles -Root $r
+        $holder = [PowerShell]::Create().AddScript({ param($p) $s = [System.IO.File]::Open($p, 'Open', 'Read', 'None'); Start-Sleep -Milliseconds 900; $s.Dispose() }).AddArgument($path)
+        $running = $holder.BeginInvoke()
+        try {
+            Start-Sleep -Milliseconds 300
+            (Get-ByName $a 'sw1').ssh.user = 'patient'
+            Save-PSTermProfiles -Root $r -Store $a
+        }
+        finally { [void]$holder.EndInvoke($running); $holder.Dispose() }
+        Assert-Equal 'patient' (Get-ByName (Import-PSTermProfiles -Root $r) 'sw1').ssh.user
+        Assert-Equal 0 @(Get-ChildItem -LiteralPath (Split-Path $path) -Filter '*.tmp').Count
+        Assert-Equal 0 @(Get-ChildItem -LiteralPath (Split-Path $path) -Filter '*corrupt*').Count 'a busy file was taken for a broken one'
+    }
+
+    Test-Case 'snippets without ids can be deleted and edited, and an unreadable file does not take any with it' {
+        $r = Join-Path $sandbox 'share-snippets'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
+        $path = Get-PSTermSnippetPath -Root $r
+        [System.IO.File]::WriteAllText($path, '[{"name":"one","text":"1"},{"name":"two","text":"2"}]')
+        $read = @(Import-PSTermSnippets -Root $r)
+        $after = @(Save-PSTermSnippets -Root $r -Snippet @($read | Where-Object { $_.name -ne 'two' }) -Base $read)
+        Assert-Equal 'one' (@($after | ForEach-Object { $_.name }) -join ',')
+        [System.IO.File]::WriteAllText($path, '{ broken')
+        $after = @(Save-PSTermSnippets -Root $r -Snippet $after -Base $after -WarningAction SilentlyContinue)
+        Assert-Equal 'one' (@(Import-PSTermSnippets -Root $r | ForEach-Object { $_.name }) -join ',')
+    }
+
+    Test-Case 'a connection written into the file by hand is taken in once, and a switched folder is not written over' {
+        $r = New-SharedFolder 'share-hand'
+        $path = Get-PSTermProfilePath -Root $r
+        $a = Import-PSTermProfiles -Root $r
+        $data = [System.IO.File]::ReadAllText($path) | ConvertFrom-Json
+        $data.profiles = @($data.profiles) + [pscustomobject]@{ name = 'by-hand'; type = 'SSH' }
+        [System.IO.File]::WriteAllText($path, ($data | ConvertTo-Json -Depth 8))
+        [void](Sync-PSTermProfiles -Root $r -Store $a)
+        $data.profiles[0].ssh.user = 'again'
+        [System.IO.File]::WriteAllText($path, ($data | ConvertTo-Json -Depth 8))
+        Save-PSTermProfiles -Root $r -Store $a
+        Assert-Equal 'by-hand,sw1,sw2,sw3' (@((Import-PSTermProfiles -Root $r).profiles | ForEach-Object { $_.name } | Sort-Object) -join ',')
+
+        $other = New-SharedFolder 'share-other'
+        Assert-Throws { Save-PSTermProfiles -Root $other -Store $a }
+        Assert-Equal 3 @((Import-PSTermProfiles -Root $other).profiles).Count 'another folder''s list was written over'
+    }
+
+    Test-Case 'a saved login deleted here and renamed there keeps its password' {
+        $r = New-SharedFolder 'share-login'
+        $a = Import-PSTermProfiles -Root $r
+        $c = Set-PSTermCredential -Store $a -Root $r -Name 'Core' -Username 'u' -Secret 'kept'
+        Save-PSTermProfiles -Root $r -Store $a
+        $b = Import-PSTermProfiles -Root $r
+        (Get-PSTermCredentialById -Store $b -Id $c.id).name = 'Core switches'
+        Save-PSTermProfiles -Root $r -Store $b
+        Remove-PSTermCredential -Store $a -Root $r -Id $c.id
+        Assert-Equal 'kept' (Get-PSTermSecret -Root $r -Key ([string]$c.secretKey))
+        Remove-PSTermCredential -Store $a -Root $r -Id $c.id
+        Assert-Equal $null (Get-PSTermSecret -Root $r -Key ([string]$c.secretKey)) 'a login really deleted kept its password'
+    }
+
+    Test-Case 'a scan takes networks, ranges and names, and refuses what it cannot read or too much' {
+        $scan = [PSTerm.Automation.SshScanner]
+        Assert-Equal '10.1.1.1,10.1.1.2,10.0.0.5,10.0.0.6,sw1.lab,192.0.2.255,192.0.3.0' ($scan::ParseTargets('10.1.1.0/30, 10.0.0.5-6 sw1.lab 192.0.2.255 - 192.0.3.0') -join ',')
+        Assert-Equal 254 $scan::ParseTargets('192.168.5.77/24').Count
+        foreach ($bad in '10.0.0.0/8', '10.0.0', '10.0.0.9-3', '', '10.0.0.0/20,10.1.0.0/24') {
+            Assert-Throws { [PSTerm.Automation.SshScanner]::ParseTargets($bad) }
+        }
+        Assert-Equal '22,2222' ($scan::ParsePorts('22, 2222,22') -join ',')
+        Assert-Throws { [PSTerm.Automation.SshScanner]::ParsePorts('0') }
+    }
+
+    Test-Case 'devices a scan found become connections once, with DNS names' {
+        $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+        $found = [PSTerm.Automation.SshHost]::new('192.0.2.7', 22, 'SSH-2.0-Cisco-1.25', 'sw7.site.example')
+        Assert-Equal 'Cisco-1.25' $found.Software
+        Assert-Equal '' (Get-PSTermScanKnown -Store $store -Found $found)
+        Assert-Equal 1 (Add-PSTermScanned -Store $store -Found @($found) -Folder 'Lab')
+        Assert-Equal 'sw7' $store.profiles[0].name
+        Assert-Equal '192.0.2.7' $store.profiles[0].ssh.host
+        Assert-Equal 'Lab' $store.profiles[0].folder
+        Assert-Equal 'sw7' (Get-PSTermScanKnown -Store $store -Found $found) 'it would be added twice'
+    }
 }
 finally {
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue

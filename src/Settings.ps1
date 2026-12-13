@@ -15,14 +15,208 @@ function Write-PSTermFileAtomic {
 
     $dir = Split-Path -Parent $Path
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    $temp = "$Path.tmp"
+    # Named for this PC and process: two writing to one share must not use the same temporary file.
+    $temp = "$Path.$([Environment]::MachineName)-$PID.tmp"
     [System.IO.File]::WriteAllText($temp, $Text, (New-Object System.Text.UTF8Encoding($false)))
-    if ([System.IO.File]::Exists($Path)) {
-        # Unlike Move-Item -Force this is one operation that keeps the old file until the new one is in place.
-        [System.IO.File]::Replace($temp, $Path, "$Path.bak", $true)
+    # Another PC (or a virus scanner) may have the file open for a moment: tried again for a few seconds.
+    $until = [DateTime]::UtcNow.AddSeconds(5)
+    while ($true) {
+        try {
+            if ([System.IO.File]::Exists($Path)) {
+                # Unlike Move-Item -Force this is one operation that keeps the old file until the new one is in place.
+                [System.IO.File]::Replace($temp, $Path, "$Path.bak", $true)
+            }
+            else {
+                [System.IO.File]::Move($temp, $Path)
+            }
+            return
+        }
+        catch {
+            if ([DateTime]::UtcNow -ge $until) {
+                try { [System.IO.File]::Delete($temp) } catch { }
+                throw
+            }
+            Start-Sleep -Milliseconds 80
+        }
     }
-    else {
-        [System.IO.File]::Move($temp, $Path)
+}
+
+function Read-PSTermFileText {
+    <#
+    .SYNOPSIS
+        A file's text, read so that another PC can replace it meanwhile. A file that is held by someone is
+        tried again for a few seconds; then it fails, which is not the same as a file that cannot be understood.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    $until = [DateTime]::UtcNow.AddSeconds(3)
+    while ($true) {
+        try {
+            $stream = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]'ReadWrite, Delete'))
+            try {
+                $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8, $true)
+                return $reader.ReadToEnd()
+            }
+            finally { $stream.Dispose() }
+        }
+        catch {
+            if ([DateTime]::UtcNow -ge $until) { throw }
+            Start-Sleep -Milliseconds 80
+        }
+    }
+}
+
+# ---- two PCs on one profile folder ----------------------------------------------------
+# PSTerm holds the connection list in memory and writes it whole. With the profile folder on a share, the PC
+# that saved last wrote over everything another had changed. So what a file held when it was read is
+# remembered, and a save merges: what this PSTerm changed since then, on top of what is in the file now.
+# Where both changed the same value, the one saving wins.
+
+function Set-PSTermLoaded {
+    <# Remember what a file held when this object was read from it, or written to it. #>
+    param([Parameter(Mandatory)]$Object, [Parameter(Mandatory)][string]$Path, [AllowEmptyString()][string]$Text)
+    if (-not (Test-Path variable:script:PSTermLoaded)) { $script:PSTermLoaded = [System.Runtime.CompilerServices.ConditionalWeakTable[System.Object, System.Object]]::new() }
+    [void]$script:PSTermLoaded.Remove($Object)
+    $script:PSTermLoaded.Add($Object, [pscustomobject]@{ Path = $Path; Text = $Text })
+}
+
+function Get-PSTermLoaded {
+    param([Parameter(Mandatory)]$Object)
+    if (-not (Test-Path variable:script:PSTermLoaded)) { return $null }
+    $found = $null
+    if ($script:PSTermLoaded.TryGetValue($Object, [ref]$found)) { $found } else { $null }
+}
+
+function Get-PSTermContentId {
+    <# An id made from a text, for a record that has none: the same text, the same id. #>
+    param([Parameter(Mandatory)][string]$Text)
+    $hash = [System.Security.Cryptography.SHA256]::Create()
+    try { -join ($hash.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text))[0..15] | ForEach-Object { $_.ToString('x2') }) }
+    finally { $hash.Dispose() }
+}
+
+function Lock-PSTermFile {
+    <#
+    .SYNOPSIS
+        Hold '<file>.lock' while a file is read and written again, so two PCs do not do it at once. Returns
+        the lock (dispose it), or $null when it could not be had: the save then goes ahead without.
+    #>
+    param([Parameter(Mandatory)][string]$Path, [int]$TimeoutMilliseconds = 5000)
+    $folder = [System.IO.Path]::GetDirectoryName($Path)
+    if ($folder -and -not [System.IO.Directory]::Exists($folder)) { return $null }
+    $until = [DateTime]::UtcNow.AddMilliseconds($TimeoutMilliseconds)
+    while ($true) {
+        try {
+            return [System.IO.FileStream]::new("$Path.lock", [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None, 1, [System.IO.FileOptions]::DeleteOnClose)
+        }
+        catch {
+            if ([DateTime]::UtcNow -ge $until) { return $null }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
+function ConvertTo-PSTermTree {
+    <# A copy made of plain JSON values, so that three states of a file compare like with like. #>
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    $copy = ConvertTo-Json -InputObject $Value -Depth 16 -Compress | ConvertFrom-Json
+    , $copy
+}
+
+function Test-PSTermSameValue {
+    <# The same value, however it is written: 22 and "22", nothing and "", properties in any order. -Ignore: a property left out of the comparison. #>
+    param($A, $B, [string]$Ignore = '')
+    $emptyA = $null -eq $A -or ($A -is [string] -and -not $A) -or ($A -is [array] -and $A.Count -eq 0)
+    $emptyB = $null -eq $B -or ($B -is [string] -and -not $B) -or ($B -is [array] -and $B.Count -eq 0)
+    if ($emptyA -or $emptyB) { return ($emptyA -and $emptyB) }
+    if ($A -is [array] -or $B -is [array]) {
+        if ($A -isnot [array] -or $B -isnot [array] -or $A.Count -ne $B.Count) { return $false }
+        for ($i = 0; $i -lt $A.Count; $i++) { if (-not (Test-PSTermSameValue $A[$i] $B[$i])) { return $false } }
+        return $true
+    }
+    if ($A -is [System.Management.Automation.PSCustomObject] -or $B -is [System.Management.Automation.PSCustomObject]) {
+        if ($A -isnot [System.Management.Automation.PSCustomObject] -or $B -isnot [System.Management.Automation.PSCustomObject]) { return $false }
+        # Written the same way, they are the same: much faster than looking at every property.
+        if ((ConvertTo-Json -InputObject $A -Depth 16 -Compress) -ceq (ConvertTo-Json -InputObject $B -Depth 16 -Compress)) { return $true }
+        $names = @{}
+        foreach ($p in $A.PSObject.Properties) { $names[$p.Name] = $true }
+        foreach ($p in $B.PSObject.Properties) { $names[$p.Name] = $true }
+        if ($Ignore) { $names.Remove($Ignore) }
+        foreach ($name in $names.Keys) {
+            $x = $A.PSObject.Properties[$name]; $y = $B.PSObject.Properties[$name]
+            if (-not (Test-PSTermSameValue $(if ($x) { , $x.Value }) $(if ($y) { , $y.Value }))) { return $false }
+        }
+        return $true
+    }
+    [string]$A -ceq [string]$B
+}
+
+function Merge-PSTermValue {
+    <# One value of three states: what was read (Base), what this PSTerm has (Mine), what the file has now (Theirs). #>
+    param($Base, $Mine, $Theirs)
+    if (Test-PSTermSameValue $Mine $Base) { return , $Theirs }
+    if (Test-PSTermSameValue $Theirs $Base) { return , $Mine }
+    if ($Mine -isnot [System.Management.Automation.PSCustomObject] -or $Theirs -isnot [System.Management.Automation.PSCustomObject]) { return , $Mine }
+
+    # Both changed an object: property by property.
+    $result = [ordered]@{}
+    $names = @($Mine.PSObject.Properties | ForEach-Object { $_.Name }) + @($Theirs.PSObject.Properties | ForEach-Object { $_.Name }) | Select-Object -Unique
+    foreach ($name in $names) {
+        $m = $Mine.PSObject.Properties[$name]; $t = $Theirs.PSObject.Properties[$name]
+        $b = $(if ($Base -is [System.Management.Automation.PSCustomObject]) { $Base.PSObject.Properties[$name] })
+        if ($m -and $t) { $result[$name] = Merge-PSTermValue $(if ($b) { , $b.Value }) $m.Value $t.Value }
+        elseif ($m) { if (-not ($b -and (Test-PSTermSameValue $m.Value $b.Value))) { $result[$name] = $m.Value } }
+        elseif (-not ($b -and (Test-PSTermSameValue $t.Value $b.Value))) { $result[$name] = $t.Value }
+    }
+    [pscustomobject]$result
+}
+
+function Merge-PSTermRecords {
+    <#
+    .SYNOPSIS
+        A list of records told apart by one property (connections by id, folders by path): added and deleted
+        records on either side count, one both kept is merged field by field, and one deleted on one side but
+        changed on the other stays.
+    #>
+    param([AllowNull()][object[]]$Base, [AllowNull()][object[]]$Mine, [AllowNull()][object[]]$Theirs, [Parameter(Mandatory)][string]$Key)
+
+    $index = {
+        param($list)
+        $map = @{}
+        foreach ($record in @($list)) { if ($record -and $record.PSObject.Properties[$Key]) { $map[[string]$record.$Key] = $record } }
+        $map
+    }
+    $b = & $index $Base
+    $t = & $index $Theirs
+    $taken = @{}
+    $result = New-Object System.Collections.ArrayList
+    foreach ($m in @($Mine)) {
+        if (-not $m -or -not $m.PSObject.Properties[$Key]) { continue }
+        $id = [string]$m.$Key
+        if ($taken.ContainsKey($id)) { continue }
+        $taken[$id] = $true
+        if ($t.ContainsKey($id)) { [void]$result.Add((Merge-PSTermValue $b[$id] $m $t[$id])) }
+        elseif (-not ($b.ContainsKey($id) -and (Test-PSTermSameValue $m $b[$id]))) { [void]$result.Add($m) }
+    }
+    foreach ($theirRecord in @($Theirs)) {
+        if (-not $theirRecord -or -not $theirRecord.PSObject.Properties[$Key]) { continue }
+        $id = [string]$theirRecord.$Key
+        if ($taken.ContainsKey($id)) { continue }
+        $taken[$id] = $true
+        if (-not ($b.ContainsKey($id) -and (Test-PSTermSameValue $theirRecord $b[$id]))) { [void]$result.Add($theirRecord) }
+    }
+    , $result.ToArray()
+}
+
+function Set-PSTermFromTree {
+    <# Bring an object in memory up to a merged state, in place: what holds on to it (a tab) keeps working. #>
+    param([Parameter(Mandatory)]$Target, [Parameter(Mandatory)]$Source)
+    foreach ($p in $Source.PSObject.Properties) {
+        $have = $Target.PSObject.Properties[$p.Name]
+        if (-not $have) { $Target | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value }
+        elseif (Test-PSTermSameValue $have.Value $p.Value) { continue }
+        elseif ($have.Value -is [System.Management.Automation.PSCustomObject] -and $p.Value -is [System.Management.Automation.PSCustomObject]) { Set-PSTermFromTree -Target $have.Value -Source $p.Value }
+        else { $have.Value = $p.Value }
     }
 }
 
@@ -374,28 +568,46 @@ function Import-PSTermSettings {
     param([Parameter(Mandatory)][string]$Root)
 
     $path = Get-PSTermSettingsPath -Root $Root
-    $defaults = New-PSTermDefaultSettings
 
-    if (-not (Test-Path -LiteralPath $path)) { return $defaults }
-
-    try {
-        $raw = Get-Content -Raw -LiteralPath $path -Encoding UTF8
-        if ([string]::IsNullOrWhiteSpace($raw)) { return $defaults }
-        $data = $raw | ConvertFrom-Json
-
-        # Merge over the defaults so a file written by an older build still loads.
-        foreach ($prop in $data.PSObject.Properties) {
-            if ($defaults.PSObject.Properties.Name -contains $prop.Name) {
-                $defaults.($prop.Name) = $prop.Value
-            }
-        }
+    if (-not (Test-Path -LiteralPath $path)) {
+        $defaults = New-PSTermDefaultSettings
+        Set-PSTermLoaded -Object $defaults -Path $path -Text ''
         return $defaults
+    }
+
+    try { $raw = Read-PSTermFileText -Path $path }
+    catch {
+        # Defaults for now. Saved later, only what was changed goes on top of the file.
+        Write-Warning "Settings could not be opened and defaults are used for now: $($_.Exception.Message)"
+        $defaults = New-PSTermDefaultSettings
+        Set-PSTermLoaded -Object $defaults -Path $path -Text ''
+        return $defaults
+    }
+    try {
+        $settings = ConvertTo-PSTermSettingsData -Text $raw
+        Set-PSTermLoaded -Object $settings -Path $path -Text $raw
+        return $settings
     }
     catch {
         $kept = Keep-PSTermUnreadableFile -Path $path
         Write-Warning "Settings could not be read and defaults will be used: $($_.Exception.Message)$(if ($kept) { " The file was kept as '$kept'." })"
-        return $defaults
+        return (New-PSTermDefaultSettings)
     }
+}
+
+function ConvertTo-PSTermSettingsData {
+    <# The settings a settings.json text stands for: what it holds, over the defaults ('' = just the defaults). #>
+    param([AllowEmptyString()][string]$Text)
+    $defaults = New-PSTermDefaultSettings
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $defaults }
+    $data = $Text | ConvertFrom-Json
+    # Merge over the defaults so a file written by an older build still loads.
+    foreach ($prop in $data.PSObject.Properties) {
+        if ($defaults.PSObject.Properties.Name -contains $prop.Name) {
+            $defaults.($prop.Name) = $prop.Value
+        }
+    }
+    $defaults
 }
 
 function Save-PSTermSettings {
@@ -406,5 +618,24 @@ function Save-PSTermSettings {
     )
 
     $path = Get-PSTermSettingsPath -Root $Root
-    Write-PSTermFileAtomic -Path $path -Text ($Settings | ConvertTo-Json -Depth 5)
+    $lock = Lock-PSTermFile -Path $path
+    try {
+        $loaded = Get-PSTermLoaded -Object $Settings
+        if ($loaded -and $loaded.Path -eq $path -and [System.IO.File]::Exists($path)) {
+            $disk = Read-PSTermFileText -Path $path
+            if ($disk -cne $loaded.Text -and -not [string]::IsNullOrWhiteSpace($disk)) {
+                # Changed since it was read: put what was changed here on top of it. (A blank file, cut off
+                # while it was written, is not every setting put back to its default.)
+                try {
+                    $merged = Merge-PSTermValue (ConvertTo-PSTermTree (ConvertTo-PSTermSettingsData -Text $loaded.Text)) (ConvertTo-PSTermTree $Settings) (ConvertTo-PSTermTree (ConvertTo-PSTermSettingsData -Text $disk))
+                    Set-PSTermFromTree -Target $Settings -Source $merged
+                }
+                catch { [void](Keep-PSTermUnreadableFile -Path $path) }
+            }
+        }
+        $text = $Settings | ConvertTo-Json -Depth 5
+        Write-PSTermFileAtomic -Path $path -Text $text
+        Set-PSTermLoaded -Object $Settings -Path $path -Text $text
+    }
+    finally { if ($lock) { $lock.Dispose() } }
 }

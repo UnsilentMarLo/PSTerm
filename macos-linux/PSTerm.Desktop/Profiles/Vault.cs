@@ -43,7 +43,7 @@ public static class Vault
     {
         var table = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!File.Exists(FilePath)) return table;
-        string text = File.ReadAllText(FilePath).TrimStart('﻿');
+        string text = SharedFile.Read(FilePath).TrimStart('﻿');
         if (string.IsNullOrWhiteSpace(text)) return table;
         if (JsonNode.Parse(text) is not JsonObject o) throw new InvalidDataException("credentials.dat is not a JSON object.");
         foreach (var (name, value) in o)
@@ -62,10 +62,7 @@ public static class Vault
     {
         var o = new JsonObject();
         foreach (var (k, v) in table.OrderBy(kv => kv.Key, StringComparer.Ordinal)) o[k] = v;
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        string temp = FilePath + ".tmp";
-        File.WriteAllText(temp, o.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
-        File.Move(temp, FilePath, true);
+        SharedFile.Write(FilePath, o.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         if (File.Exists(FilePath + ".bak")) File.Delete(FilePath + ".bak");
     }
 
@@ -199,6 +196,8 @@ public static class Vault
     /// </summary>
     public static void Set(string name, string? value)
     {
+        // Held from reading to writing, so another computer's change in between is not lost.
+        using var held = SharedFile.Lock(FilePath);
         Dictionary<string, string> table;
         try { table = Load(); }
         catch (Exception) { return; }
@@ -222,6 +221,8 @@ public static class Vault
     /// </summary>
     public static EnableResult Enable(string password)
     {
+        var known = KnownKeys().Distinct().ToList();
+        using var held = SharedFile.Lock(FilePath);
         var table = Load();
         var old = ReadHeader(table);
         if (old == null && table.ContainsKey(Entry)) throw new InvalidDataException("credentials.dat has a master password entry that this version cannot read.");
@@ -238,7 +239,7 @@ public static class Vault
             text ??= SecretStore.LocalGet(name);
             if (text == null) unreadable++; else plain[name] = text;
         }
-        foreach (string name in KnownKeys().Distinct())
+        foreach (string name in known)
             if (!plain.ContainsKey(name) && !table.ContainsKey(name) && SecretStore.LocalGet(name) is { } local) plain[name] = local;
 
         string id = Guid.NewGuid().ToString("N");
@@ -275,13 +276,15 @@ public static class Vault
     /// </summary>
     public static int Update()
     {
+        var known = KnownKeys().Distinct().ToList();
+        using var held = SharedFile.Lock(FilePath);
         Dictionary<string, string> table;
         try { table = Load(); }
         catch (Exception) { return 0; }
         var key = KeyOf(ReadHeader(table));
         if (key == null) return 0;
         int moved = 0;
-        foreach (string name in KnownKeys().Distinct())
+        foreach (string name in known)
         {
             if (table.TryGetValue(name, out var v) && v.StartsWith("v:", StringComparison.Ordinal)) continue;
             if (SecretStore.LocalGet(name) is not { } local) continue;
@@ -304,6 +307,7 @@ public static class Vault
     /// </summary>
     public static void Disable()
     {
+        using var held = SharedFile.Lock(FilePath);
         var table = Load();
         var header = ReadHeader(table);
         if (header == null) return;
@@ -323,6 +327,7 @@ public static class Vault
     /// <summary>For a forgotten master password: it goes, and with it every password saved under it. Returns how many.</summary>
     public static int Remove()
     {
+        using var held = SharedFile.Lock(FilePath);
         var table = Load();
         var header = ReadHeader(table);
         var lost = table.Where(kv => kv.Value.StartsWith("v:", StringComparison.Ordinal)).Select(kv => kv.Key).ToList();

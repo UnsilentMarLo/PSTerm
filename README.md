@@ -137,6 +137,15 @@ put on a share or a USB stick.
 - **Serial ports appear by themselves**: plug in a console cable and its COM port is
   listed under *Detected serial ports*, with the adapter's name; double-click to open
   it. Nothing is saved unless you choose *Save as connection*.
+- **Order**: *Sort* (right-click a folder, a connection, a separator or the empty list) orders a
+  folder by name, host name, IP address, type, or by hand. *By IP address* looks up connections
+  that use a host name. Separator lines (*Add separator below*, *Rename* or F2 for their label)
+  split a folder into parts that sort on their own.
+- **Scan the network for SSH** (*Import*, or right-click the list or a folder): give a network
+  (`192.168.1.0/24`), a range or host names, up to 4096 addresses, and PSTerm lists the SSH
+  servers that answer, with their DNS name and software, and adds the ones you tick to a folder.
+  It only connects to the port and reads the greeting; no login is tried. Scan only networks you
+  are allowed to.
 - A serial connection can be saved with **First available port** instead of a COM number: it takes the
   first free adapter (the built-in port only when there is none, Bluetooth never), waits for one if
   nothing is plugged in, and follows the cable if it comes back under another number.
@@ -485,6 +494,11 @@ copying the folder to another machine carries the connections but not the passwo
 
 **PSTerm on a network share** works: Windows will not load the compiled core from most shares, so each PC builds
 its own on first start (a few seconds) and keeps it under `%LOCALAPPDATA%` in `PSTerm`, then `core`.
+
+**Several PCs, one profile folder**: each save adds only what was changed on that PC to what is in the file,
+so two PSTerm windows do not undo each other's work, and what the other saved appears in the list within a
+few seconds. If both change the same value of the same connection, the later save wins. Every computer (PC,
+Mac or Linux) needs this version or newer: an older one still writes its whole list over the others' changes.
 
 **Passwords on several PCs**: set a master password (*Menu > Settings*) and every PC that uses the same
 profile folder can read the saved passwords. Each one asks for it once, when PSTerm starts,

@@ -96,7 +96,12 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
 - Arranging the session list: drag connections, folders and separator lines into folders, between
   rows or onto *Pinned*; Option+Up and Down (Alt on Linux) move the selected entry one place. A move
   inside a sorted folder switches it to *By hand*; *Sort* on a folder's menu sorts it again. Folders can
-  be renamed, and a connection has *Move to folder*. The order is stored as on Windows.
+  be renamed, and a connection has *Move to folder*. The order is stored as on Windows. *Sort* orders a
+  folder by name, host name, IP address, type, or by hand; *By IP address* looks up connections entered by
+  name. A separator line is renamed from its menu (or F2); new ones are made on Windows.
+- *Scan network for SSH...* (the empty part of the session list, a folder's menu, *Import*): looks for SSH
+  servers in an address range, shows each one's name in DNS and its greeting, and adds the ticked ones to a
+  folder. It connects and reads the greeting; nothing is logged in to. Only scan networks you are allowed to.
 - The connection editor of the Windows build, with its pages *Connection*, *SSH advanced* (certificate,
   key passphrase from a saved login, the algorithm lists, other ssh options, remote command),
   *Terminal* (colour scheme or single colours with a preview, keyword highlighting, encoding,
@@ -150,6 +155,8 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
 - The profile folder (Settings > General, or the *Profile* menu in the Shell menu): connections,
   credentials, settings and snippets can live in another folder, a shared or synced one, or a PC's PSTerm
   folder. Several can be kept on a list and switched between; the window title names the one in use.
+  Several computers can use one folder at once: a save adds only what was changed on this one, and what the
+  others saved appears within a few seconds (they need a version that does this too).
 - The master password (*Shell > Master Password...*, or Settings > General): the saved passwords are
   also kept in the profile folder, encrypted under it, in the same `credentials.dat` format as on Windows,
   so every computer that uses the folder (Macs, Linux and Windows PCs) can read them after asking for it

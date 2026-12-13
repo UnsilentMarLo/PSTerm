@@ -97,6 +97,10 @@ function Show-PSTermDialogShell {
     }
 }
 
+# Shown in an empty password box when a password is stored: it is not read out into the box. Cue text only,
+# so it can never be taken for the password and saved.
+$script:PSTermSavedPasswordMark = '********'
+
 function New-PSTermPasswordField {
     <#
     .SYNOPSIS
@@ -313,7 +317,7 @@ function Show-PSTermCredentialManager {
     $secretBox = $secretPanel.Tag
 
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = "Leave the password empty to keep the one that is saved."
+    $hint.Text = "$($script:PSTermSavedPasswordMark) means a password is saved. Type a new one to replace it."
     $hint.ForeColor = $theme.TextMuted
     $hint.Tag = 'muted'
     $hint.Dock = 'Top'
@@ -357,6 +361,7 @@ function Show-PSTermCredentialManager {
 
     # One object shared by the handlers below (a closure copies variables, but not what a variable points at).
     $edit = @{ Id = '' }
+    $mark = $script:PSTermSavedPasswordMark
     $refresh = {
         $list.Items.Clear()
         foreach ($c in @($State.Store.credentials)) { [void]$list.Items.Add([string]$c.name) }
@@ -374,6 +379,8 @@ function Show-PSTermCredentialManager {
         $secretBox.Text = ''
         $where = & $usageText (Get-PSTermCredentialUse -Store $State.Store -Id $edit.Id)
         $usage.Text = if ($where) { "Used by $where." } else { 'Not used by any connection or folder.' }
+        $saved = Test-PSTermSecretSaved -Root $State.Root -Key ([string]$c.secretKey)
+        [PSTerm.Render.NativeTheme]::SetCueBanner($secretBox, $(if ($saved) { $mark } else { '' }))
         if (Test-PSTermSecretUnreadable -Root $State.Root -Key ([string]$c.secretKey)) { $usage.Text += ' Password not readable on this PC.' }
     }.GetNewClosure()
     $list.Add_SelectedIndexChanged($load)
@@ -382,6 +389,7 @@ function Show-PSTermCredentialManager {
         $list.ClearSelected()
         $edit.Id = ''
         $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''; $usage.Text = ''
+        [PSTerm.Render.NativeTheme]::SetCueBanner($secretBox, '')
         $nameBox.Focus() | Out-Null
     }.GetNewClosure())
 
@@ -417,9 +425,9 @@ function Show-PSTermCredentialManager {
         $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete credential' -Buttons YesNo -Level Warning -Message $question
         if ($answer -ne 'Yes') { return }
         Remove-PSTermCredential -Store $State.Store -Root $State.Root -Id $edit.Id
-        Save-PSTermProfiles -Root $State.Root -Store $State.Store
         $edit.Id = ''
         $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''; $usage.Text = ''
+        [PSTerm.Render.NativeTheme]::SetCueBanner($secretBox, '')
         & $refresh
     }.GetNewClosure())
 
@@ -666,6 +674,8 @@ function Show-PSTermSnippetManager {
 
     # One object the handlers share: a closure copies variables, not what they point at.
     $model = @{ Id = ''; Items = @(Import-PSTermSnippets -Root $State.Root -WarningAction SilentlyContinue) }
+    # The list as last read or written: saving keeps what another PC on the folder changed since.
+    $model.Base = @($model.Items)
     $refresh = {
         $list.Items.Clear()
         foreach ($s in @($model.Items)) { [void]$list.Items.Add([string]$s.name) }
@@ -701,12 +711,13 @@ function Show-PSTermSnippetManager {
         $found = $false
         for ($i = 0; $i -lt $items.Count; $i++) { if ([string]$items[$i].id -eq $id) { $items[$i] = $entry; $found = $true } }
         if (-not $found) { $items += $entry }
-        try { Save-PSTermSnippets -Root $State.Root -Snippet $items }
+        try { $items = @(Save-PSTermSnippets -Root $State.Root -Snippet $items -Base @($model.Base)) }
         catch {
             [void](Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Snippets' -Level Danger -Message "The snippets could not be saved.`r`n`r`n$($_.Exception.Message)")
             return
         }
         $model.Items = $items
+        $model.Base = @($items)
         $model.Id = $id
         & $refresh
         for ($i = 0; $i -lt $items.Count; $i++) { if ([string]$items[$i].id -eq $id) { $list.SelectedIndex = $i } }
@@ -718,12 +729,13 @@ function Show-PSTermSnippetManager {
         $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete snippet' -Buttons YesNo -Level Warning -Message "Delete '$($nameBox.Text)'?"
         if ($answer -ne 'Yes') { return }
         $items = @(@($model.Items) | Where-Object { [string]$_.id -ne $model.Id })
-        try { Save-PSTermSnippets -Root $State.Root -Snippet $items }
+        try { $items = @(Save-PSTermSnippets -Root $State.Root -Snippet $items -Base @($model.Base)) }
         catch {
             [void](Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Snippets' -Level Danger -Message "The snippets could not be saved.`r`n`r`n$($_.Exception.Message)")
             return
         }
         $model.Items = $items
+        $model.Base = @($items)
         $model.Id = ''
         $nameBox.Text = ''; $textBox.Text = ''
         & $refresh
@@ -975,6 +987,7 @@ function Invoke-PSTermImportCsv {
     $result = Show-PSTermDialogShell -Shell $shell -State $State
     if ($result -ne [System.Windows.Forms.DialogResult]::OK -or @($csvState.Profiles).Count -eq 0) { return }
 
+    Update-PSTermFromDisk -State $State -Now
     $added = Merge-PSTermImportedSessions -Store $State.Store -Profiles $csvState.Profiles
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
     Update-PSTermTree -State $State
@@ -1353,6 +1366,7 @@ function Invoke-PSTermImportSessions {
         if ($target.Flatten) { $folders = @() }
         else { $folders = @(foreach ($record in $folders) { $record.path = Join-PSTermFolderPath -Segments (@(Split-PSTermFolderPath -Path $target.Folder) + @(Split-PSTermFolderPath -Path ([string]$record.path))); $record }) }
     }
+    Update-PSTermFromDisk -State $State -Now
     $added = Merge-PSTermImportedSessions -Store $State.Store -Profiles $imported.Profiles -Folders $folders
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
     Update-PSTermTree -State $State
@@ -1535,6 +1549,9 @@ function Switch-PSTermProfileFolder {
     Save-PSTermWindowLayout -State $State
     if (-not (Test-Path -LiteralPath $new)) { New-Item -ItemType Directory -Path $new -Force -ErrorAction Stop | Out-Null }
     if ($Copy) { Copy-PSTermProfileFiles -From $old -To $new }
+    # A list that cannot be opened is found out about before anything is switched over to it.
+    $list = Join-Path $new 'profiles.json'
+    if (Test-Path -LiteralPath $list) { [void](Read-PSTermFileText -Path $list) }
     Set-PSTermProfileFolder -Root $State.Root -Folder $(if ($new.TrimEnd('\') -eq $default.TrimEnd('\')) { '' } else { $text })
     # Every folder used is on the list in Menu > Profile, to come back to in one click.
     $saved = @(Get-PSTermProfileList -Root $State.Root -Saved -WarningAction SilentlyContinue | Where-Object { $_.Folder })
@@ -1749,6 +1766,7 @@ function Show-PSTermSettings {
     param([Parameter(Mandatory)]$State, [ValidateSet('General', 'Terminal', 'Window', 'Keys')][string]$Page = 'General')
 
     $settings = Import-PSTermSettings -Root $State.Root
+    $opened = ConvertTo-PSTermTree $settings
     $theme = $State.Theme
     $folderNow = Get-PSTermProfileFolder -Root $State.Root
 
@@ -2072,8 +2090,9 @@ function Show-PSTermSettings {
 
     if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
 
-    # Read again: the master password window or a theme switch may have saved something meanwhile.
-    $settings = Import-PSTermSettings -Root $State.Root
+    # What this window holds, as changes to what it opened with. Only those go onto the settings as they are
+    # now: the master password window, a theme switch or another PC may have saved something meanwhile.
+    $settings = ConvertTo-PSTermTree $opened
     $settings.defaultSshUser = $user.Text.Trim()
     $settings.detectSerialPorts = $detect.Checked
     $settings.detectedPortBaud = ConvertTo-PSTermInt $chosen.Baud 9600
@@ -2099,6 +2118,9 @@ function Show-PSTermSettings {
     foreach ($key in 'terminalForeground', 'terminalBackground', 'terminalCursor') { $settings.$key = Format-PSTermColorText -Text $rows[$key].Tag.Text }
     foreach ($key in @($own.Keys)) { $settings.$key = Format-PSTermColorText -Text $own[$key] }
     $settings.theme = $chosen.Theme
+    $now = Import-PSTermSettings -Root $State.Root
+    Set-PSTermFromTree -Target $now -Source (Merge-PSTermValue $opened $settings (ConvertTo-PSTermTree $now))
+    $settings = $now
     Save-PSTermSettings -Root $State.Root -Settings $settings
 
     $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
