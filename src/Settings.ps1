@@ -623,8 +623,9 @@ function Save-PSTermSettings {
         $loaded = Get-PSTermLoaded -Object $Settings
         if ($loaded -and $loaded.Path -eq $path -and [System.IO.File]::Exists($path)) {
             $disk = Read-PSTermFileText -Path $path
-            if ($disk -cne $loaded.Text) {
-                # Changed since it was read: put what was changed here on top of it.
+            if ($disk -cne $loaded.Text -and -not [string]::IsNullOrWhiteSpace($disk)) {
+                # Changed since it was read: put what was changed here on top of it. (A blank file, cut off
+                # while it was written, is not every setting put back to its default.)
                 try {
                     $merged = Merge-PSTermValue (ConvertTo-PSTermTree (ConvertTo-PSTermSettingsData -Text $loaded.Text)) (ConvertTo-PSTermTree $Settings) (ConvertTo-PSTermTree (ConvertTo-PSTermSettingsData -Text $disk))
                     Set-PSTermFromTree -Target $Settings -Source $merged

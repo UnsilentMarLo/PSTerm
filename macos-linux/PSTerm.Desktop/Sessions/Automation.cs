@@ -135,12 +135,22 @@ public static class Snippets
         return known;
     }
 
-    public static List<Snippet> Samples() => new()
+    /// <summary>An id made from a snippet's content, for one that has none: the same on every computer.</summary>
+    private static Snippet Identified(Snippet s)
+    {
+        s.Id = IdFor(s.Name, s.Text, 1);
+        return s;
+    }
+
+    /// <summary>As ConvertFrom-PSTermSnippetText: the n-th snippet of this name and text.</summary>
+    private static string IdFor(string name, string text, int n) => JsonMerge.ContentId(name + "\n" + text + "\n" + n);
+
+    public static List<Snippet> Samples() => new List<Snippet>
     {
         new Snippet { Name = "Show interface status", Text = "terminal length 0\nshow interfaces status" },
         new Snippet { Name = "Day 0: name and management address", Text = "! A switch out of its box: a name and an address to reach it by.\nhostname {{hostname}}\ninterface Vlan1\n ip address {{address}} {{mask}}\n no shutdown\nexit\nip default-gateway {{gateway}}" },
         new Snippet { Name = "Label this connection", Text = "! {{name}} ({{host}})" },
-    };
+    }.Select(Identified).ToList();
 
     /// <summary>The saved snippets (a few examples the first time). A file that cannot be read is kept
     /// aside, so the next save cannot destroy it.</summary>
@@ -150,19 +160,7 @@ public static class Snippets
         if (!File.Exists(path)) return Samples();
         try
         {
-            string raw = File.ReadAllText(path);
-            if (string.IsNullOrWhiteSpace(raw)) return new List<Snippet>();
-            var node = JsonNode.Parse(raw);
-            // PowerShell writes a single object for a list of one.
-            IEnumerable<JsonNode?> items = node is JsonArray a ? a : new[] { node };
-            return items.OfType<JsonObject>()
-                .Where(o => o["name"] != null && o["text"] != null)
-                .Select(o => new Snippet
-                {
-                    Id = Profile.Str(o, "id") is { Length: > 0 } id ? id : Guid.NewGuid().ToString("N"),
-                    Name = Profile.Str(o, "name"),
-                    Text = Profile.Str(o, "text"),
-                }).ToList();
+            return Records(SharedFile.Read(path)).Select(FromRecord).ToList();
         }
         catch (Exception)
         {
@@ -171,15 +169,46 @@ public static class Snippets
         }
     }
 
-    public static void Save(IEnumerable<Snippet> snippets)
+    private static IEnumerable<JsonObject> Records(string raw)
     {
-        var arr = new JsonArray();
-        foreach (var s in snippets) arr.Add(new JsonObject { ["id"] = s.Id, ["name"] = s.Name, ["text"] = s.Text.Replace("\r\n", "\n") });
+        if (string.IsNullOrWhiteSpace(raw)) return Enumerable.Empty<JsonObject>();
+        var node = JsonNode.Parse(raw.TrimStart('\uFEFF'));
+        // PowerShell writes a single object for a list of one.
+        IEnumerable<JsonNode?> items = node is JsonArray a ? a : new[] { node };
+        var records = items.OfType<JsonObject>().Where(o => o["name"] != null && o["text"] != null).Select(o => (JsonObject)o.DeepClone()).ToList();
+        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var o in records.Where(o => Profile.Str(o, "id").Length == 0))
+        {
+            string content = Profile.Str(o, "name") + "\n" + Profile.Str(o, "text");
+            seen[content] = seen.GetValueOrDefault(content) + 1;
+            o["id"] = IdFor(Profile.Str(o, "name"), Profile.Str(o, "text"), seen[content]);
+        }
+        return records;
+    }
+
+    private static Snippet FromRecord(JsonObject o) => new() { Id = Profile.Str(o, "id"), Name = Profile.Str(o, "name"), Text = Profile.Str(o, "text") };
+
+    private static JsonObject ToRecord(Snippet s) => new() { ["id"] = s.Id, ["name"] = s.Name, ["text"] = s.Text.Replace("\r\n", "\n") };
+
+    /// <summary>Save the snippets. <paramref name="was"/> is the list the changes were made to: what another
+    /// computer saved to the file since then is kept. Returns what was written.</summary>
+    public static List<Snippet> Save(IEnumerable<Snippet> snippets, IEnumerable<Snippet> was)
+    {
         string path = FilePath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string temp = path + ".tmp";
-        File.WriteAllText(temp, arr.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(temp, path, true);
+        using var held = SharedFile.Lock(path);
+        var records = snippets.Select(ToRecord).ToList();
+        string raw = File.Exists(path) ? SharedFile.Read(path) : "";
+        // A blank file (cut off while it was written) is not a list with everything deleted.
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            try { records = JsonMerge.Records(was.Select(ToRecord), records, Records(raw), "id"); }
+            // What is there cannot be read: a copy is kept before it is written over.
+            catch (JsonException) { SharedFile.KeepUnreadable(path); }
+        }
+        var arr = new JsonArray(records.Select(r => (JsonNode?)r).ToArray());
+        SharedFile.Write(path, arr.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        return records.Select(FromRecord).ToList();
     }
 }
 

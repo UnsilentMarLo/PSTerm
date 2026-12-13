@@ -31,7 +31,6 @@ public sealed class ConnectDialog : Window
     private readonly ProfileStore _store;
     /// <summary>Editing the settings of this folder, or null for a connection.</summary>
     private readonly string? _folderMode;
-    private readonly JsonObject? _folderRecord;
     private readonly string _originalName;
 
     // ---- a form: label, field, mark --------------------------------------------------
@@ -135,6 +134,8 @@ public sealed class ConnectDialog : Window
     private readonly TextBlock _loginNote = Hint("");
     private Control _passwordRow = null!;
     private string? _existingSecret;
+    private readonly Dictionary<string, string> _loginsAtOpen = new(StringComparer.Ordinal);
+    private readonly JsonNode? _openedDefaults;
 
     private readonly TextBox _advCert = Text("Usually empty: ssh finds <key>-cert.pub");
     private readonly ComboBox _advPassphrase = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -211,7 +212,9 @@ public sealed class ConnectDialog : Window
         _store = store;
         _folderMode = folderMode;
         _originalName = profile.Name;
-        if (folderMode != null) _folderRecord = store.AddFolder(folderMode);
+        if (folderMode != null) _openedDefaults = store.AddFolder(folderMode)!["defaults"]?.DeepClone();
+        foreach (var c in store.Credentials())
+            if (Profile.Str(c, "name").Length > 0) _loginsAtOpen.TryAdd(Profile.Str(c, "name"), Profile.Str(c, "id"));
 
         var t = ChromeTheme.Current;
         Background = new SolidColorBrush(t.Background);
@@ -671,7 +674,16 @@ public sealed class ConnectDialog : Window
     private JsonObject? PickedLogin()
     {
         string name = _login.SelectedItem as string ?? "(none)";
-        return name == "(none)" ? null : _store.Credentials().FirstOrDefault(c => Profile.Str(c, "name") == name);
+        return name == "(none)" ? null : CredentialNamed(name);
+    }
+
+    /// <summary>The saved login a box shows by name: the one called so now, else the one that was called so when
+    /// the window opened (renamed on another computer meanwhile).</summary>
+    private JsonObject? CredentialNamed(string name)
+    {
+        var found = _store.Credentials().FirstOrDefault(c => Profile.Str(c, "name") == name);
+        if (found == null && _loginsAtOpen.TryGetValue(name, out var id)) found = _store.Credentials().FirstOrDefault(c => Profile.Str(c, "id") == id);
+        return found;
     }
 
     /// <summary>The login block: a saved login replaces the typed user name (when it has one) and the password.</summary>
@@ -807,7 +819,11 @@ public sealed class ConnectDialog : Window
             bool uses = login.Key.Length > 0 && own == null && (_password.Text ?? "").Length == 0;
             string passwordFrom = uses ? FolderOf(path, l => l.Key == login.Key) : "";
             SetMark("password", passwordFrom, true);
-            _password.PlaceholderText = !uses ? "Empty: type it when asked" : login.Credential.Length > 0 ? "from the saved login '" + login.Credential + "'" : "saved in the folder";
+            // Its own password that cannot be read here, or one that comes from elsewhere: ******** either way.
+            string mark = CredentialManager.SavedMark;
+            _password.PlaceholderText = uses
+                ? (login.Credential.Length > 0 ? mark + "  from the saved login '" + login.Credential + "'" : mark + "  saved in the folder")
+                : Profile.Str(_profile.Node, "credentialKey").Length > 0 && _existingSecret == null ? mark : "Empty: type it when asked";
 
             var names = new[] { settingsPath, trustPath, userFrom, passwordFrom, followedFolder }.Where(n => n.Length > 0).Distinct().Select(n => "'" + n + "'").ToList();
             bool anyMark = _marks.Values.Any(m => m.IsVisible);
@@ -925,7 +941,7 @@ public sealed class ConnectDialog : Window
         s["certificateFile"] = (_advCert.Text ?? "").Trim();
         s["identitiesOnly"] = _advOnly.IsChecked == true;
         s["rsaSha1"] = _advRsa.IsChecked == true;
-        var phrase = _store.Credentials().FirstOrDefault(c => Profile.Str(c, "name") == Value(_advPassphrase));
+        var phrase = CredentialNamed(Value(_advPassphrase));
         s["passphraseCredentialId"] = phrase != null ? Profile.Str(phrase, "id") : "";
         s["proxyJump"] = (_sshJump.Text ?? "").Trim();
         s["keepAliveSeconds"] = Number(_sshKeepAlive.Text, 30);
@@ -1008,7 +1024,7 @@ public sealed class ConnectDialog : Window
         en["enabled"] = _enableOn.IsChecked == true;
         en["command"] = (_enableCmd.Text ?? "").Trim() is { Length: > 0 } cmd ? cmd : "enable";
         en["delayMs"] = Number(_enableDelay.Text, 500);
-        var cred = _store.Credentials().FirstOrDefault(c => Profile.Str(c, "name") == Value(_enableCred));
+        var cred = CredentialNamed(Value(_enableCred));
         en["credentialId"] = cred != null ? Profile.Str(cred, "id") : "";
         en["useUsername"] = _enableUser.IsChecked == true;
 
@@ -1018,7 +1034,9 @@ public sealed class ConnectDialog : Window
         {
             // What a folder's settings are made of: the record, without what makes it one connection.
             p.Remove("id");
-            _folderRecord!["defaults"] = p.DeepClone();
+            // What another computer changed while the window was open is kept.
+            var record = _store.AddFolder(_folderMode)!;
+            record["defaults"] = JsonMerge.Merge(_openedDefaults, p, record["defaults"]);
             return;
         }
 

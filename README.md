@@ -497,9 +497,8 @@ its own on first start (a few seconds) and keeps it under `%LOCALAPPDATA%` in `P
 
 **Several PCs, one profile folder**: each save adds only what was changed on that PC to what is in the file,
 so two PSTerm windows do not undo each other's work, and what the other saved appears in the list within a
-few seconds. If both change the same value of the same connection, the later save wins. Every PC needs this
-version or newer: an older PSTerm, and for now the Mac and Linux edition, still write their whole list over the
-others' changes.
+few seconds. If both change the same value of the same connection, the later save wins. Every computer (PC,
+Mac or Linux) needs this version or newer: an older one still writes its whole list over the others' changes.
 
 **Passwords on several PCs**: set a master password (*Menu > Settings*) and every PC that uses the same
 profile folder can read the saved passwords. Each one asks for it once, when PSTerm starts,

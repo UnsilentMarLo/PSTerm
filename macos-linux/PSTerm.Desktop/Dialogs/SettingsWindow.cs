@@ -25,6 +25,8 @@ namespace PSTerm.Desktop.Dialogs;
 public sealed class SettingsWindow : Window
 {
     private readonly MacSettings _settings;
+    /// <summary>The settings as this window showed them.</summary>
+    private readonly string _opened;
     private readonly IReadOnlyList<(KeyGesture Gesture, string Label)> _fixedKeys;
 
     // ---- a form: label and field ----------------------------------------------------
@@ -153,6 +155,7 @@ public sealed class SettingsWindow : Window
     public SettingsWindow(MacSettings settings, IReadOnlyList<(KeyGesture Gesture, string Label)> fixedKeys, string page = "General")
     {
         _settings = settings;
+        _opened = settings.ToJson();
         _fixedKeys = fixedKeys;
         var t = ChromeTheme.Current;
         Title = "Settings";
@@ -525,7 +528,8 @@ public sealed class SettingsWindow : Window
             ShowPage(problem.Page);
             return;
         }
-        var s = _settings;
+        // Applied to a copy: what another computer saved while this window was open is kept (see the end).
+        var s = MacSettings.FromJson(_settings.ToJson());
         s.DefaultSshUser = (_user.Text ?? "").Trim();
         s.DetectSerialPorts = _detect.IsChecked == true;
         s.DetectedPortBaud = int.Parse(Value(_baud));
@@ -566,7 +570,8 @@ public sealed class SettingsWindow : Window
         foreach (var (id, box) in _snippetBoxes)
             if (Shortcuts.Parse(box.Text) is { } g) snippetKeys[id] = Shortcuts.Format(g);
         s.SnippetKeys = snippetKeys;
-        s.Save();
+        _settings.Take(_opened, s.ToJson());
+        _settings.Save();
         Saved = true;
         Close();
     }

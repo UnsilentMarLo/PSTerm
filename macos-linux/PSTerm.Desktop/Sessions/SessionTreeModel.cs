@@ -63,7 +63,42 @@ public static class SessionTreeModel
         return key.ToString();
     }
 
-    private static readonly string[] SortChoices = { "name", "host", "type", "manual" };
+    private static readonly string[] SortChoices = { "name", "host", "ip", "type", "manual" };
+
+    /// <summary>What the names of connections sorted by IP address were looked up as, by connection id.</summary>
+    public static readonly Dictionary<string, (string Host, string Address)> Addresses = new(StringComparer.Ordinal);
+    /// <summary>Connections whose name the sort needs looked up (the window does that and sorts again).</summary>
+    public static readonly HashSet<string> Wanted = new(StringComparer.Ordinal);
+
+    /// <summary>An address as text that sorts by its numbers ("" when the text is no address): IPv4 before IPv6.</summary>
+    public static string AddressKey(string? text)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(text ?? "", @"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$");
+        if (m.Success) return "0|" + string.Join(".", Enumerable.Range(1, 4).Select(i => int.Parse(m.Groups[i].Value).ToString("000")));
+        if (text != null && text.Contains(':') && System.Net.IPAddress.TryParse(text, out var six)) return "1|" + Convert.ToHexString(six.GetAddressBytes());
+        return "";
+    }
+
+    /// <summary>Sorts by IP address: the address entered, else the one its host name was looked up as.
+    /// Connections without a known address follow, by host name.</summary>
+    private static string IpKey(Profile p)
+    {
+        string host = p.Type switch
+        {
+            "SSH" => Profile.Str(p.Section("ssh"), "host").Trim(),
+            "Telnet" => Profile.Str(p.Section("telnet"), "host").Trim(),
+            _ => "",
+        };
+        string name = NaturalKey(p.Name);
+        if (host.Length == 0) return "3|" + name;
+        string key = AddressKey(host);
+        if (key.Length == 0)
+        {
+            if (Addresses.TryGetValue(p.Id, out var known) && known.Host == host) key = AddressKey(known.Address);
+            else Wanted.Add(p.Id);
+        }
+        return key.Length > 0 ? key + "|" + name : "2|" + NaturalKey(host) + "|" + name;
+    }
 
     /// <summary>How a folder (or "" for the top level) is ordered: its own choice, or the nearest folder above it.</summary>
     public static (string By, bool Descending) FolderSort(ProfileStore store, string path)
@@ -130,6 +165,7 @@ public static class SessionTreeModel
         Func<Entry, string> key = by switch
         {
             "host" => e => e.Kind == 'p' && e.Profile != null ? HostKey(e.Profile) : NaturalKey(e.Name),
+            "ip" => e => e.Kind == 'p' && e.Profile != null ? IpKey(e.Profile) : NaturalKey(e.Name),
             "type" => e => e.Kind == 'p' && e.Profile != null ? e.Profile.Type + "|" + NaturalKey(e.Name) : NaturalKey(e.Name),
             _ => e => NaturalKey(e.Name),
         };

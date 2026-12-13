@@ -182,37 +182,182 @@ public sealed class ProfileStore
     public static ProfileStore Load(string? path = null)
     {
         path ??= DataPaths.ProfilesFile;
-        JsonObject? root = null;
-        if (File.Exists(path))
-        {
-            string text = File.ReadAllText(path);
-            // PowerShell may write a byte order mark.
-            if (text.Length > 0 && text[0] == '﻿') text = text.Substring(1);
-            JsonNode? parsed = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
-            // Anything but a v2 store is refused rather than read as empty: the first save would replace it.
-            if (parsed is JsonArray || (parsed is JsonObject o && o["version"] == null))
-                throw new InvalidDataException("This connection list is in the format of PSTerm 1.x. Open it once with PSTerm on Windows, which updates it, then copy it here again.");
-            root = parsed as JsonObject;
-            if (parsed != null && root == null)
-                throw new InvalidDataException("The connection list is not a JSON object.");
-            // A file edited by hand may hold one connection as an object rather than a list (Windows reads that too).
-            if (root != null && root["profiles"] is JsonObject single)
+        var stamp = SharedFile.Stamp(path);
+        string? text = File.Exists(path) ? SharedFile.Read(path) : null;
+        var store = new ProfileStore(path, text != null ? Parse(text) : NewRoot());
+        store._loadedText = text ?? NewRoot().ToJsonString();
+        store._stamp = stamp;
+        return store;
+    }
+
+    private static JsonObject NewRoot() => new()
+    {
+        ["version"] = SchemaVersion,
+        ["folders"] = new JsonArray(),
+        ["pinned"] = new JsonArray(),
+        ["credentials"] = new JsonArray(),
+        ["profiles"] = new JsonArray(),
+    };
+
+    /// <summary>The store a connection list's text stands for; throws when it is not one this version reads.</summary>
+    private static JsonObject Parse(string text)
+    {
+        // PowerShell may write a byte order mark.
+        if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
+        JsonNode? parsed = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+        // Anything but a v2 store is refused rather than read as empty: the first save would replace it.
+        if (parsed is JsonArray || (parsed is JsonObject o && o["version"] == null))
+            throw new InvalidDataException("This connection list is in the format of PSTerm 1.x. Open it once with PSTerm on Windows, which updates it, then copy it here again.");
+        if (parsed is not JsonObject root)
+            throw new InvalidDataException("The connection list is not a JSON object.");
+        // A file edited by hand may hold one record as an object rather than a list (Windows reads that too).
+        foreach (string name in new[] { "profiles", "folders", "credentials", "separators" })
+            if (root[name] is JsonObject single)
             {
-                root.Remove("profiles");
-                root["profiles"] = new JsonArray(single);
+                root.Remove(name);
+                root[name] = new JsonArray(single);
             }
-            else if (root != null && root["profiles"] != null && root["profiles"] is not JsonArray)
-                throw new InvalidDataException("\"profiles\" in the connection list is not a list.");
-        }
-        root ??= new JsonObject
+        if (root["profiles"] != null && root["profiles"] is not JsonArray)
+            throw new InvalidDataException("\"profiles\" in the connection list is not a list.");
+        // Older files held folders as plain paths.
+        if (root["folders"] is JsonArray folders)
+            for (int i = 0; i < folders.Count; i++)
+                if (folders[i] is JsonValue v && v.TryGetValue(out string? folder)) folders[i] = new JsonObject { ["path"] = folder, ["defaults"] = null };
+        foreach (string name in new[] { "profiles", "credentials", "separators" })
+            if (root[name] is JsonArray records) Identify(records);
+        return root;
+    }
+
+    /// <summary>A record written into the file by hand has no id: it gets one made from what it holds, so it
+    /// is the same record the next time the file is read.</summary>
+    private static void Identify(JsonArray records)
+    {
+        var taken = new HashSet<string>(records.OfType<JsonObject>().Select(r => Profile.Str(r, "id")), StringComparer.Ordinal);
+        foreach (var record in records.OfType<JsonObject>().Where(r => Profile.Str(r, "id").Length == 0).ToList())
         {
-            ["version"] = SchemaVersion,
-            ["folders"] = new JsonArray(),
-            ["pinned"] = new JsonArray(),
-            ["credentials"] = new JsonArray(),
-            ["profiles"] = new JsonArray(),
-        };
-        return new ProfileStore(path, root);
+            string content = record.ToJsonString(), id;
+            int n = 1;
+            do id = JsonMerge.ContentId(content + "\n" + n++); while (!taken.Add(id));
+            record["id"] = id;
+        }
+    }
+
+    // ---- two computers on one profile folder (Sync-PSTermProfiles) ----
+
+    private string _loadedText = "{}";
+    private (long, long) _stamp;
+
+    /// <summary>Goes up each time changes saved elsewhere were taken in.</summary>
+    public int Revision { get; private set; }
+
+    /// <summary>Take in what was saved to the file since it was last looked at. True when it changed this list.</summary>
+    public bool ReloadIfChanged()
+    {
+        if (SharedFile.Stamp(_path) == _stamp) return false;
+        int before = Revision;
+        try { Sync(keepUnreadable: false); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return Revision != before;
+    }
+
+    /// <summary>Merge the file into this list: only the records that differ in it from what was read are looked at.
+    /// What was changed or deleted here stays so.</summary>
+    private void Sync(bool keepUnreadable)
+    {
+        var stamp = SharedFile.Stamp(_path);
+        if (!File.Exists(_path)) return;
+        string disk = SharedFile.Read(_path);
+        _stamp = stamp;
+        if (disk == _loadedText) return;
+        JsonObject theirs, was;
+        try
+        {
+            theirs = Parse(disk);
+            was = Parse(_loadedText);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or ArgumentException)
+        {
+            // What is there cannot be read: a copy is kept before it is written over.
+            if (keepUnreadable) SharedFile.KeepUnreadable(_path);
+            return;
+        }
+        MergeIn(was, theirs);
+        _loadedText = disk;
+        Revision++;
+    }
+
+    private static readonly (string List, string Key)[] Lists = { ("profiles", "id"), ("folders", "path"), ("credentials", "id"), ("separators", "id") };
+
+    private void MergeIn(JsonObject was, JsonObject theirs)
+    {
+        static Dictionary<string, JsonObject> Index(JsonObject root, string list, string key)
+        {
+            var map = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+            if (root[list] is JsonArray a)
+                foreach (var r in a.OfType<JsonObject>())
+                    if (Profile.Str(r, key).Length > 0) map[Profile.Str(r, key)] = r;
+            return map;
+        }
+        foreach (var (list, key) in Lists)
+        {
+            var before = Index(was, list, key);
+            var now = Index(theirs, list, key);
+            var here = Index(_root, list, key);
+            foreach (string id in before.Keys.Union(now.Keys).ToList())
+            {
+                before.TryGetValue(id, out var old);
+                now.TryGetValue(id, out var changed);
+                if (old != null && changed != null && old.ToJsonString() == changed.ToJsonString()) continue;
+                here.TryGetValue(id, out var mine);
+                if (changed == null)
+                {
+                    // Deleted there. Gone here too, unless it was changed here: its place number alone does not count.
+                    if (mine != null && JsonMerge.Same(mine, old, "order")) RootArray(list).Remove(mine);
+                }
+                else if (mine != null) JsonMerge.Apply(mine, (JsonObject)JsonMerge.Merge(old, mine, changed)!);
+                // New there, or deleted here and changed there.
+                else if (old == null || !JsonMerge.Same(changed, old, "order")) RootArray(list).Add(changed.DeepClone());
+            }
+        }
+
+        // Pins: what either side added, without what either side took away.
+        static List<string> Ids(JsonObject root) => root["pinned"] is JsonArray a ? a.Select(x => x?.ToString() ?? "").Where(x => x.Length > 0).ToList() : new();
+        List<string> b = Ids(was), m = Ids(_root), t = Ids(theirs);
+        var pins = m.Where(i => t.Contains(i) || !b.Contains(i)).Concat(t.Where(i => !m.Contains(i) && !b.Contains(i))).ToList();
+        _root["pinned"] = new JsonArray(pins.Select(i => (JsonNode?)JsonValue.Create(i)).ToArray());
+
+        // The rest of the top level (its sort choice, anything a newer version added).
+        var listed = Lists.Select(l => l.List).Append("pinned").ToHashSet();
+        foreach (string name in was.Select(p => p.Key).Union(theirs.Select(p => p.Key)).Where(n => !listed.Contains(n)).ToList())
+        {
+            var merged = JsonMerge.Merge(was[name], _root[name], theirs[name]);
+            if (merged == null) _root.Remove(name);
+            else if ((_root[name]?.ToJsonString() ?? "null") != merged.ToJsonString()) _root[name] = merged;
+        }
+
+        // The typed view follows the records; a connection that is still there keeps its object.
+        var known = Profiles.ToDictionary(p => (object)p.Node, p => p, ReferenceEqualityComparer.Instance);
+        Profiles.Clear();
+        foreach (var node in Array().OfType<JsonObject>()) Profiles.Add(known.TryGetValue(node, out var p) ? p : new Profile(node));
+
+        // Both may have added a connection, or a saved login, of the same name.
+        UniqueNames(Array().OfType<JsonObject>());
+        UniqueNames(RootArray("credentials").OfType<JsonObject>());
+    }
+
+    private static void UniqueNames(IEnumerable<JsonObject> records)
+    {
+        var all = records.ToList();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var later = all.Where(r => Profile.Str(r, "name").Length > 0 && !seen.Add(Profile.Str(r, "name"))).ToList();
+        foreach (var r in later)
+        {
+            string name = Profile.Str(r, "name");
+            int i = 2;
+            while (!seen.Add(name + " (" + i + ")")) i++;
+            r["name"] = name + " (" + i + ")";
+        }
     }
 
     // ---- folders, pins and separators: the same records as the Windows build (src/Store.ps1) ----
@@ -232,10 +377,12 @@ public sealed class ProfileStore
     {
         problem = null;
         JsonObject? existing = string.IsNullOrEmpty(id) ? null : Credentials().FirstOrDefault(c => Profile.Str(c, "id") == id);
-        bool isNew = existing == null;
+        // One deleted on another computer while it was being edited comes back under its own id: an empty
+        // password box still means "unchanged" then.
+        bool isNew = string.IsNullOrEmpty(id);
         if (existing == null)
         {
-            existing = new JsonObject { ["id"] = Guid.NewGuid().ToString("N"), ["name"] = name, ["username"] = username, ["secretKey"] = "" };
+            existing = new JsonObject { ["id"] = isNew ? Guid.NewGuid().ToString("N") : id, ["name"] = name, ["username"] = username, ["secretKey"] = "" };
             RootArray("credentials").Add(existing);
         }
         existing["name"] = name;
@@ -265,13 +412,13 @@ public sealed class ProfileStore
         => (Profiles.Count(p => Uses(p.Node, id)),
             _root["folders"] is JsonArray arr ? arr.OfType<JsonObject>().Count(f => f["defaults"] is JsonObject d && Uses(d, id)) : 0);
 
-    /// <summary>Delete a saved credential and its password. What pointed at it no longer does; a user name
-    /// is not a secret and stays where it was used.</summary>
-    public void RemoveCredential(string id)
+    /// <summary>Delete a saved credential. What pointed at it no longer does; a user name is not a secret and
+    /// stays where it was used. Returns the name of its password: the caller removes that once the list is
+    /// saved and the credential is really gone (one changed on another computer meanwhile stays).</summary>
+    public string RemoveCredential(string id)
     {
         var credential = Credentials().FirstOrDefault(c => Profile.Str(c, "id") == id);
-        if (credential == null) return;
-        SecretStore.Remove(Profile.Str(credential, "secretKey"));
+        if (credential == null) return "";
         RootArray("credentials").Remove(credential);
         foreach (var p in LoginHolders())
         {
@@ -288,6 +435,7 @@ public sealed class ProfileStore
                 }
             }
         }
+        return Profile.Str(credential, "secretKey");
     }
 
     /// <summary>A store with nothing in it, for code that may run without one.</summary>
@@ -416,6 +564,8 @@ public sealed class ProfileStore
 
     public void Add(Profile p)
     {
+        // Already here: the same record twice could not be saved.
+        if (Profiles.Any(x => ReferenceEquals(x.Node, p.Node))) return;
         Profiles.Add(p);
         Array().Add(p.Node);
     }
@@ -433,15 +583,17 @@ public sealed class ProfileStore
         return arr;
     }
 
-    /// <summary>Write the store: to a temporary file first, then over the old one, so a crash
-    /// half way through never leaves a damaged file.</summary>
+    /// <summary>Write the store, after taking in what another computer saved to the file since it was read.
+    /// To a temporary file first, then over the old one, so a crash half way never leaves a damaged file.</summary>
     public void Save()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        string temp = _path + ".tmp";
+        using var held = SharedFile.Lock(_path);
+        Sync(keepUnreadable: true);
         string json = _root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(temp, json, new System.Text.UTF8Encoding(false));
-        File.Move(temp, _path, true);
+        SharedFile.Write(_path, json);
+        _loadedText = json;
+        _stamp = SharedFile.Stamp(_path);
     }
 }
 

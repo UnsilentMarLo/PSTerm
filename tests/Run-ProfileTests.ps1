@@ -1795,6 +1795,20 @@ Test-Case 'an unreadable credential file is copied aside before it can be overwr
         Assert-Equal 'alice' (Get-ByName (Import-PSTermProfiles -Root $r) 'sw3').ssh.user
     }
 
+    Test-Case 'a blank settings file does not put the settings back to their defaults' {
+        $r = New-SharedFolder 'share6'
+        $a = New-PSTermDefaultSettings
+        Save-PSTermSettings -Root $r -Settings $a
+        $a.theme = 'Light'
+        Save-PSTermSettings -Root $r -Settings $a
+        [System.IO.File]::WriteAllText((Get-PSTermSettingsPath -Root $r), '')
+        $a.scrollback = 4321
+        Save-PSTermSettings -Root $r -Settings $a
+        $now = Import-PSTermSettings -Root $r
+        Assert-Equal 'Light' $now.theme
+        Assert-Equal 4321 $now.scrollback
+    }
+
     Test-Case 'settings and snippets changed on two PCs keep both changes' {
         $r = New-SharedFolder 'share5'
         Save-PSTermSettings -Root $r -Settings (New-PSTermDefaultSettings)

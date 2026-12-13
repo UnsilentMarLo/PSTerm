@@ -64,6 +64,16 @@ public static class SecretStore
         return problem;
     }
 
+    /// <summary>Whether a password is saved under a name, readable here or not (one saved on Windows without a
+    /// master password is in the profile folder but cannot be read).</summary>
+    public static bool IsSaved(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        if (Get(key) != null) return true;
+        try { return Vault.Load().ContainsKey(key!); }
+        catch (Exception) { return false; }
+    }
+
     public static void Remove(string? key)
     {
         if (string.IsNullOrWhiteSpace(key)) return;

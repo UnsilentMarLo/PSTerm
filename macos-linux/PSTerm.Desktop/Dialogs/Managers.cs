@@ -124,6 +124,9 @@ internal static class Kit
 
 public sealed class CredentialManager : Window
 {
+    /// <summary>What an empty password box shows when a password is saved.</summary>
+    public const string SavedMark = "********";
+
     private readonly ProfileStore _store;
     private readonly Func<string?> _save;
     private readonly ListBox _list = Kit.List("Saved credentials. Pick one to change it.");
@@ -133,6 +136,9 @@ public sealed class CredentialManager : Window
     private readonly TextBlock _usage = Kit.Muted();
     private readonly TextBlock _problem = new() { TextWrapping = TextWrapping.Wrap };
     private string _id = "";
+    private string _shownName = "", _shownUser = "";
+    /// <summary>The ids behind the names in the list box, in its order.</summary>
+    private List<string> _listed = new();
 
     /// <param name="save">Saves the connection file; returns what went wrong, or null.</param>
     public CredentialManager(ProfileStore store, Func<string?> save)
@@ -152,7 +158,7 @@ public sealed class CredentialManager : Window
 
         var right = new StackPanel { Spacing = 8, Margin = new Thickness(14, 0, 0, 0) };
         right.Children.Add(Kit.Fields(96, ("Name", _name), ("User name", _user), ("Password", _secret)));
-        right.Children.Add(Kit.Muted("Leave the password empty to keep the one that is saved."));
+        right.Children.Add(Kit.Muted(SavedMark + " means a password is saved. Type a new one to replace it."));
         right.Children.Add(_usage);
         right.Children.Add(Kit.Row(add, save2, delete));
         right.Children.Add(_problem);
@@ -177,24 +183,29 @@ public sealed class CredentialManager : Window
     private void Refresh(string? select = null)
     {
         var items = Items;
+        _listed = items.Select(i => i.Id).ToList();
         _list.ItemsSource = items.Select(i => i.Name).ToList();
-        if (select != null) _list.SelectedIndex = items.FindIndex(i => i.Id == select);
+        if (select != null) _list.SelectedIndex = _listed.IndexOf(select);
     }
 
     private void Load()
     {
-        var items = Items;
         int index = _list.SelectedIndex;
-        if (index < 0 || index >= items.Count) return;
-        var c = items[index];
+        if (index < 0 || index >= _listed.Count) return;
+        string picked = _listed[index];
+        if (Items.FirstOrDefault(i => i.Id == picked) is not { } c) { Clear(); Refresh(); return; }
         _id = c.Id;
-        _name.Text = c.Name;
-        _user.Text = c.User;
+        _name.Text = _shownName = c.Name;
+        _user.Text = _shownUser = c.User;
         _secret.Text = "";
+        // Shown in the empty box as a placeholder only, so it can never be taken for the password and saved.
+        _secret.PlaceholderText = SecretStore.IsSaved(c.SecretKey) ? SavedMark : "";
         var (connections, folders) = _store.CredentialUse(_id);
         string where = Where(connections, folders);
         _usage.Text = where.Length > 0 ? "Used by " + where + "." : "Not used by any connection or folder.";
-        if (SecretStore.Get(c.SecretKey) == null) _usage.Text += " No password saved here. One saved on a Windows PC can only be read here when the profile folder has a master password (Settings > General).";
+        const string fromWindows = " One saved on a Windows PC can only be read here when the profile folder has a master password (Settings > General).";
+        if (SecretStore.Get(c.SecretKey) == null)
+            _usage.Text += (SecretStore.IsSaved(c.SecretKey) ? " The saved password cannot be read on this computer." : " No password saved here.") + fromWindows;
         _problem.Text = SecretStore.Available ? "" : SecretStore.Problem;
     }
 
@@ -211,6 +222,8 @@ public sealed class CredentialManager : Window
         _list.SelectedIndex = -1;
         _id = "";
         _name.Text = _user.Text = _secret.Text = _usage.Text = "";
+        _shownName = _shownUser = "";
+        _secret.PlaceholderText = "";
         _problem.Text = SecretStore.Available ? "" : SecretStore.Problem;
         _name.Focus();
     }
@@ -218,9 +231,16 @@ public sealed class CredentialManager : Window
     private async Task SaveCurrent()
     {
         string name = (_name.Text ?? "").Trim();
+        string user = (_user.Text ?? "").Trim();
         if (name.Length == 0) { await Ask.Show(this, "Credentials", "Give the credential a name.", null, "OK"); return; }
+        // A box left as it was shown keeps what the credential has now: another computer may have changed it.
+        if (_id.Length > 0 && Items.FirstOrDefault(i => i.Id == _id) is { } now)
+        {
+            if (name == _shownName) name = now.Name;
+            if (user == _shownUser) user = now.User;
+        }
         if (Items.Any(i => i.Name == name && i.Id != _id)) { await Ask.Show(this, "Credentials", "There is already a credential called '" + name + "'.", null, "OK"); return; }
-        var saved = _store.SetCredential(_id.Length > 0 ? _id : null, name, (_user.Text ?? "").Trim(), _secret.IsEnabled ? _secret.Text ?? "" : null, out string? problem);
+        var saved = _store.SetCredential(_id.Length > 0 ? _id : null, name, user, _secret.IsEnabled ? _secret.Text ?? "" : null, out string? problem);
         _id = Profile.Str(saved, "id");
         string? fileProblem = _save();
         _secret.Text = "";
@@ -238,10 +258,13 @@ public sealed class CredentialManager : Window
         string where = Where(connections, folders);
         if (where.Length > 0) question += "\n\nUsed by " + where + ". They keep their user name, but will ask for the password.";
         if (await Ask.Show(this, "Delete credential", question, null, "Cancel", "Delete") != 1) return;
-        _store.RemoveCredential(_id);
-        _save();
+        string id = _id, key = _store.RemoveCredential(id);
+        string? fileProblem = _save();
+        // Its password goes only once it is gone for good: one changed on another computer meanwhile stays.
+        if (fileProblem == null && !_store.Credentials().Any(o => Profile.Str(o, "id") == id)) SecretStore.Remove(key);
         Clear();
         Refresh();
+        if (fileProblem != null) _problem.Text = fileProblem;
     }
 
     /// <summary>A credential record, read.</summary>
@@ -341,7 +364,7 @@ public sealed class SnippetManager : Window
         var items = _items.ToList();
         int at = items.FindIndex(s => s.Id == id);
         if (at >= 0) items[at] = entry; else items.Add(entry);
-        try { Snippets.Save(items); }
+        try { items = Snippets.Save(items, _items); }
         catch (Exception ex) { await Ask.Show(this, "Snippets", "The snippets could not be saved.", ex.Message, "OK"); return; }
         _items = items;
         _id = id;
@@ -354,7 +377,7 @@ public sealed class SnippetManager : Window
         if (_id.Length == 0) return;
         if (await Ask.Show(this, "Delete snippet", "Delete '" + _name.Text + "'?", null, "Cancel", "Delete") != 1) return;
         var items = _items.Where(s => s.Id != _id).ToList();
-        try { Snippets.Save(items); }
+        try { items = Snippets.Save(items, _items); }
         catch (Exception ex) { await Ask.Show(this, "Snippets", "The snippets could not be saved.", ex.Message, "OK"); return; }
         _items = items;
         Clear();
