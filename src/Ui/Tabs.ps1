@@ -195,7 +195,7 @@ function Complete-PSTermTab {
     $Tab.ConnectedAt = $null
 
     if ($decision.Reconnect) {
-        try { $Tab.Control.Feed("`r`n`r`n  --- $note Reconnecting in $($decision.DelaySeconds) s (attempt $($decision.Attempt) of 5). Close the tab (Ctrl+Shift+W) to give up. ---`r`n") } catch { }
+        try { $Tab.Control.Feed("`r`n`r`n  --- $note Reconnecting in $($decision.DelaySeconds) s (attempt $($decision.Attempt) of $($decision.Of)). Close the tab (Ctrl+Shift+W) to give up. ---`r`n") } catch { }
     }
     else {
         $why = $(if ($Tab.Profile.autoReconnect -and $decision.Why) { " $($decision.Why)" } else { '' })
@@ -237,7 +237,7 @@ function Start-PSTermAutoReconnect {
         if ($Tab.Session) { try { $Tab.Session.Dispose() } catch { } }
         if ($Tab.Logger) { try { $Tab.Logger.Close() } catch { } }
         $Tab.Session = $null; $Tab.Logger = $null
-        try { $Tab.Control.Feed("`r`n  --- Reconnecting (attempt $Attempt of 5)... ---`r`n") } catch { }
+        try { $Tab.Control.Feed("`r`n  --- Reconnecting (attempt $Attempt of 12)... ---`r`n") } catch { }
         Update-PSTermStatus -State $State
         Start-PSTermConnection -State $State -Tab $Tab
         Update-PSTermPortMarks -State $State

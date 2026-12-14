@@ -1465,20 +1465,21 @@ Test-Case 'automatic reconnection: off by default, and never after a refused log
     Assert-True (-not (Get-PSTermReconnectDecision -Profile $serial -UptimeSeconds 600).Reconnect) 'a serial connection was handled here (it reconnects by itself)'
 }
 
-Test-Case 'automatic reconnection gives up after five tries, waits longer, and starts again after a session that lasted' {
+Test-Case 'automatic reconnection waits longer each time, outlasts a reload, gives up, and starts again after a session that lasted' {
     $p = New-PSTermProfile -Type Telnet; $p.autoReconnect = $true
-    $delays = @(); $attempt = 0
-    for ($i = 0; $i -lt 5; $i++) {
+    $first = Get-PSTermReconnectDecision -Profile $p -Attempt 0 -UptimeSeconds 2 -NeverConnected $true
+    Assert-True (-not $first.Reconnect) 'the first failure of a first connection should stop'
+    $delays = @(); $attempt = 1
+    while ($true) {
         $d = Get-PSTermReconnectDecision -Profile $p -Attempt $attempt -UptimeSeconds 2 -NeverConnected $true -ExitCode $null
-        if ($i -eq 0) { Assert-True (-not $d.Reconnect) 'the first failure of a first connection should stop' ; $attempt = 1; continue }
-        Assert-True $d.Reconnect "attempt $($i + 1) was refused: $($d.Why)"
+        if (-not $d.Reconnect) { break }
         $delays += $d.DelaySeconds; $attempt = $d.Attempt
     }
     Assert-True ($delays[-1] -gt $delays[0]) "the delay did not grow: $($delays -join ',')"
-    $stop = Get-PSTermReconnectDecision -Profile $p -Attempt 5 -UptimeSeconds 2 -NeverConnected $true
-    Assert-True (-not $stop.Reconnect) 'went on past five attempts'
-    Assert-True ($stop.Why -match '5 attempts') $stop.Why
-    $again = Get-PSTermReconnectDecision -Profile $p -Attempt 5 -UptimeSeconds 300 -NeverConnected $false
+    Assert-True ((($delays | Measure-Object -Sum).Sum) -ge 450) "a reloading switch is given only $(($delays | Measure-Object -Sum).Sum) s"
+    Assert-Equal 12 $attempt
+    Assert-True ($d.Why -match '12 attempts') $d.Why
+    $again = Get-PSTermReconnectDecision -Profile $p -Attempt 12 -UptimeSeconds 300 -NeverConnected $false
     Assert-True ($again.Reconnect -and $again.Attempt -eq 1) 'a session that lasted a while did not reset the count'
 }
 

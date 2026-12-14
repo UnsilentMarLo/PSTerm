@@ -133,7 +133,7 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
   (or trusted for good for the connection); a key that changed is shown with the old and new
   fingerprints and can be forgotten. When ssh cannot agree an algorithm with an old device, PSTerm
   offers to allow exactly what the device offers, for that connection.
-- Reconnecting by itself (per connection) after a connection drops: after 10 seconds, up to five times,
+- Reconnecting by itself (per connection) after a connection drops: after 10 seconds, then less often for about ten minutes,
   not after a refused login or logging out. Enter connects again by hand.
 - Session logging with the Windows log templates; a serial connection on *First available port*.
 - Option types characters by default (needed for `@ [ ] { } |` on German and French keyboards);

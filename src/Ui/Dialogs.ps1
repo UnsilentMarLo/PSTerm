@@ -576,7 +576,7 @@ function Invoke-PSTermEditProfile {
     $sshCompress = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Enable compression' ([bool]$Profile.ssh.compression)) $theme -Tip 'Compress the connection. Helps on slow links, costs CPU on fast ones.'
     $sshLegacy   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Allow legacy ciphers and key exchange (older equipment)' ([bool]$Profile.ssh.allowLegacyAlgorithms)) $theme -Tip 'Older switches only offer algorithms that current OpenSSH disables. Turn this on for such a device. The SSH advanced page allows exactly the algorithms one device needs, which is safer than this blanket list.'
 
-    $sshReconnect = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, up to five times. It does not try again after a refused login or after you log out.'
+    $sshReconnect = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, then less often, for about ten minutes. It does not try again after a refused login or after you log out.'
 
     $telnetGrid = New-PSTermFieldGrid
     $telnetHost = Add-PSTermField $telnetGrid 'Host' (New-PSTermTextField $Profile.telnet.host) $theme -Tip 'The device''s IP address or host name.'
@@ -592,7 +592,7 @@ function Invoke-PSTermEditProfile {
     $telnetBin  = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Request 8-bit binary mode (needed for UTF-8)' ([bool]$Profile.telnet.binary)) $theme -Tip 'Ask for 8-bit clean transmission, needed for anything outside plain ASCII.'
     $telnetKeep = Add-PSTermField $telnetGrid 'Keep-alive (s)' (New-PSTermTextField $Profile.telnet.keepAliveSeconds) $theme -Tip 'Send a no-op this often to hold idle sessions open. 0 turns it off.'
 
-    $telnetReconnect = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, up to five times. It does not try again after a refused login or after you log out.'
+    $telnetReconnect = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, then less often, for about ten minutes. It does not try again after a refused login or after you log out.'
 
     $serialGrid = New-PSTermFieldGrid
     $serialPorts = @($script:PSTermAutoPortText) + @([PSTerm.Backends.SerialBackend]::GetPortNames())

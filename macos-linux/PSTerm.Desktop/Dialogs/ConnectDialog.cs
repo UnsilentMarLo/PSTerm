@@ -252,7 +252,7 @@ public sealed class ConnectDialog : Window
         Field(_sshForm, "", _sshAgent, "Let the device use your SSH agent for onward connections.", "sshAgent");
         Field(_sshForm, "", _sshCompress, "Compress the connection. Helps on slow links, costs CPU on fast ones.", "sshCompress");
         Field(_sshForm, "", _sshLegacy, "Older switches only offer algorithms that current OpenSSH disables. The SSH advanced page allows exactly the algorithms one device needs, which is safer than this blanket list.", "sshLegacy");
-        Field(_sshForm, "", _sshReconnect, "Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, up to five times. It does not try again after a refused login or after you log out.", "sshReconnect");
+        Field(_sshForm, "", _sshReconnect, "Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, then less often, for about ten minutes. It does not try again after a refused login or after you log out.", "sshReconnect");
 
         Field(_telForm, "Host", _telHost, "The device's IP address or host name.");
         Field(_telForm, "Port", _telPort, "The Telnet port, normally 23.", "telnetPort");
@@ -260,7 +260,7 @@ public sealed class ConnectDialog : Window
         Field(_telForm, "", _telNeg, "Offer the standard Telnet options up front. Devices that skip this tend to echo wrongly or ignore the window size.", "telnetNeg");
         Field(_telForm, "", _telBin, "Ask for 8-bit clean transmission, needed for anything outside plain ASCII.", "telnetBin");
         Field(_telForm, "Keep-alive (s)", _telKeep, "Send a no-op this often to hold idle sessions open. 0 turns it off.", "telnetKeep");
-        Field(_telForm, "", _telReconnect, "Open the connection again by itself when it is lost: after 10 seconds, up to five times. It does not try again after a refused login or after you log out.", "telnetReconnect");
+        Field(_telForm, "", _telReconnect, "Open the connection again by itself when it is lost: after 10 seconds, then less often, for about ten minutes. It does not try again after a refused login or after you log out.", "telnetReconnect");
 
         Field(_loginForm, "Saved login", _login, "A saved credential to log in with: it gives the user name and password, and changing it under Credentials changes it everywhere it is used. (none): the fields below, or what the folder sets.");
         Field(_loginForm, "User", _sshUser, "The account to log in as. Empty: what the folder sets; for SSH, else your ~/.ssh/config or your user name here.", "sshUser");

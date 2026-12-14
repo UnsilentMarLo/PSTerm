@@ -42,11 +42,11 @@ function Get-PSTermReconnectDecision {
         $ExitCode = $null,
         [bool]$AuthFailed = $false,
         [string]$LastCommand = '',
-        [int]$MaxAttempts = 5,
+        [int]$MaxAttempts = 12,
         [int]$BaseDelaySeconds = 10
     )
 
-    $no = { param($why) [pscustomobject]@{ Reconnect = $false; Why = $why; Attempt = $Attempt; DelaySeconds = 0 } }
+    $no = { param($why) [pscustomobject]@{ Reconnect = $false; Why = $why; Attempt = $Attempt; DelaySeconds = 0; Of = $MaxAttempts } }
 
     $enabled = $Profile.PSObject.Properties['autoReconnect'] -and [bool]$Profile.autoReconnect
     if (-not $enabled -or [string]$Profile.type -notin @('SSH', 'Telnet')) { return (& $no 'Automatic reconnection is off for this connection.') }
@@ -60,8 +60,9 @@ function Get-PSTermReconnectDecision {
     if ($Attempt -ge $MaxAttempts) { return (& $no "It did not come back after $MaxAttempts attempts.") }
 
     $next = $Attempt + 1
-    $delay = $BaseDelaySeconds * $(if ($next -le 2) { 1 } elseif ($next -le 4) { 2 } else { 3 })
-    [pscustomobject]@{ Reconnect = $true; Why = ''; Attempt = $next; DelaySeconds = [Math]::Max(1, $delay) }
+    # Quick at first for a flapping link, then once a minute: a switch can take five minutes and more to reload.
+    $delay = $BaseDelaySeconds * $(if ($next -le 2) { 1 } elseif ($next -le 4) { 2 } elseif ($next -le 6) { 3 } else { 6 })
+    [pscustomobject]@{ Reconnect = $true; Why = ''; Attempt = $next; DelaySeconds = [Math]::Max(1, $delay); Of = $MaxAttempts }
 }
 
 function ConvertTo-PSTermTypedLine {

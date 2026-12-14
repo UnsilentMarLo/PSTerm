@@ -225,7 +225,7 @@ put on a share or a USB stick.
   ssh would not understand. The page also shows which `ssh.exe` is in use and its version.
 - **Reconnect automatically** (SSH and Telnet, per connection): when the connection
   drops - a reload, a flapping link - it is opened again in the same tab after 10 s,
-  up to five times, with the scrollback kept. It never tries again after the device
+  and then less often for about ten minutes (long enough for a switch to reload), with the scrollback kept. It never tries again after the device
   refused the login (that is how an account gets locked), after you typed `exit` or
   `logout`, after a normal end, or when the very first connection failed.
 - **Snippets** (toolbar): named blocks of commands with `{{variables}}` that you are
