@@ -489,6 +489,111 @@ Test-Case 'the noise pattern recognises the forms of a log line, and not ordinar
     foreach ($no in 'sw1#show version', 'Cisco IOS Software, Version 15.2(7)E3', 'Nov 18 is a date', '% Invalid input detected at marker.', 'GigabitEthernet0/1 is up') { Assert-True (-not $rx.IsMatch($no)) "taken for noise: $no" }
 }
 
+Test-Case 'a paced paste does not answer the device''s question with its next line' {
+    $t = New-PasteSession
+    $t.Session.SendPaced("show version`rconfirm-me`rshow version`rshow version`r")
+    Wait-NotPacing $t.Session
+    Assert-Equal 'show version|confirm-me' (@($t.Device.Sent) -join '|') 'the paste went on into [confirm]'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a paced paste goes on into a question when the next line can only be an answer' {
+    $t = New-PasteSession
+    $t.Session.SendPaced("confirm-me`ry`rshow version`r")
+    Wait-NotPacing $t.Session
+    Assert-Equal 'confirm-me|y|show version' (@($t.Device.Sent) -join '|')
+    $t.Session.Dispose()
+}
+
+Test-Case 'a paced paste stops at a line the device refuses' {
+    $t = New-PasteSession
+    $t.Device.Refuse = 'interface Gi9/9'
+    $t.Session.SendPaced("show version`rinterface Gi9/9`rshutdown`r")
+    Wait-NotPacing $t.Session
+    Assert-Equal 'show version|interface Gi9/9' (@($t.Device.Sent) -join '|')
+    $t.Session.Dispose()
+}
+
+Test-Case 'banner text, which has no prompt after each line, is not held up or taken for a question' {
+    $t = New-PasteSession
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $t.Session.SendPaced("banner motd ^`rWho goes there?`rAuthorised staff only:`r^`rshow version`r")
+    Wait-NotPacing $t.Session 30000
+    Assert-Equal 5 @($t.Device.Sent).Count 'lines that arrived'
+    Assert-True ($sw.Elapsed.TotalSeconds -lt 10) "the banner took $([int]$sw.Elapsed.TotalSeconds) s"
+    $t.Session.Dispose()
+}
+
+Test-Case 'a command prompt is told from a login, a password and a question' {
+    $prompts = 'Router>', 'sw1#', 'sw1(config-if)#', 'ciscoasa/ctx# ', '<HUAWEI>', '[HUAWEI]', '[HUAWEI-GigabitEthernet0/0/1]', 'user@host:~$ ', '[root@host ~]# ', 'root@host:~/my dir# ', 'user@host ~ % ', 'C:\Users\me>', 'PS C:\Program Files> ', '[admin@MikroTik] > ', 'FGT # ', '$ ', 'vyos@vyos# '
+    foreach ($line in $prompts) { Assert-True ([PSTerm.TerminalSession]::IsCommandPromptLine($line)) "not a prompt: $line" }
+    $others = 'Password:', 'Username: ', 'login: ', 'Enter passphrase for key ''x'': ', 'Proceed with reload? [confirm]', '[confirm]', '[y/n]', '[yes/no]', 'Are you sure (y/n)', 'Destination filename [startup-config]?', 'How many bits in the modulus [512]: ', '########', '***', ' 45%', 'Press RETURN to get started.', ''
+    foreach ($line in $others) { Assert-True (-not [PSTerm.TerminalSession]::IsCommandPromptLine($line)) "taken for a prompt: $line" }
+    foreach ($line in 'Password:', 'Proceed with reload? [confirm]', '[confirm]', 'Destination filename [startup-config]?', 'How many bits in the modulus [512]: ') { Assert-True ([PSTerm.TerminalSession]::IsQuestionLine($line)) "not a question: $line" }
+    foreach ($line in 'sw1#', '[HUAWEI]', 'Building configuration...', '--More--') { Assert-True (-not [PSTerm.TerminalSession]::IsQuestionLine($line)) "taken for a question: $line" }
+}
+
+# ---- commands sent after connecting (the window's own timer, without the window)
+Add-Type -AssemblyName System.Windows.Forms
+. (Join-Path $root 'src\Ui\Connections.ps1')
+
+function Wait-Pumping([int]$ms, [scriptblock]$Until) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $ms) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 30
+        if ($Until -and (& $Until)) { return }
+    }
+}
+
+function New-AutoInputTab($session, [string]$type) {
+    [pscustomobject]@{ Session = $session; Closed = $false; Profile = [pscustomobject]@{ type = $type } }
+}
+
+Test-Case 'commands after connecting are not typed into the password prompt, or while the password is checked' {
+    $device = New-Object FakeIosDevice
+    $device.RequireLoginPassword = $true
+    $device.AuthDelayMs = 2000
+    $term = New-Object PSTerm.Vt.TerminalEmulator(120, 40, 1000)
+    $session = New-Object PSTerm.TerminalSession($device, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    $session.Connect()
+    Start-PSTermAutoInput -Tab (New-AutoInputTab $session 'SSH') -Lines @('show clock', 'show users')
+    Wait-Pumping 6000
+    Assert-Equal 0 @($device.Sent).Count 'something was typed at the password prompt'
+    $session.Send("loginpw`r")
+    Wait-Pumping 1500
+    Assert-Equal 1 @($device.Sent).Count 'something was typed while the password was checked'
+    Wait-Pumping 6000 { @($device.Sent).Count -ge 3 }
+    Assert-Equal 'loginpw|show clock|show users' (@($device.Sent) -join '|')
+    $session.Dispose()
+}
+
+Test-Case 'a silent serial console is woken with one Enter, then sent the commands at its prompt' {
+    $device = New-Object FakeIosDevice
+    $device.StartDelayMs = 600000      # says nothing of its own
+    $term = New-Object PSTerm.Vt.TerminalEmulator(120, 40, 1000)
+    $session = New-Object PSTerm.TerminalSession($device, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    $session.Connect()
+    Start-PSTermAutoInput -Tab (New-AutoInputTab $session 'Serial') -Lines @('show clock')
+    Wait-Pumping 9000 { @($device.Sent).Count -ge 2 }
+    Assert-Equal '|show clock' (@($device.Sent) -join '|')
+    $session.Dispose()
+}
+
+Test-Case 'commands after connecting are given up, not typed blind, when no prompt appears' {
+    $device = New-Object FakeIosDevice
+    $device.RequireLoginPassword = $true
+    $term = New-Object PSTerm.Vt.TerminalEmulator(120, 40, 1000)
+    $session = New-Object PSTerm.TerminalSession($device, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    $session.Connect()
+    Start-PSTermAutoInput -Tab (New-AutoInputTab $session 'Telnet') -Lines @('show clock') -GiveUpMs 2000
+    Wait-Pumping 3000
+    $session.Send("loginpw`r")
+    Wait-Pumping 2000
+    Assert-Equal 'loginpw' (@($device.Sent) -join '|')
+    $session.Dispose()
+}
+
 Test-Case 'a block size of zero or less means line by line' {
     $t = New-PasteSession
     $t.Session.SendPaced("show version`rslow`rshow version`r", 0)

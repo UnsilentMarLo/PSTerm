@@ -299,26 +299,49 @@ public sealed class TerminalTab
     }
 
     /// <summary>
-    /// The saved lines, one at a time, each once the device has said something new and gone quiet (which is what
-    /// a prompt looks like from outside), or after a few seconds of silence anyway (Start-PSTermAutoInput).
+    /// The saved lines, one at a time, each only at a command prompt: a quiet device may just be slow to check a
+    /// password. A silent serial console or terminal server is sent one Enter. Without a prompt nothing is sent
+    /// (Start-PSTermAutoInput).
     /// </summary>
     private async Task SendAutoInput(TerminalSession session, List<string> lines, int initialDelayMs)
     {
         if (initialDelayMs > 0) await Task.Delay(initialDelayMs);
+        string type = Profile.Type;
+        bool first = true, woken = false;
+        int sent = 0, seen = session.DataChunks;
         foreach (var line in lines)
         {
-            int seen = session.DataChunks;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (true)
             {
                 if (!ReferenceEquals(_session, session) || session.HasClosed) return;
-                bool heard = session.DataChunks > seen;
-                if ((heard && session.IdleMilliseconds >= 400) || clock.ElapsedMilliseconds >= 4000) break;
+                bool quiet = session.IdleMilliseconds >= 400;
+                long waited = clock.ElapsedMilliseconds;
+                if (quiet && (first || session.DataChunks > seen))
+                {
+                    if (type == "Local"
+                        ? (!session.ScreenIsEmpty() && session.QuestionAtCursor() == null) || waited >= 4000
+                        : session.AtCommandPrompt()) break;
+                }
+                if (!woken && type != "SSH" && type != "Local"
+                    && ((session.ScreenIsEmpty() && waited >= (type == "Serial" ? 4000 : 8000)) || (quiet && session.AsksForReturn())))
+                {
+                    woken = true;
+                    session.Send("\r");
+                }
+                if (waited >= 90000)
+                {
+                    Status = "No command prompt appeared, so " + (lines.Count - sent) + " of the commands to send after connecting were not sent.";
+                    Raise();
+                    return;
+                }
                 await Task.Delay(100);
             }
-            if (!ReferenceEquals(_session, session) || session.HasClosed) return;
-            session.Send(line + "\r");
+            // Counted before sending: the answer can arrive before Send has returned.
             seen = session.DataChunks;
+            session.Send(line + "\r");
+            sent++;
+            first = false;
         }
     }
 

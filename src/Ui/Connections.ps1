@@ -489,7 +489,7 @@ function Complete-PSTermConnection {
                 if ($autoInput.Count -gt 0) {
                     # Auto-enable gets the prompt first; the commands follow it.
                     $hold = if ($Tab.Profile.autoEnable.enabled) { [int]$Tab.Profile.autoEnable.delayMs + 3000 } else { 0 }
-                    Start-PSTermAutoInput -Tab $Tab -Lines $autoInput -InitialDelayMs $hold
+                    Start-PSTermAutoInput -Tab $Tab -Lines $autoInput -InitialDelayMs $hold -State $State
                 }
             }
         }.GetNewClosure())
@@ -688,47 +688,80 @@ function Add-PSTermAutomation {
 function Start-PSTermAutoInput {
     <#
     .SYNOPSIS
-        Send saved lines after connecting, one at a time, as the device becomes ready.
+        Send saved lines after connecting, one at a time, each when the device waits for a command.
     .DESCRIPTION
-        A line goes out once the device has said something new and then gone quiet,
-        which is what a prompt looks like from outside. A fixed delay either races
-        ahead of a slow login banner or waits needlessly on a fast one. A device that
-        never says anything (a serial console waiting for a keypress) gets the line
-        after a few seconds anyway.
+        A line goes out only at a command prompt (a device's or a shell's), after the device has
+        gone quiet. Quiet alone is not enough: a slow TACACS or RADIUS server is quiet too, and a
+        line typed then lands in the login or the password. A serial console or terminal server
+        that says nothing, or asks for Return, is sent one bare Enter. When no prompt appears,
+        nothing is sent and the status bar says so. A local shell has no login, so there any
+        quiet line that is not a question will do.
 
         Uses a UI timer rather than Start-Sleep: blocking the UI thread here would
         freeze the window and stop the terminal painting the very output being
         waited for.
     #>
-    param($Tab, [string[]]$Lines, [int]$InitialDelayMs = 0)
+    param($Tab, [string[]]$Lines, [int]$InitialDelayMs = 0, $State, [int]$GiveUpMs = 90000)
 
     $queue = New-Object System.Collections.Generic.Queue[string]
     foreach ($line in $Lines) { $queue.Enqueue($line) }
 
-    $quietMs = 400
-    $giveUpMs = 4000
+    $type = 'SSH'
+    if ($Tab.PSObject.Properties['Profile'] -and $Tab.Profile) { $type = [string]$Tab.Profile.type }
+
     $wait = [pscustomobject]@{
         Clock = [System.Diagnostics.Stopwatch]::StartNew()
         Seen  = $Tab.Session.DataChunks
+        First = $true
+        Woken = $false
+        Hold  = $InitialDelayMs
     }
 
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 100
     $timer.Add_Tick({
-        if ($queue.Count -eq 0 -or -not $Tab.Session -or $Tab.Closed) {
+        if ($queue.Count -eq 0 -or -not $Tab.Session -or $Tab.Closed -or $Tab.Session.HasClosed) {
             $timer.Stop()
             $timer.Dispose()
             return
         }
-        if ($wait.Clock.ElapsedMilliseconds -lt $InitialDelayMs) { return }
+        if ($wait.Clock.ElapsedMilliseconds -lt $wait.Hold) { return }
 
         $session = $Tab.Session
-        $heardSomething = $session.DataChunks -gt $wait.Seen
-        $ready = $heardSomething -and ($session.IdleMilliseconds -ge $quietMs)
-        if (-not $ready -and $wait.Clock.ElapsedMilliseconds -lt ($giveUpMs + $InitialDelayMs)) { return }
+        $elapsed = $wait.Clock.ElapsedMilliseconds - $wait.Hold
+        $quiet = $session.IdleMilliseconds -ge 400
+        # The first prompt may already be on the screen; every later line waits for the answer to the one before.
+        $heard = $wait.First -or ($session.DataChunks -gt $wait.Seen)
 
-        $session.Send(($queue.Dequeue() + "`r"))
+        $ready = $false
+        if ($quiet -and $heard) {
+            if ($type -eq 'Local') { $ready = (-not $session.ScreenIsEmpty() -and -not $session.QuestionAtCursor()) -or ($elapsed -ge 4000) }
+            else { $ready = $session.AtCommandPrompt() }
+        }
+
+        if (-not $ready) {
+            if (-not $wait.Woken -and $type -ne 'SSH') {
+                $silent = $session.ScreenIsEmpty() -and $elapsed -ge $(if ($type -eq 'Serial') { 4000 } else { 8000 })
+                if ($silent -or ($quiet -and $session.AsksForReturn())) {
+                    $wait.Woken = $true
+                    $session.Send("`r")
+                }
+            }
+            if ($elapsed -ge $GiveUpMs) {
+                $timer.Stop()
+                $timer.Dispose()
+                if ($State) {
+                    Set-PSTermStatusMessage -State $State -Level Warning -Message "No command prompt appeared, so $($queue.Count) of the commands to send after connecting were not sent."
+                }
+            }
+            return
+        }
+
+        # Counted before sending: the answer can arrive before Send has returned.
         $wait.Seen = $session.DataChunks
+        $session.Send(($queue.Dequeue() + "`r"))
+        $wait.First = $false
+        $wait.Hold = 0
         $wait.Clock.Restart()
     }.GetNewClosure())
     $timer.Start()
