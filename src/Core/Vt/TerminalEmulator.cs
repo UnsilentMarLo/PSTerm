@@ -287,7 +287,7 @@ namespace PSTerm.Vt
                 }
             }
 
-            Line row = _active.GetRow(_active.CursorY);
+            Line row = _active.EditRow(_active.CursorY);
 
             if (InsertMode)
             {
@@ -521,7 +521,7 @@ namespace PSTerm.Vt
             e.Bg = Color.Default;
             e.Flags = CellFlags.None;
             for (int r = 0; r < _active.Rows; r++)
-                _active.GetRow(r).Fill(e);
+                _active.EditRow(r).Fill(e);
             _active.CursorX = 0;
             _active.CursorY = 0;
             ResetScrollRegion();
@@ -734,18 +734,18 @@ namespace PSTerm.Vt
             switch (mode)
             {
                 case 0: // cursor to end of screen
-                    _active.GetRow(_active.CursorY).Fill(_active.CursorX, _active.Cols, blank);
-                    for (int r = _active.CursorY + 1; r < _active.Rows; r++) _active.GetRow(r).Fill(blank);
+                    _active.EditRow(_active.CursorY).Fill(_active.CursorX, _active.Cols, blank);
+                    for (int r = _active.CursorY + 1; r < _active.Rows; r++) _active.EditRow(r).Fill(blank);
                     _active.MarkDirty(_active.CursorY, _active.Rows - 1);
                     break;
                 case 1: // start of screen to cursor
-                    for (int r = 0; r < _active.CursorY; r++) _active.GetRow(r).Fill(blank);
-                    _active.GetRow(_active.CursorY).Fill(0, _active.CursorX + 1, blank);
+                    for (int r = 0; r < _active.CursorY; r++) _active.EditRow(r).Fill(blank);
+                    _active.EditRow(_active.CursorY).Fill(0, _active.CursorX + 1, blank);
                     _active.MarkDirty(0, _active.CursorY);
                     break;
                 case 2: // whole screen
                 case 3: // whole screen + scrollback
-                    for (int r = 0; r < _active.Rows; r++) _active.GetRow(r).Fill(blank);
+                    for (int r = 0; r < _active.Rows; r++) _active.EditRow(r).Fill(blank);
                     if (mode == 3) _active.ClearHistory();
                     _active.MarkAllDirty();
                     break;
@@ -756,7 +756,7 @@ namespace PSTerm.Vt
         private void EraseInLine(int mode)
         {
             Cell blank = BlankCell;
-            Line row = _active.GetRow(_active.CursorY);
+            Line row = _active.EditRow(_active.CursorY);
             switch (mode)
             {
                 case 0: row.Fill(_active.CursorX, _active.Cols, blank); break;
@@ -769,7 +769,7 @@ namespace PSTerm.Vt
 
         private void EraseChars(int n)
         {
-            Line row = _active.GetRow(_active.CursorY);
+            Line row = _active.EditRow(_active.CursorY);
             row.Fill(_active.CursorX, Math.Min(_active.CursorX + n, _active.Cols), BlankCell);
             _active.MarkDirty(_active.CursorY);
             _pendingWrap = false;
@@ -795,7 +795,7 @@ namespace PSTerm.Vt
 
         private void InsertChars(int n)
         {
-            Line row = _active.GetRow(_active.CursorY);
+            Line row = _active.EditRow(_active.CursorY);
             int x = _active.CursorX;
             if (n > _active.Cols - x) n = _active.Cols - x;
             for (int c = _active.Cols - 1; c >= x + n; c--) row.Cells[c] = row.Cells[c - n];
@@ -806,7 +806,7 @@ namespace PSTerm.Vt
 
         private void DeleteChars(int n)
         {
-            Line row = _active.GetRow(_active.CursorY);
+            Line row = _active.EditRow(_active.CursorY);
             int x = _active.CursorX;
             if (n > _active.Cols - x) n = _active.Cols - x;
             for (int c = x; c < _active.Cols - n; c++) row.Cells[c] = row.Cells[c + n];

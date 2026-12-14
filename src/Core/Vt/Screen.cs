@@ -36,17 +36,32 @@ namespace PSTerm.Vt
             for (int i = from; i < toExclusive; i++) Cells[i] = fill;
         }
 
-        /// <summary>Resize without reflow: keep what fits, pad the rest.</summary>
-        public void Resize(int cols, Cell fill)
+        /// <summary>
+        /// Make the line at least this wide, without reflow. A line that is wider keeps its
+        /// cells: a narrower window shows only part of it and a wider one shows it again.
+        /// </summary>
+        public void Widen(int cols, Cell fill)
         {
-            if (Cells.Length == cols) return;
+            if (Cells.Length >= cols) return;
             Cell[] next = new Cell[cols];
-            int copy = Math.Min(cols, Cells.Length);
+            int copy = Cells.Length;
             Array.Copy(Cells, next, copy);
             for (int i = copy; i < cols; i++) next[i] = fill;
-            // Checked against the old width: a truncated line no longer continues.
-            if (cols < Cells.Length) Wrapped = false;
             Cells = next;
+        }
+
+        /// <summary>
+        /// Drop what lies beyond this width. A line that is written to again is the device's
+        /// line at the width it is now; what was hidden to its right belongs to what was there
+        /// before.
+        /// </summary>
+        public void Cut(int cols)
+        {
+            if (Cells.Length <= cols) return;
+            Cell[] next = new Cell[cols];
+            Array.Copy(Cells, next, cols);
+            Cells = next;
+            Wrapped = false;
         }
 
         /// <summary>Index one past the last non-blank cell, for trimming on copy.</summary>
@@ -178,10 +193,18 @@ namespace PSTerm.Vt
             return line.Cells[col];
         }
 
+        /// <summary>A screen row that is about to be changed.</summary>
+        public Line EditRow(int row)
+        {
+            Line line = GetRow(row);
+            line.Cut(_cols);
+            return line;
+        }
+
         public void SetCell(int row, int col, Cell cell)
         {
             if (row < 0 || row >= _rows || col < 0 || col >= _cols) return;
-            GetRow(row).Cells[col] = cell;
+            EditRow(row).Cells[col] = cell;
             MarkDirty(row);
         }
 
@@ -216,7 +239,7 @@ namespace PSTerm.Vt
             {
                 // Everything in the region is replaced by blanks.
                 if (top == 0 && bottom == _rows - 1) { for (int i = 0; i < regionHeight; i++) ScrollWholeScreenUp(blank); }
-                else { for (int r = top; r <= bottom; r++) GetRow(r).Fill(blank); }
+                else { for (int r = top; r <= bottom; r++) EditRow(r).Fill(blank); }
                 MarkDirty(top, bottom);
                 return;
             }
@@ -236,6 +259,7 @@ namespace PSTerm.Vt
             for (int i = 0; i < n; i++)
             {
                 Line reused = saved[i];
+                reused.Cut(_cols);
                 reused.Fill(blank);
                 SetRowRef(bottom - n + 1 + i, reused);
             }
@@ -260,8 +284,9 @@ namespace PSTerm.Vt
                 // new bottom line. No allocation in steady state.
                 recycled = _ring[_start];
                 _start = (_start + 1) % _ring.Length;
+                recycled.Cut(_cols);
+                recycled.Widen(_cols, blank);
                 recycled.Fill(blank);
-                recycled.Resize(_cols, blank);
                 _ring[RingIndex(_count - 1)] = recycled;
             }
         }
@@ -282,7 +307,7 @@ namespace PSTerm.Vt
             int regionHeight = bottom - top + 1;
             if (n >= regionHeight)
             {
-                for (int r = top; r <= bottom; r++) GetRow(r).Fill(blank);
+                for (int r = top; r <= bottom; r++) EditRow(r).Fill(blank);
                 MarkDirty(top, bottom);
                 return;
             }
@@ -294,6 +319,7 @@ namespace PSTerm.Vt
             for (int i = 0; i < n; i++)
             {
                 Line reused = saved[i];
+                reused.Cut(_cols);
                 reused.Fill(blank);
                 SetRowRef(top + i, reused);
             }
@@ -303,9 +329,9 @@ namespace PSTerm.Vt
         // ---- resize -------------------------------------------------------
 
         /// <summary>
-        /// Resize the grid. Lines are truncated or padded but not reflowed, matching
-        /// xterm/PuTTY behaviour; reflow would re-wrap device output that was laid out
-        /// for a fixed width, which is worse for console work than leaving it alone.
+        /// Resize the grid. Lines are not reflowed; reflow would re-wrap device output that
+        /// was laid out for a fixed width, which is worse for console work than leaving it
+        /// alone. A narrower grid hides the end of long lines and keeps it.
         /// Returns the number of lines the cursor was pushed by.
         /// </summary>
         public int Resize(int cols, int rows, Cell blank)
@@ -319,7 +345,7 @@ namespace PSTerm.Vt
             if (cols != _cols)
             {
                 for (int i = 0; i < _count; i++)
-                    _ring[RingIndex(i)].Resize(cols, blank);
+                    _ring[RingIndex(i)].Widen(cols, blank);
                 _cols = cols;
             }
 

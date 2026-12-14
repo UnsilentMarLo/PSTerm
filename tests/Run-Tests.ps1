@@ -555,12 +555,30 @@ Test-Case 'ED 3 clears the scrollback' {
 
 Write-Host "`nResize" -ForegroundColor Yellow
 
-Test-Case 'narrowing truncates without losing other rows' {
-    $t = New-Term -Cols 20 -Rows 4
-    Write-Term $t "abcdefghij`r`nklmno"
+Test-Case 'narrowing hides the end of long lines and widening shows it again' {
+    $t = New-Term -Cols 20 -Rows 4 -Scrollback 50
+    Write-Term $t "abcdefghij`r`nklmno`r`n"
+    for ($i = 0; $i -lt 8; $i++) { Write-Term $t "0123456789ABCDEF $i`r`n" }
+    $first = $t.Screen.GetLineText(0)
     $t.Resize(5, 4)
-    Assert-Equal 'abcde' (Get-Row $t 0)
-    Assert-Equal 'klmno' (Get-Row $t 1)
+    $t.Resize(30, 4)
+    Assert-Equal $first ($t.Screen.GetLineText(0)) 'a line in the scrollback'
+    Assert-Equal 'abcdefghij' ($t.Screen.GetLineText(0))
+    Assert-Equal '0123456789ABCDEF 7' ($t.Screen.GetLineText($t.Screen.HistoryCount + 2)) 'a row still on the screen'
+}
+
+Test-Case 'a row written to while the window is narrow keeps nothing of what was hidden' {
+    $t = New-Term -Cols 20 -Rows 3 -Scrollback 10
+    Write-Term $t "abcdefghij"
+    $t.Resize(5, 3)
+    Write-Term $t "$ESC[1;1H$ESC[2Kxy"
+    $t.Resize(20, 3)
+    Assert-Equal 'xy' (Get-Row $t 0)
+    Write-Term $t "$ESC[1;1Habcdefghij"
+    $t.Resize(5, 3)
+    Write-Term $t "$ESC[1;1HZ"
+    $t.Resize(20, 3)
+    Assert-Equal 'Zbcde' (Get-Row $t 0)
 }
 
 Test-Case 'growing the height pulls lines back out of history' {
