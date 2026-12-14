@@ -594,6 +594,21 @@ Test-Case 'commands after connecting are given up, not typed blind, when no prom
     $session.Dispose()
 }
 
+Test-Case 'a session counts as logged in at a command prompt, not at the password prompt' {
+    $device = New-Object FakeIosDevice
+    $device.RequireLoginPassword = $true
+    $term = New-Object PSTerm.Vt.TerminalEmulator(120, 40, 1000)
+    $session = New-Object PSTerm.TerminalSession($device, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    $session.Connect()
+    Start-Sleep -Milliseconds 600
+    Assert-True (-not $session.LooksLoggedIn(1000)) 'logged in at Password:'
+    Assert-True (-not $session.LooksLoggedIn(60000)) 'logged in at Password: after a minute'
+    $session.Send("loginpw`r")
+    Start-Sleep -Milliseconds 700
+    Assert-True ($session.LooksLoggedIn(1000)) 'not logged in at the prompt'
+    $session.Dispose()
+}
+
 Test-Case 'a block size of zero or less means line by line' {
     $t = New-PasteSession
     $t.Session.SendPaced("show version`rslow`rshow version`r", 0)

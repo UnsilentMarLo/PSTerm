@@ -464,17 +464,15 @@ function Complete-PSTermConnection {
         $session.Add_Connected({
             param($sender, $e)
             if ($Tab.Closed) { return }
-            $Tab.ConnectedAt = [DateTime]::UtcNow
             # The adapter may have come back under another port number.
             if ($Tab.AutoPort -and $Tab.Backend.Settings.PortName -ne $Tab.Profile.serial.portName) {
                 $Tab.Profile.serial.portName = $Tab.Backend.Settings.PortName
                 $Tab.Item.Tooltip = Get-PSTermProfileTarget -Profile $Tab.Profile
                 Update-PSTermPortMarks -State $State
             }
-            $Tab.Item.State = [PSTerm.Render.TabState]::Connected
-            $State.TabStrip.Invalidate()
-            Update-PSTermStatus -State $State
-            Set-PSTermStatusMessage -State $State -Message "Connected: $(Get-PSTermProfileTarget -Profile $Tab.Profile)"
+            # "Connected" for ssh only means that ssh.exe runs; the tab turns green when the login is through.
+            if ($Tab.Profile.type -eq 'SSH') { Wait-PSTermLogin -State $State -Tab $Tab }
+            else { Set-PSTermTabConnected -State $State -Tab $Tab }
 
             if ($Tab.Profile.autoName) {
                 Register-PSTermAutoName -State $State -Profile $Tab.Profile
@@ -683,6 +681,42 @@ function Add-PSTermAutomation {
             $Session.AddRule('enable-password', '(password|passcode)[^:\r\n]*:\s*$', ($secret + "`r"), 150, $true, $false, 20000, $null, $false)
         }
     }
+}
+
+function Set-PSTermTabConnected {
+    param($State, $Tab)
+    $Tab.ConnectedAt = [DateTime]::UtcNow
+    $Tab.Item.State = [PSTerm.Render.TabState]::Connected
+    $State.TabStrip.Invalidate()
+    Update-PSTermStatus -State $State
+    Set-PSTermStatusMessage -State $State -Message "Connected: $(Get-PSTermProfileTarget -Profile $Tab.Profile)"
+}
+
+function Wait-PSTermLogin {
+    <#
+    .SYNOPSIS
+        Mark an SSH tab as connected once its login is through. A session that ends before that never
+        connected: it shows as failed and, on the first attempt, is not tried again by itself.
+    #>
+    param($State, $Tab)
+
+    $session = $Tab.Session
+    $since = [System.Diagnostics.Stopwatch]::StartNew()
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 200
+    $timer.Add_Tick({
+        # Closed, or replaced by a reconnect, which watches its own session.
+        if ($Tab.Closed -or -not [object]::ReferenceEquals($Tab.Session, $session)) {
+            $timer.Stop()
+            $timer.Dispose()
+            return
+        }
+        if (-not $session.LooksLoggedIn([int]$since.ElapsedMilliseconds)) { return }
+        $timer.Stop()
+        $timer.Dispose()
+        Set-PSTermTabConnected -State $State -Tab $Tab
+    }.GetNewClosure())
+    $timer.Start()
 }
 
 function Start-PSTermAutoInput {

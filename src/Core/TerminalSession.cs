@@ -477,6 +477,18 @@ namespace PSTerm
             catch (RegexMatchTimeoutException) { return false; }
         }
 
+        /// <summary>
+        /// Whether an SSH session has got past its login. ssh is running from the first moment, so
+        /// that says nothing: a command prompt does, and so does a session that has lived half a
+        /// minute, has said something and is not waiting for an answer.
+        /// </summary>
+        public bool LooksLoggedIn(int aliveMs)
+        {
+            if (_hasClosed || IdleMilliseconds < 300) return false;
+            if (AtCommandPrompt()) return true;
+            return aliveMs >= 30000 && !ScreenIsEmpty() && QuestionAtCursor() == null;
+        }
+
         /// <summary>True while nothing at all has appeared on the screen.</summary>
         public bool ScreenIsEmpty() { return LastRealLine() == null; }
 

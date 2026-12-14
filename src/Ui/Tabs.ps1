@@ -161,7 +161,8 @@ function Complete-PSTermTab {
 
     # A session that ends before it ever connected failed; one that ends afterwards
     # was disconnected. The dot tells them apart.
-    $neverConnected = ($Tab.Item.State -eq [PSTerm.Render.TabState]::Connecting)
+    # (A clean exit before a prompt was recognised is a session that did its work.)
+    $neverConnected = ($Tab.Item.State -eq [PSTerm.Render.TabState]::Connecting) -and -not ($null -ne $ExitCode -and [int]$ExitCode -eq 0)
     $Tab.Closed = $true
     $Tab.Item.State = if ($neverConnected) { [PSTerm.Render.TabState]::Failed } else { [PSTerm.Render.TabState]::Disconnected }
 
@@ -170,7 +171,7 @@ function Complete-PSTermTab {
             else { 'Session ended.' }
 
     # ssh that found no algorithm in common with the device: offer exactly what the device speaks, and try again.
-    # (ssh runs in a pseudo-console, which counts as connected as soon as ssh has started: it exits with 255 when it fails)
+    # (ssh exits with 255 when it fails, before the login or after it)
     if (($neverConnected -or $ExitCode -eq 255) -and (Invoke-PSTermSshNegotiationHelp -State $State -Tab $Tab)) {
         try { $Tab.Control.Feed("`r`n`r`n  --- $note Trying again with the algorithms you allowed. ---`r`n") } catch { }
         $State.TabStrip.Invalidate()

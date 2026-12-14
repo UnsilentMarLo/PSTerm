@@ -284,10 +284,14 @@ public sealed class TerminalTab
     private void OnConnected()
     {
         if (State == TabState.Connected) return;
-        State = TabState.Connected;
-        Status = "Connected";
-        _connectedAt = DateTime.UtcNow;
-        Raise();
+        // "Connected" for ssh only means that ssh runs; the tab turns green when the login is through.
+        if (Profile.Type == "SSH" && _session is { } waiting)
+        {
+            if (ReferenceEquals(_watched, waiting)) return;
+            _watched = waiting;
+            _ = WaitForLogin(waiting);
+        }
+        else MarkConnected();
         // Lines to send once connected; auto-enable gets the prompt first.
         var lines = Profile.StrList(Profile.Node, "autoInput").Where(l => l.Trim().Length > 0).ToList();
         if (lines.Count > 0 && _session is { } s)
@@ -296,6 +300,27 @@ public sealed class TerminalTab
             _ = SendAutoInput(s, lines, hold);
         }
         if (Profile.Bool(Profile.Node, "autoName", false) && Profile.Type is "SSH" or "Telnet" or "Serial") _ = WatchPromptForName();
+    }
+
+    private TerminalSession? _watched;
+
+    private void MarkConnected()
+    {
+        State = TabState.Connected;
+        Status = "Connected";
+        _connectedAt = DateTime.UtcNow;
+        Raise();
+    }
+
+    /// <summary>Marks an SSH tab connected once its login is through (Wait-PSTermLogin).</summary>
+    private async Task WaitForLogin(TerminalSession session)
+    {
+        var since = System.Diagnostics.Stopwatch.StartNew();
+        while (ReferenceEquals(_session, session) && !session.HasClosed && State == TabState.Connecting)
+        {
+            if (session.LooksLoggedIn((int)since.ElapsedMilliseconds)) { MarkConnected(); return; }
+            await Task.Delay(200);
+        }
     }
 
     /// <summary>
@@ -425,7 +450,8 @@ public sealed class TerminalTab
     private void Ended(string? reason, int? exitCode, bool force = false)
     {
         // A session that ends before it was ever connected failed (refused, no such port, wrong host).
-        bool neverConnected = State != TabState.Connected;
+        // (A clean exit before a prompt was recognised is a session that did its work.)
+        bool neverConnected = State != TabState.Connected && exitCode != 0;
         Failed = neverConnected;
         State = TabState.Closed;
         Status = string.IsNullOrEmpty(reason) ? "Session ended" : reason!;
