@@ -1,8 +1,10 @@
 name: release
 
 # Push a tag such as v2.0.0 (the number must be the one in src/version.txt, and docs/release-notes/<number>.md must
-# say what is new) and this tests the code, builds the package, and puts the zip and its checksum on a GitHub Release.
-# Nothing is signed here: see docs/RELEASING.md.
+# say what is new) and this tests the code, builds the packages for Windows, macOS and Linux, and puts them on a
+# GitHub Release with their checksums. The release is published once, with everything, after all builds worked:
+# an installed PSTerm never sees a release with its package still missing.
+# Nothing is signed with a certificate here: see docs/RELEASING.md.
 on:
   push:
     tags:
@@ -12,7 +14,58 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must be the version in the source, and the release notes written
+        run: |
+          version=$(tr -d '[:space:]' < src/version.txt)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::The tag $GITHUB_REF_NAME does not match src/version.txt ($version). Fix one of them and tag again."; exit 1; }
+          grep -q '[^[:space:]]' "docs/release-notes/$version.md" 2>/dev/null || { echo "::error::docs/release-notes/$version.md is missing or empty. Write what is new in it, commit, and tag again."; exit 1; }
+
+  macos:
+    needs: check
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Shared core under C# 5 (Windows references)
+        run: dotnet build macos-linux/CoreCheck -nologo
+      - name: Apple Silicon package
+        run: macos-linux/build-app.sh arm64
+      - name: Intel package
+        run: macos-linux/build-app.sh x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: macos-linux/dist/PSTerm-*-macos-*.zip
+          if-no-files-found: error
+
+  linux:
+    needs: check
+    # An older runner on purpose: the pseudo-terminal helper then also loads on older distributions.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Package
+        run: macos-linux/build-linux.sh x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: macos-linux/dist/PSTerm-*-linux-*.tar.gz
+          if-no-files-found: error
+
   release:
+    needs: [macos, linux]
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -38,13 +91,26 @@ jobs:
         shell: pwsh
         run: ./build/Build.ps1 -Zip
 
+      - name: The macOS and Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist/unix
+          merge-multiple: true
+
       - name: Name the zip and write the checksums
         shell: pwsh
         run: |
           $version = (Get-Content -Raw src/version.txt).Trim()
           Move-Item dist/PSTerm.zip "dist/PSTerm-$version.zip"
-          $hash = (Get-FileHash "dist/PSTerm-$version.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  PSTerm-$version.zip" | Set-Content -Encoding ascii dist/SHA256SUMS
+          Move-Item dist/unix/* dist/
+          $names = "PSTerm-$version.zip", "PSTerm-$version-macos-arm64.zip", "PSTerm-$version-macos-x64.zip", "PSTerm-$version-linux-x64.tar.gz"
+          $lines = foreach ($name in $names) {
+            $hash = (Get-FileHash -LiteralPath "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          # Unix line ends, so that "shasum -c" reads it too.
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS", ($lines -join "`n") + "`n")
 
       - name: Publish the release
         shell: pwsh
@@ -52,4 +118,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = (Get-Content -Raw src/version.txt).Trim()
-          gh release create $env:GITHUB_REF_NAME "dist/PSTerm-$version.zip" dist/SHA256SUMS --title "PSTerm $version" --notes-file "docs/release-notes/$version.md"
+          $files = "dist/PSTerm-$version.zip", "dist/PSTerm-$version-macos-arm64.zip", "dist/PSTerm-$version-macos-x64.zip", "dist/PSTerm-$version-linux-x64.tar.gz", "dist/SHA256SUMS"
+          gh release create $env:GITHUB_REF_NAME @files --title "PSTerm $version" --notes-file "docs/release-notes/$version.md"

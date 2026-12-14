@@ -94,8 +94,9 @@ public sealed class CsvImportDialog : Window
     /// <summary>What the preview would import as it stands (for the tests).</summary>
     public List<Profile> Pending { get; private set; } = new();
 
-    public CsvImportDialog(ProfileStore store, CsvTable table, string fileName)
+    public CsvImportDialog(ProfileStore store, CsvTable table, string fileName, string folder = "")
     {
+        if (folder.Length > 0) _folder.Text = folder;
         _store = store;
         _table = table;
         Kit.Style(this, "Import connections from CSV", 680, 560);

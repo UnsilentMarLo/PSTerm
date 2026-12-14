@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds PSTerm.app for this Mac (or the architecture given: arm64, x64) into dist/.
+# Builds PSTerm.app for this Mac (or the architecture given: arm64, x64) into dist/, and the release
+# package dist/PSTerm-<version>-macos-<arch>.zip. The version is the one in src/version.txt.
 #
 #   macos-linux/build-app.sh            # this Mac's architecture
 #   macos-linux/build-app.sh x64        # an Intel build
@@ -22,7 +23,7 @@ esac
 dotnet=${DOTNET:-dotnet}
 command -v "$dotnet" >/dev/null 2>&1 || dotnet="$HOME/.dotnet/dotnet"
 
-version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' PSTerm.Desktop/PSTerm.Desktop.csproj | head -1)
+version=$(tr -d '[:space:]' < ../src/version.txt)
 publish="out/publish-$rid"
 app="dist/PSTerm.app"
 
@@ -71,3 +72,9 @@ PLIST
 
 codesign --force --deep --sign - "$app" >/dev/null 2>&1 || echo "Ad-hoc signing failed; the app may not open on Apple Silicon." >&2
 echo "Built $app ($rid, version $version)"
+
+# The release package, as the updater expects it. ditto keeps the links and permissions inside the app.
+package="dist/PSTerm-$version-macos-${rid#osx-}.zip"
+rm -f "$package"
+ditto -c -k --keepParent "$app" "$package"
+echo "Built $package"

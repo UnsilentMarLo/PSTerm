@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds PSTerm for Linux (this machine's architecture, or the one given: x64, arm64) into
-# dist/PSTerm-linux-<arch>.tar.gz. Run it on Linux: the pseudo-terminal helper is C and is
+# dist/PSTerm-<version>-linux-<arch>.tar.gz, the version being the one in src/version.txt. Run it on Linux: the pseudo-terminal helper is C and is
 # compiled with this machine's cc.
 #
 #   macos-linux/build-linux.sh            # this machine's architecture
@@ -26,7 +26,7 @@ esac
 dotnet=${DOTNET:-dotnet}
 command -v "$dotnet" >/dev/null 2>&1 || dotnet="$HOME/.dotnet/dotnet"
 
-version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' PSTerm.Desktop/PSTerm.Desktop.csproj | head -1)
+version=$(tr -d '[:space:]' < ../src/version.txt)
 publish="out/publish-$rid"
 name="PSTerm-linux-$arch"
 stage="out/$name"
@@ -38,6 +38,8 @@ mkdir -p "$stage" dist
 cp -R "$publish/." "$stage/"
 rm -f "$stage/"*.pdb
 cp ../icon.png "$stage/psterm.png"
+# The updater replaces only a folder that has this file.
+echo "$version" > "$stage/package.txt"
 
 # Adds PSTerm to the desktop's application menu for this user (no root needed).
 cat > "$stage/install-menu-entry.sh" <<'SH'
@@ -60,5 +62,6 @@ echo "Added PSTerm to the application menu ($apps/psterm.desktop)."
 SH
 chmod +x "$stage/install-menu-entry.sh" "$stage/PSTerm"
 
-tar -C out -czf "dist/$name.tar.gz" "$name"
-echo "Built dist/$name.tar.gz ($rid, version $version)"
+package="dist/PSTerm-$version-linux-$arch.tar.gz"
+tar -C out -czf "$package" "$name"
+echo "Built $package ($rid, version $version)"

@@ -10,7 +10,8 @@
     <RootNamespace>PSTerm.Desktop</RootNamespace>
     <ApplicationIcon></ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
-    <Version>2.6.0</Version>
+    <!-- The same version as the Windows build: src/version.txt. -->
+    <Version>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../../src/version.txt').Trim())</Version>
     <NativeOut>$(BaseIntermediateOutputPath)native/</NativeOut>
   </PropertyGroup>
 

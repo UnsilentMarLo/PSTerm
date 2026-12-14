@@ -44,9 +44,9 @@ checksum comes from the same release, so it catches a damaged download, not a
 release somebody else managed to publish; the packages are not signed.
 
 **macOS and Linux (preview).** An app for the Mac and Linux over the same core is in
-[`macos-linux/`](macos-linux/README.md): tabs, SSH, Telnet, serial, local shell, scrollback and logging so
-far, with the rest of the Windows features still to come. Unlike the Windows version it is a compiled
-app that carries its own .NET runtime and the Avalonia UI toolkit.
+[`macos-linux/`](macos-linux/README.md), with the window of the Windows version and most of its features. Unlike the Windows
+version it is a compiled app that carries its own .NET runtime and the Avalonia UI toolkit. Releases carry a
+package for it, and it updates itself the same way.
 
 ---
 

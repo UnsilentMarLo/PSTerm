@@ -271,6 +271,7 @@ public sealed class MainWindow : Window
                 await RequestUnlock();
                 ReopenSessions();
             }
+            _ = Task.Run(Updates.CleanUp);
             _ = StartUpdateCheck();
         };
     }
@@ -308,7 +309,7 @@ public sealed class MainWindow : Window
         _connectButton.Click += (_, _) => QuickConnectNow();
         _menuButton.Click += (_, _) => ShowMainMenu();
         _updateButton.Click += (_, _) => { if (_release != null) _ = OfferUpdate(_release); };
-        ToolTip.SetTip(_updateButton, "A newer PSTerm is out: what is new, and where to get it.");
+        ToolTip.SetTip(_updateButton, "A newer PSTerm is out: what is new, and installing it.");
 
         // ---- session list ----
         var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6," + row), Height = row, Margin = new Thickness(6) };
@@ -925,7 +926,40 @@ public sealed class MainWindow : Window
     {
         // Known from an earlier check only by its number: ask again for the notes and the page.
         if (release.PageUrl.Length == 0) { await CheckForUpdatesNow(); return; }
-        await new UpdateWindow(release, Updates.Current).ShowDialog(this);
+        var window = new UpdateWindow(release, Updates.Current);
+        await window.ShowDialog(this);
+        if (window.Staged != null) await InstallUpdate(window.Staged);
+    }
+
+    /// <summary>What starts PSTerm again after an update. Settable for the tests.</summary>
+    internal Action<string> Relaunch = Updates.Relaunch;
+
+    /// <summary>Put a downloaded version in place and start it, once open connections may be closed.</summary>
+    private async Task InstallUpdate(StagedUpdate update)
+    {
+        const string title = "PSTerm update";
+        int live = _tabs.Count(t => t.State == TabState.Connected && t.Profile.Type != "Shell");
+        if (live > 0 && await Ask.Show(this, title, "Restart PSTerm now?",
+                (live == 1 ? "The open connection is" : "The " + live + " open connections are") + " closed.", "Cancel", "Restart") != 1)
+        {
+            Updates.Remove(update.Staging);
+            return;
+        }
+        try { Updates.Install(update); }
+        catch (Exception ex)
+        {
+            Updates.Remove(update.Staging);
+            await Ask.Show(this, title, "The update could not be installed.", ex.Message, "OK");
+            return;
+        }
+        try { Relaunch(update.App); }
+        catch (Exception ex)
+        {
+            await Ask.Show(this, title, "PSTerm " + update.Version + " is installed. Quit PSTerm and open it again.", ex.Message, "OK");
+            return;
+        }
+        _closeConfirmed = true;
+        Close();
     }
 
     private async Task ShowAbout()
@@ -1070,6 +1104,103 @@ public sealed class MainWindow : Window
         if (Find(_tree.Roots, "s:" + id, true) is { } node) _tree.Select(node);
     }
 
+    /// <summary>"Connect as": the saved credentials, or another user name, for one connection this once.</summary>
+    private MenuItem ConnectAsMenu(Profile profile)
+    {
+        var items = new List<object>();
+        foreach (var credential in _store.Credentials())
+        {
+            var c = credential;
+            string name = Profile.Str(c, "name"), user = Profile.Str(c, "username");
+            var m = MenuEntry((user.Length > 0 ? name + "  (" + user + ")" : name + "  (password only)").Replace("_", "__"), () => ConnectAs(profile.Id, Profile.Str(c, "id"), ""));
+            items.Add(m);
+        }
+        if (items.Count > 0) items.Add(new Separator());
+        if (profile.Type == "SSH") items.Add(MenuEntry("Other user...", () => _ = ConnectAsOther(profile)));
+        items.Add(MenuEntry("Manage credentials...", ShowCredentialManager));
+        var menu = new MenuItem { Header = "Connect as", ItemsSource = items };
+        ToolTip.SetTip(menu, "Log in with another saved credential or user name, just this once. The connection is not changed.");
+        return menu;
+    }
+
+    private async Task ConnectAsOther(Profile profile)
+    {
+        string? user = await Ask.Input(this, "Connect as", "User name to log in to " + Profile.Str(profile.Section("ssh"), "host") + " with:", "",
+            "The password is asked for by the device, in the terminal. No saved password is used.");
+        if (!string.IsNullOrWhiteSpace(user)) ConnectAs(profile.Id, "", user.Trim());
+    }
+
+    /// <summary>Open a saved connection with another login, this once (Connect-PSTermProfileAs): a saved
+    /// credential, or a user name whose password is typed at the prompt. The saved connection is not changed.</summary>
+    internal void ConnectAs(string id, string credentialId, string user)
+    {
+        var saved = _store.Profiles.FirstOrDefault(p => p.Id == id);
+        if (saved == null) return;
+        var copy = new Profile((System.Text.Json.Nodes.JsonObject)saved.Node.DeepClone());
+        copy.Node["credentialKey"] = "";
+        if (credentialId.Length > 0)
+        {
+            copy.Node["loginCredentialId"] = credentialId;
+            var credential = _store.Credentials().FirstOrDefault(c => Profile.Str(c, "id") == credentialId);
+            if (credential != null && Profile.Str(credential, "username").Length > 0) copy.Section("ssh")["user"] = "";
+        }
+        else
+        {
+            copy.Node["loginCredentialId"] = "";
+            copy.Section("ssh")["user"] = user;
+            copy.Node["askPassword"] = true;
+        }
+        Open(copy);
+    }
+
+    /// <summary>Check the connections of a folder and its subfolders, or one connection, against DNS.</summary>
+    private async Task CheckDns(string folder, Profile? one = null)
+    {
+        RefreshFromDisk();
+        var profiles = one != null ? new[] { one }
+            : _store.Profiles.Where(p => p.Folder.Equals(folder, StringComparison.OrdinalIgnoreCase) || p.Folder.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var entries = DnsCheck.Entries(_store, profiles);
+        if (entries.Count == 0) { SetStatusMessage("There are no SSH or Telnet connections here to check.", 1); return; }
+        var dlg = new DnsCheckWindow(entries);
+        await dlg.ShowDialog(this);
+        if (dlg.Result == null || dlg.Result.Count == 0) return;
+        RefreshFromDisk();
+        var (renamed, moved) = DnsCheck.Apply(_store, dlg.Result);
+        if (renamed + moved > 0)
+        {
+            SaveStore();
+            RefreshTree();
+            foreach (var t in _tabs) UpdateTab(t);
+        }
+        SetStatusMessage("DNS check: " + renamed + " renamed, " + moved + " new address(es), " + dlg.Found!.Count(f => f.Kind == DnsKind.NotFound) + " not found.");
+    }
+
+    private void AddSeparator(string folder, char afterKind = '\0', string afterValue = "")
+    {
+        RefreshFromDisk();
+        string id = SessionMoves.AddSeparator(_store, folder, afterKind, afterValue);
+        SaveStore();
+        RefreshTree();
+        if (Find(_tree.Roots, "s:" + id, true) is { } node) _tree.Select(node);
+    }
+
+    private void RemoveSeparator(string id)
+    {
+        RefreshFromDisk();
+        _store.RemoveSeparator(id);
+        SaveStore();
+        RefreshTree();
+    }
+
+    private void AddStarterConnections()
+    {
+        RefreshFromDisk();
+        int added = _store.AddStarterConnections();
+        if (added > 0) SaveStore();
+        RefreshTree();
+        SetStatusMessage(added > 0 ? "Added " + added + " default connection(s) in the folders Local and Serial." : "The default connections are in the list already.");
+    }
+
     private async Task ScanNetwork(string folder)
     {
         RefreshFromDisk();
@@ -1103,6 +1234,16 @@ public sealed class MainWindow : Window
         entries.Add(MenuEntry("Move up", () => MoveTreeEntry(node, -1), index > 0 && !Filtering, "One place up (" + Platform.AltKeyName + "+Up). You can also drag it." + note));
         entries.Add(MenuEntry("Move down", () => MoveTreeEntry(node, 1), index >= 0 && index < siblings.Count - 1 && !Filtering, "One place down (" + Platform.AltKeyName + "+Down). You can also drag it." + note));
 
+        if (info.Kind != 's')
+            // In the folder that holds the entry (for a folder, not the one that is sorted here: itself).
+            entries.Add(MenuEntry("Add separator below", () => AddSeparator(SessionMoves.EntryFolder(_store, info.Kind, info.Value) ?? "", info.Kind, info.Value), !Filtering,
+                "A line below this, with a label if you like. Sorting keeps to each side of a line." + note));
+        entries.Add(SortMenu(sortFolder));
+    }
+
+    /// <summary>How a folder ("" the top level) is sorted.</summary>
+    private MenuItem SortMenu(string sortFolder)
+    {
         var current = SessionTreeModel.FolderSort(_store, sortFolder);
         var record = sortFolder.Length > 0 ? _store.FolderRecord(sortFolder) : _store.RootRecord;
         string own = record == null ? "" : Profile.Str(record, "sort");
@@ -1128,7 +1269,7 @@ public sealed class MainWindow : Window
         down.ToggleType = MenuItemToggleType.CheckBox; down.IsChecked = current.Descending;
         items.Add(down);
         sort.ItemsSource = items;
-        entries.Add(sort);
+        return sort;
     }
 
     private static SessionNode? FirstProfile(IEnumerable<SessionNode> nodes)
@@ -1201,8 +1342,10 @@ public sealed class MainWindow : Window
         if (node?.Profile is { } p)
         {
             Entry("Connect", () => Open(p));
+            if (p.Type is "SSH" or "Telnet") entries.Add(ConnectAsMenu(p));
             Entry("Edit...", () => _ = Edit(p));
             Entry("Duplicate", () => Duplicate(p));
+            if (p.Type is "SSH" or "Telnet") Entry("Check name in DNS...", () => _ = CheckDns("", p), tip: "Look this connection up in DNS: its name for its address, or the address for its name.");
             Entry(_store.IsPinned(p.Id) ? "Unpin" : "Pin to the top", () => TogglePin(p));
             if (_store.Profiles.Contains(p))
             {
@@ -1218,6 +1361,7 @@ public sealed class MainWindow : Window
                 AddArrangeEntries(entries, node, p.Folder);
             }
             entries.Add(new Separator());
+            if (_store.Profiles.Contains(p)) Entry("Export...", () => _ = ExportSessions("Profile", p.Id), tip: "Save this connection to a file you can share. The password is not included.");
             Entry("Delete...", () => _ = DeleteNode(node));
         }
         else if (node?.Kind == NodeKind.Separator)
@@ -1225,6 +1369,8 @@ public sealed class MainWindow : Window
             Entry("Rename...", () => _ = RenameSeparator(node.Value), tip: "The label on the line, such as \"Core\" or \"Access\"; empty for a plain line (F2).");
             entries.Add(new Separator());
             AddArrangeEntries(entries, node, SessionMoves.EntryFolder(_store, 's', node.Value) ?? "");
+            entries.Add(new Separator());
+            Entry("Remove separator", () => RemoveSeparator(node.Value), tip: "Take the line away. The connections stay where they are.");
         }
         else if (node?.Kind == NodeKind.Folder)
         {
@@ -1234,8 +1380,13 @@ public sealed class MainWindow : Window
             Entry("Rename...", () => _ = RenameFolder(path), tip: "Rename the folder; its connections and subfolders go with it. A slash moves it: Lab/Old.");
             Entry("Folder settings...", () => _ = EditFolderSettings(path), tip: "What new connections in this folder start with, and what its connections follow: colours, DNS domain, user name and password, accepting new host keys.");
             Entry("Scan network for SSH...", () => _ = ScanNetwork(path), tip: "Find SSH servers in an address range and add them to this folder.");
+            Entry(node.Expanded ? "Collapse" : "Expand", () => _tree.Toggle(node));
+            Entry("Check names in DNS...", () => _ = CheckDns(path), tip: "Look up the connections in this folder and its subfolders in DNS: offers the names DNS gives their addresses, new addresses for names that moved, and lists names DNS does not know. Uses the folder's DNS domain.");
             entries.Add(new Separator());
             AddArrangeEntries(entries, node, path);
+            entries.Add(new Separator());
+            Entry("Export folder...", () => _ = ExportSessions("Folder", path), tip: "Save this folder, its settings and its connections to a file you can share.");
+            Entry("Import CSV into this folder...", () => _ = ImportCsv(folder: path));
             entries.Add(new Separator());
             Entry("Collapse all folders", () => SetAllFolders(true), tip: "Fold every folder in the list.");
             Entry("Expand all folders", () => SetAllFolders(false), tip: "Open every folder in the list.");
@@ -1248,7 +1399,7 @@ public sealed class MainWindow : Window
             Entry("Open " + SessionTreeModel.PortLabel(port), () => OpenDetectedPort(port, _settings.DetectedPortBaud), tip: "Open the port now. Nothing is saved.");
             var speeds = new MenuItem { Header = "Open at" };
             var list = new List<object>();
-            foreach (int baud in new[] { 9600, 19200, 38400, 57600, 115200 })
+            foreach (int baud in new[] { 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 })
             {
                 var m = new MenuItem { Header = baud + " baud" };
                 int b = baud;
@@ -1263,15 +1414,24 @@ public sealed class MainWindow : Window
         {
             Entry("New connection...", () => _ = NewConnection(""));
             Entry("New folder...", () => _ = NewFolder(""));
-            Entry("Scan network for SSH...", () => _ = ScanNetwork(""), tip: "Find SSH servers in an address range and add them as connections.");
-            entries.Add(new Separator());
             Entry("Collapse all folders", () => SetAllFolders(true), tip: "Fold every folder in the list.");
             Entry("Expand all folders", () => SetAllFolders(false), tip: "Open every folder in the list.");
+            entries.Add(new Separator());
+            entries.Add(SortMenu(""));
+            Entry("Add separator", () => AddSeparator(""), !Filtering, "A line at the end of the top level, with a label if you like. Sorting keeps to each side of a line.");
+            entries.Add(new Separator());
+            Entry("Scan network for SSH...", () => _ = ScanNetwork(""), tip: "Find SSH servers in an address range and add them as connections.");
+            Entry("Import from CSV...", () => _ = ImportCsv(), tip: "Create connections from a spreadsheet export.");
+            Entry("Import PSTerm session file...", () => _ = ImportSessions());
+            Entry("Add default connections", AddStarterConnections, tip: "A shell on this computer in the folder Local, and a serial console on the first available port in the folder Serial. Only those missing are added.");
         }
         if (entries.Count == 0) return;
-        var menu = new ContextMenu { ItemsSource = entries };
-        menu.Open(_tree);
+        _treeMenu = new ContextMenu { ItemsSource = entries };
+        _treeMenu.Open(_tree);
     }
+
+    /// <summary>The session list's menu as it was last opened (the tests read it).</summary>
+    private ContextMenu? _treeMenu;
 
     private void FocusSearch()
     {
@@ -1835,6 +1995,7 @@ public sealed class MainWindow : Window
             else if (!_store.Profiles.Any(x => x.Id == p.Id)) SecretStore.Remove(Profile.Str(p.Node, "credentialKey"));
             RefreshTree();
         }
+        else if (node.Kind == NodeKind.Separator) RemoveSeparator(node.Value);
         else if (node.Kind == NodeKind.Folder)
         {
             string path = node.Value;
@@ -1931,7 +2092,8 @@ public sealed class MainWindow : Window
 
     private void Open(Profile profile, bool temporary = false)
     {
-        var tab = new TerminalTab(profile) { Temporary = temporary || !_store.Profiles.Contains(profile), Store = _store };
+        // By id: a "connect as" tab holds a copy of a saved connection, and is not a new one.
+        var tab = new TerminalTab(profile) { Temporary = temporary || !_store.Profiles.Any(p => p.Id == profile.Id), Store = _store };
         tab.Automated += message => { if (tab == _active) SetStatusMessage(message); };
         // New tabs take the interface's colours, unless the connection or its folder picks a scheme;
         // open ones keep theirs when the interface changes (as on Windows).
@@ -2381,7 +2543,7 @@ public sealed class MainWindow : Window
     }
 
     /// <summary>Connections from a CSV file, with a preview before anything is added (Invoke-PSTermImportCsv).</summary>
-    private async Task ImportCsv(string? path = null)
+    private async Task ImportCsv(string? path = null, string folder = "")
     {
         path ??= await PickFile("Import connections from CSV", new FilePickerFileType("CSV files") { Patterns = new[] { "*.csv", "*.txt" } });
         if (string.IsNullOrEmpty(path)) return;
@@ -2390,7 +2552,7 @@ public sealed class MainWindow : Window
         catch (Exception ex) { await Ask.Show(this, "Import CSV", "The file could not be read.", ex.Message, "OK"); return; }
         if (table.Rows.Count == 0) { await Ask.Show(this, "Import CSV", "The file has no rows.", null, "OK"); return; }
 
-        var dlg = new CsvImportDialog(_store, table, System.IO.Path.GetFileName(path));
+        var dlg = new CsvImportDialog(_store, table, System.IO.Path.GetFileName(path), folder);
         await dlg.ShowDialog(this);
         if (dlg.Result == null || dlg.Result.Count == 0) return;
         RefreshFromDisk();

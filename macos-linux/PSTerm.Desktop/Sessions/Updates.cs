@@ -1,12 +1,13 @@
 // PSTerm for macOS and Linux - Updates.cs
 // Is there a newer PSTerm? (Update.ps1, UpdateUi.ps1 on Windows.) The same source, the newest release of the
-// project on GitHub, and the same once-a-day rhythm and update.json. Windows replaces its own files; the
-// releases carry the Windows package only, so here the newer version is announced and its page opened.
+// project on GitHub, and the same once-a-day rhythm and update.json. Installing it is in Updates.Install.cs.
 // Nothing but the request itself is sent: no identifier, no settings, no usage data.
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
@@ -17,9 +18,15 @@ using PSTerm.Desktop.Profiles;
 
 namespace PSTerm.Desktop.Sessions;
 
-public sealed record Release(string Version, string Notes, string PageUrl);
+public sealed record Release(string Version, string Notes, string PageUrl)
+{
+    /// <summary>The package for this computer in the release, or "" when it has none.</summary>
+    public string PackageUrl { get; init; } = "";
+    /// <summary>The release's SHA256SUMS, or "".</summary>
+    public string SumsUrl { get; init; } = "";
+}
 
-public static class Updates
+public static partial class Updates
 {
     /// <summary>Where the newest release is described (Get-PSTermUpdateSource). Settable for the tests.</summary>
     public static string Source { get; set; } = "https://api.github.com/repos/UnsilentMarLo/PSTerm/releases/latest";
@@ -30,7 +37,7 @@ public static class Updates
     /// <summary>The newest published release, or null when there is none (Get-PSTermLatestRelease). Throws with a message for a person.</summary>
     public static async Task<Release?> Latest()
     {
-        if (!Uri.TryCreate(Source, UriKind.Absolute, out var uri) || (uri.Scheme != "https" && !(uri.Scheme == "http" && uri.IsLoopback)))
+        if (!Uri.TryCreate(Source, UriKind.Absolute, out var uri) || !Allowed(uri))
             throw new InvalidOperationException("'" + Source + "' is not an address to ask for updates.");
         using var handler = new HttpClientHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 5, UseCookies = false };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
@@ -56,9 +63,20 @@ public static class Updates
             if (release == null) return null;
             string version = Regex.Replace(Profile.Str(release, "tag_name"), "^v", "");
             if (!Regex.IsMatch(version, @"^\d+\.\d+\.\d+$")) return null;
-            return new Release(version, Profile.Str(release, "body"), Profile.Str(release, "html_url"));
+            var assets = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (release["assets"] is JsonArray list)
+                foreach (var asset in list.OfType<JsonObject>())
+                    assets[Profile.Str(asset, "name")] = Profile.Str(asset, "browser_download_url");
+            return new Release(version, Profile.Str(release, "body"), Profile.Str(release, "html_url"))
+            {
+                PackageUrl = assets.GetValueOrDefault(PackageName(version), ""),
+                SumsUrl = assets.GetValueOrDefault("SHA256SUMS", ""),
+            };
         }
     }
+
+    /// <summary>https, or http on this computer (the tests).</summary>
+    private static bool Allowed(Uri uri) => uri.Scheme == "https" || (uri.Scheme == "http" && uri.IsLoopback);
 
     /// <summary>Whether <paramref name="candidate"/> is newer than <paramref name="current"/> (Test-PSTermNewerVersion).</summary>
     public static bool Newer(string current, string candidate)

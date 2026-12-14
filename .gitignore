@@ -37,3 +37,6 @@ Profiles/*.bak
 obj/
 macos-linux/out/
 macos-linux/dist/
+
+# macOS folder settings
+.DS_Store

@@ -187,7 +187,47 @@ public sealed class ProfileStore
         var store = new ProfileStore(path, text != null ? Parse(text) : NewRoot());
         store._loadedText = text ?? NewRoot().ToJsonString();
         store._stamp = stamp;
+        // A new list starts with a few connections, as on Windows (New-PSTermSampleProfiles).
+        if (text == null && path == DataPaths.ProfilesFile)
+        {
+            store.AddStarterConnections();
+            try { store.Save(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }    // a read-only folder: they are saved with the first change
+        }
         return store;
+    }
+
+    /// <summary>The default connections: a shell on this computer, and the serial console on whichever adapter is
+    /// plugged in. Only those missing are added; returns how many.</summary>
+    public int AddStarterConnections()
+    {
+        int added = 0;
+        bool Has(Func<Profile, bool> same) => Profiles.Any(same);
+        void Put(Profile p) { Add(p); added++; }
+        if (!Has(p => p.Type == "Shell" && Str(p, "shell", "commandLine").Length == 0))
+        {
+            var shell = Profile.Create("Local shell", "Shell");
+            shell.Folder = "Local";
+            Put(shell);
+        }
+        // Windows PowerShell is part of Windows; here PowerShell is offered when it is installed.
+        if (Sessions.SessionFactory.FindProgram("pwsh") != null && !Has(p => p.Type == "Shell" && Str(p, "shell", "commandLine").StartsWith("pwsh", StringComparison.Ordinal)))
+        {
+            var shell = Profile.Create("PowerShell", "Shell");
+            shell.Folder = "Local";
+            shell.Section("shell")["commandLine"] = "pwsh -NoLogo";
+            Put(shell);
+        }
+        if (!Has(p => p.Type == "Serial" && Str(p, "serial", "portName") == Sessions.SessionFactory.AutoPort))
+        {
+            var serial = Profile.Create("Serial console", "Serial");
+            serial.Folder = "Serial";
+            serial.Section("serial")["portName"] = Sessions.SessionFactory.AutoPort;
+            Put(serial);
+        }
+        return added;
+
+        static string Str(Profile p, string section, string key) => Profile.Str(p.Section(section), key).Trim();
     }
 
     private static JsonObject NewRoot() => new()
@@ -552,6 +592,21 @@ public sealed class ProfileStore
         return list;
     }
 
+    /// <summary>A separator line in a folder ("" the top level); SessionMoves gives it its place.</summary>
+    public JsonObject AddSeparator(string folder, string label = "")
+    {
+        var line = new JsonObject { ["id"] = Guid.NewGuid().ToString("N"), ["folder"] = folder, ["order"] = null, ["label"] = label };
+        RootArray("separators").Add(line);
+        return line;
+    }
+
+    public void RemoveSeparator(string id)
+    {
+        var arr = RootArray("separators");
+        for (int i = arr.Count - 1; i >= 0; i--)
+            if (arr[i] is JsonObject o && Profile.Str(o, "id") == id) arr.RemoveAt(i);
+    }
+
     public IEnumerable<string> Folders()
     {
         var set = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -674,7 +729,7 @@ public sealed class Profile
     {
         "SSH" => (Str(Section("ssh"), "user") is { Length: > 0 } u ? u + "@" : "") + Str(Section("ssh"), "host") + PortSuffix(Int(Section("ssh"), "port", 22), 22),
         "Telnet" => "telnet " + Str(Section("telnet"), "host") + PortSuffix(Int(Section("telnet"), "port", 23), 23),
-        "Serial" => Str(Section("serial"), "portName") + " @ " + Int(Section("serial"), "baudRate", 9600),
+        "Serial" => PortText(Str(Section("serial"), "portName")) + " @ " + Int(Section("serial"), "baudRate", 9600),
         _ => "local shell",
     };
 
@@ -684,10 +739,13 @@ public sealed class Profile
     {
         "SSH" => (Str(Section("ssh"), "user") is { Length: > 0 } u ? u + "@" : "") + Str(Section("ssh"), "host") + PortSuffix(Int(Section("ssh"), "port", 22), 22),
         "Telnet" => Str(Section("telnet"), "host") + PortSuffix(Int(Section("telnet"), "port", 23), 23),
-        "Serial" => Str(Section("serial"), "portName") + " @ " + Int(Section("serial"), "baudRate", 9600),
+        "Serial" => PortText(Str(Section("serial"), "portName")) + " @ " + Int(Section("serial"), "baudRate", 9600),
         "Shell" => Str(Section("shell"), "commandLine"),
         _ => "",
     };
+
+    /// <summary>A serial port as it is shown (Get-PSTermPortText).</summary>
+    private static string PortText(string port) => port == Sessions.SessionFactory.AutoPort ? Sessions.SessionFactory.AutoPortText : port;
 
     private static string PortSuffix(int port, int standard) => port > 0 && port != standard ? ":" + port : "";
 

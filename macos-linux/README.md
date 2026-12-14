@@ -23,8 +23,20 @@ What is specific to the Mac and Linux lives here:
 | `PSTerm.Desktop/PowerShell/MacHost.ps1` | Laid over PSTerm's PowerShell in the app: connections through the app's own SSH, Telnet and serial code, passwords from the Keychain or keyring. |
 | `PSTerm.Desktop/Native/psterm_pty.c` | Pseudo-terminal helper (fork, controlling terminal, exec) used to run `ssh` and the login shell. |
 | `CoreCheck/` | Build check only: all of `src/Core`, WinForms included, against Windows references under C# 5. |
-| `build-app.sh` | Makes `dist/PSTerm.app` (run on a Mac). |
-| `build-linux.sh` | Makes `dist/PSTerm-linux-<arch>.tar.gz` (run on Linux). |
+| `build-app.sh` | Makes `dist/PSTerm.app` and its release zip (run on a Mac). |
+| `build-linux.sh` | Makes `dist/PSTerm-<version>-linux-<arch>.tar.gz` (run on Linux). |
+
+## Install from a release
+
+The [releases](https://github.com/UnsilentMarLo/PSTerm/releases) made after version 2.6.0 carry packages
+for the Mac and Linux, each listed in `SHA256SUMS`.
+
+**Mac:** unzip `PSTerm-<version>-macos-arm64.zip` (Apple Silicon) or `-x64.zip` (Intel) and move
+`PSTerm.app` to *Applications*. The app is not notarized, so at the first start macOS stops it: allow it
+under *System Settings > Privacy & Security > Open Anyway*.
+
+**Linux:** unpack `PSTerm-<version>-linux-x64.tar.gz` where your user may write (so that it can update
+itself), run `PSTerm` in it, and `install-menu-entry.sh` once.
 
 ## Build and run
 
@@ -35,6 +47,8 @@ macos-linux/build-app.sh
 open macos-linux/dist/PSTerm.app
 ```
 
+This also makes `dist/PSTerm-<version>-macos-<arch>.zip`, the file a release carries.
+
 **Linux:** needs the .NET 10 SDK and a C compiler (`build-essential` or equivalent). Unpack the
 archive anywhere, run `PSTerm` in it, and `install-menu-entry.sh` once to add it to the application menu.
 
@@ -44,7 +58,8 @@ macos-linux/build-linux.sh
 
 For development, `dotnet run --project macos-linux/PSTerm.Desktop`.
 
-GitHub Actions builds both on every push (`macos` and `linux` jobs) and keeps the results as artifacts.
+GitHub Actions builds both on every push (`macos` and `linux` jobs) and keeps the results as artifacts;
+a version tag puts the packages on the release (see `docs/RELEASING.md`). The version is the one in `src/version.txt`.
 
 ## Where things are kept
 
@@ -98,7 +113,8 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
   inside a sorted folder switches it to *By hand*; *Sort* on a folder's menu sorts it again. Folders can
   be renamed, and a connection has *Move to folder*. The order is stored as on Windows. *Sort* orders a
   folder by name, host name, IP address, type, or by hand; *By IP address* looks up connections entered by
-  name. A separator line is renamed from its menu (or F2); new ones are made on Windows.
+  name. A separator line is added with *Add separator below* (or *Add separator* on the empty part of the
+  list), renamed from its menu (or F2) and removed from its menu (or with Delete).
 - *Scan network for SSH...* (the empty part of the session list, a folder's menu, *Import*): looks for SSH
   servers in an address range, shows each one's name in DNS and its greeting, and adds the ticked ones to a
   folder. It connects and reads the greeting; nothing is logged in to. Only scan networks you are allowed to.
@@ -165,9 +181,17 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
   (a folder per project and site; importing again brings the connections up to date, keeps what was
   changed here and marks devices no longer listed). The token and key can be remembered with the
   passwords, never in the connection file.
-- The update check: once a day (Settings > General), or *Help > Check for Updates...*. A newer release
-  shows an *Update* button beside Menu with what is new and its page. The releases carry the Windows
-  package, so the Mac build does not replace itself. Only the request itself is sent.
+- Updates: once a day (Settings > General), or *Help > Check for Updates...*. A newer release shows an
+  *Update* button beside Menu with what is new. *Install and restart* downloads the package for this
+  computer, checks it against the release's `SHA256SUMS` (and, on the Mac, its signature), puts it in
+  place of the running program and starts it again; open connections are asked about first. Connections,
+  settings and logs are not touched. A copy built from source does not replace itself. Only the requests
+  themselves are sent.
+- A new list starts with a local shell (folder *Local*; PowerShell too, when `pwsh` is installed) and a
+  serial console on the first available port (folder *Serial*). *Add default connections* (the empty part
+  of the session list) adds whichever are missing to a list you already have.
+- *Connect as* (a connection's menu): another saved credential or user name, just this once. *Check name
+  in DNS* (a connection or a folder): names and addresses that are out of step with DNS, to apply or not.
 - VoiceOver (and Orca on Linux): the drawn toolbar, tabs, session list and terminal are described as
   a toolbar, a tab list, a tree and a text area, with names, states and their buttons pressable; the
   terminal reads out the text on its screen. Every field and button has a name.

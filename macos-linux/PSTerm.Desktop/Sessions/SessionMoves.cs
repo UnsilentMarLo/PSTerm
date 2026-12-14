@@ -122,6 +122,19 @@ public static class SessionMoves
         return true;
     }
 
+    /// <summary>Add a separator line to a folder, below the entry given (or at the end). Returns its id
+    /// (Add-PSTermSeparator).</summary>
+    public static string AddSeparator(ProfileStore store, string path, char afterKind = '\0', string afterValue = "", string label = "")
+    {
+        var entries = FolderEntries(store, path);
+        var line = store.AddSeparator(path, label);
+        string id = Profile.Str(line, "id");
+        int at = entries.FindIndex(e => e.Kind == afterKind && e.Value == afterValue);
+        entries.Insert(at < 0 ? entries.Count : at + 1, new SessionTreeModel.Entry { Kind = 's', Value = id, Object = line, Name = label });
+        SetOrder(store, entries);
+        return id;
+    }
+
     /// <summary>
     /// Move an entry one place up (-1) or down (1) in its folder (Alt+Up / Alt+Down). Returns "moved", "manual"
     /// (moved, and the folder now keeps the order arranged by hand) or "" (nothing to move past).

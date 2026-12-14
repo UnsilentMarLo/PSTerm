@@ -1,7 +1,7 @@
 # Making a release
 
 The version is one line in `src\version.txt` (for example `2.0.0`). The build, the About box, the installation check
-(`PSTerm.ps1 -NoWindow`) and the release workflow all read it.
+(`PSTerm.ps1 -NoWindow`), the macOS and Linux app and the release workflow all read it.
 
 ## Steps
 
@@ -16,9 +16,16 @@ The version is one line in `src\version.txt` (for example `2.0.0`). The build, t
    git push origin v2.0.0
    ```
 5. `.github\workflows\release.yml` then checks that the tag equals `src\version.txt` and that the notes file is there,
-   runs the tests on both PowerShell editions, builds the package (`build\Build.ps1 -Zip`), writes `SHA256SUMS`, and
-   creates a GitHub Release with the notes, `PSTerm-<version>.zip` and the checksum file. If one of the checks fails it
-   stops before building.
+   builds the macOS packages (Apple Silicon and Intel) and the Linux package (x64), runs the tests on both PowerShell
+   editions, builds the Windows package (`build\Build.ps1 -Zip`), writes one `SHA256SUMS` over all of them, and creates
+   a GitHub Release with the notes and these files:
+
+   - `PSTerm-<version>.zip` (Windows)
+   - `PSTerm-<version>-macos-arm64.zip` and `PSTerm-<version>-macos-x64.zip`
+   - `PSTerm-<version>-linux-x64.tar.gz`
+   - `SHA256SUMS`
+
+   The release is published once, with everything. If a check or one of the builds fails, nothing is published.
 
 The workflow that runs is the one in the tagged commit. A release that is already published keeps its text: change that
 on its page on GitHub.
@@ -28,8 +35,14 @@ By hand, the same thing is `.\build\Build.ps1 -Zip` (the package is `dist\PSTerm
 ## Installed copies see it
 
 PSTerm asks GitHub for the **latest published release** (not a draft or pre-release) and offers it when its number is
-higher than `src\version.txt`. It installs only from `PSTerm-<version>.zip` checked against `SHA256SUMS`, so keep
-those two names. Until a first release exists, nobody is offered anything.
+higher than its own. It installs only from the package of its system (the names above) checked against `SHA256SUMS`, so
+keep those names. Until a first release exists, nobody is offered anything.
+
+## macOS: not notarized
+
+The Mac app is signed ad hoc only. A copy downloaded with a browser is stopped by macOS at its first start: the user
+allows it once under *System Settings > Privacy & Security > Open Anyway*. Updates installed by PSTerm itself are not
+stopped. Removing that first prompt needs an Apple Developer ID: sign with it and notarize in the `macos` job.
 
 ## What a user does with the zip
 
