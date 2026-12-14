@@ -100,6 +100,7 @@ public sealed class TerminalView : Control, ITerminalSink
 
         _term.Respond += s => { if (Reply != null) Reply(s); else Input?.Invoke(s); };
         _term.Bell += () => Dispatcher.UIThread.Post(() => BellRang?.Invoke());
+        TellColours();
         _lastScrolledLines = _term.Screen.ScrolledLines;
     }
 
@@ -151,7 +152,15 @@ public sealed class TerminalView : Control, ITerminalSink
     public int Columns { get { lock (_sync) return _term.Cols; } }
     public int Rows { get { lock (_sync) return _term.Rows; } }
     public double FontSize => _fontSize;
-    public TerminalPalette Palette { get => _palette; set { _palette = value ?? new TerminalPalette(); _brushes.Clear(); InvalidateVisual(); } }
+    public TerminalPalette Palette { get => _palette; set { _palette = value ?? new TerminalPalette(); _brushes.Clear(); TellColours(); InvalidateVisual(); } }
+
+    // A program that asks for the colours decides by them whether to draw for a dark or a light screen.
+    private void TellColours()
+    {
+        if (_term == null) return;
+        _term.ForegroundRgb = _palette.Foreground.ToArgb() & 0xFFFFFF;
+        _term.BackgroundRgb = _palette.Background.ToArgb() & 0xFFFFFF;
+    }
 
     // =====================================================================
     // Output: called on the session's reader thread
@@ -868,7 +877,7 @@ public sealed class TerminalView : Control, ITerminalSink
             int button = lines > 0 ? 64 : 65;
             for (int i = 0; i < Math.Min(Math.Abs(lines), 5); i++) ReportMouse(button, true, e.GetPosition(this), e.KeyModifiers);
         }
-        else if (alt)
+        else if (alt && _term.AlternateScroll)
         {
             // A full-screen program (less, vi, a pager) gets arrow keys, as in Terminal.app.
             TermKey key = lines > 0 ? TermKey.Up : TermKey.Down;

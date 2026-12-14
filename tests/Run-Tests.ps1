@@ -579,6 +579,41 @@ Test-Case 'commands: found from the lines Enter was pressed on, pasted ones too,
     Assert-Equal 4 $c.Count 'after a resize'
     Assert-Equal $at $c[0].When
 }
+Test-Case 'the cursor stays on its line when the window is made shorter and taller again' {
+    $t = New-Term -Cols 40 -Rows 24 -Scrollback 100
+    Write-Term $t ((1..20 | ForEach-Object { "line $_" }) -join "`r`n")
+    foreach ($rows in 10, 30, 8, 24) {
+        $t.Resize(40, $rows)
+        Assert-Equal 'line 20' $t.Screen.GetLineText($t.Screen.HistoryCount + $t.CursorY) "at $rows rows"
+    }
+}
+Test-Case 'a full-screen program that ends after a resize leaves the cursor where it was' {
+    $t = New-Term -Cols 40 -Rows 24 -Scrollback 100
+    Write-Term $t ((1..20 | ForEach-Object { "line $_" }) -join "`r`n")
+    Write-Term $t "$([char]27)[?1049h"
+    $t.Resize(40, 10)
+    Write-Term $t "$([char]27)[?1049l"
+    Assert-Equal 'line 20' $t.Screen.GetLineText($t.Screen.HistoryCount + $t.CursorY)
+}
+Test-Case 'repeat, relative moves, wide symbols, combining accents and the colour reports' {
+    $e = [char]27
+    $t = New-Term -Cols 20 -Rows 5 -Scrollback 10
+    Write-Term $t "-$e[9b|$e[2a.$e[e_"
+    Assert-Equal '----------|  .' $t.Screen.GetLineText(0)
+    Assert-Equal '              _' $t.Screen.GetLineText(1)
+    $t = New-Term -Cols 20 -Rows 5 -Scrollback 10
+    Write-Term $t "$([char]0x2705)a$([char]0x274C)b$([char]0x26A0)c"
+    Assert-Equal 8 $t.CursorX 'check mark and cross take two cells, the plain warning sign one'
+    $t = New-Term -Cols 4 -Rows 5 -Scrollback 10
+    Write-Term $t "abce$([char]0x0301)"
+    Assert-Equal "abc$([char]0x00E9)" $t.Screen.GetLineText(0) 'the accent on the last column'
+    $t = New-Term -Cols 20 -Rows 5 -Scrollback 10
+    $t.BackgroundRgb = 0x1E2A3B
+    $seen = New-Object System.Collections.Generic.List[string]
+    $t.add_Respond([Action[string]] { param($s) $seen.Add($s) }.GetNewClosure())
+    Write-Term $t "$e]11;?$([char]7)"
+    Assert-Equal "$e]11;rgb:1e1e/2a2a/3b3b$e\" ($seen -join '')
+}
 Test-Case 'ED 3 clears the scrollback' {
     $t = New-Term -Cols 10 -Rows 3 -Scrollback 50
     for ($i = 0; $i -lt 10; $i++) { Write-Term $t "l$i`r`n" }

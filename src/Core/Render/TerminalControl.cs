@@ -62,6 +62,14 @@ namespace PSTerm.Render
         public TerminalResizeEventArgs(int cols, int rows) { Cols = cols; Rows = rows; }
     }
 
+    public sealed class TerminalLinkEventArgs : EventArgs
+    {
+        public TerminalLinkEventArgs(string url, string shown) { Url = url; Shown = shown; }
+        public string Url { get; private set; }
+        /// <summary>The text that was clicked.</summary>
+        public string Shown { get; private set; }
+    }
+
     public class TerminalInputEventArgs : EventArgs
     {
         public string Text;
@@ -398,6 +406,7 @@ namespace PSTerm.Render
             {
                 if (value == null) return;
                 _palette = value;
+                TellColours();
                 BackColor = _palette.Background;
                 if (_scrollBar != null) _scrollBar.ApplyTheme(BuildScrollBarTheme());
                 DisposeCaches();
@@ -608,7 +617,16 @@ namespace PSTerm.Render
         {
             term.Respond += OnTerminalRespond;
             term.Bell += OnTerminalBell;
+            TellColours();
             term.TitleChanged += OnTerminalTitle;
+        }
+
+        // A program that asks for the colours decides by them whether to draw for a dark or a light screen.
+        private void TellColours()
+        {
+            if (_term == null || _palette == null) return;
+            _term.ForegroundRgb = _palette.Foreground.ToArgb() & 0xFFFFFF;
+            _term.BackgroundRgb = _palette.Background.ToArgb() & 0xFFFFFF;
         }
 
         private void OnTerminalRespond(string s)
@@ -989,6 +1007,26 @@ namespace PSTerm.Render
 
             int lines = SystemInformation.MouseWheelScrollLines;
             if (lines <= 0) lines = 3;
+
+            // A full-screen program (less, man) has no scrollback; the wheel moves in it with the arrow keys.
+            bool arrows, appCursor, appKeypad;
+            lock (_sync)
+            {
+                arrows = _term.IsAlternateScreen && _term.AlternateScroll;
+                appCursor = _term.ApplicationCursorKeys;
+                appKeypad = _term.ApplicationKeypad;
+            }
+            if (arrows)
+            {
+                string one = _keys.Encode(e.Delta > 0 ? TermKey.Up : TermKey.Down, '\0', TermModifiers.None, appCursor, appKeypad);
+                if (!string.IsNullOrEmpty(one))
+                {
+                    StringBuilder all = new StringBuilder();
+                    for (int i = 0; i < Math.Min(lines, 20); i++) all.Append(one);
+                    RaiseInput(all.ToString());
+                }
+                return;
+            }
             ScrollLines(e.Delta > 0 ? lines : -lines);
         }
 
@@ -1853,6 +1891,19 @@ namespace PSTerm.Render
                 return;
             }
 
+            // Ctrl + click opens the link under the pointer.
+            if (e.Button == MouseButtons.Left && (Control.ModifierKeys & System.Windows.Forms.Keys.Control) != 0)
+            {
+                string shown;
+                string url = LinkAt(e.Location, out shown);
+                if (url != null)
+                {
+                    EventHandler<TerminalLinkEventArgs> clicked = LinkClicked;
+                    if (clicked != null) clicked(this, new TerminalLinkEventArgs(url, shown));
+                    return;
+                }
+            }
+
             if (e.Button == MouseButtons.Middle)
             {
                 PasteClipboard();
@@ -1908,6 +1959,7 @@ namespace PSTerm.Render
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (e.Button == MouseButtons.None) HoverLink(e.Location);
 
             if (!_selecting)
             {
@@ -1981,6 +2033,108 @@ namespace PSTerm.Render
 
         /// <summary>Raised for a right click when RightClick is Menu.</summary>
         public event EventHandler<MouseEventArgs> MenuRequested;
+
+        // =====================================================================
+        // Links
+        // =====================================================================
+
+        /// <summary>Ctrl + click on a link.</summary>
+        public event EventHandler<TerminalLinkEventArgs> LinkClicked;
+        /// <summary>The pointer is over a link with Ctrl held (Url), or has left it (null).</summary>
+        public event EventHandler<TerminalLinkEventArgs> LinkHovered;
+        private string _hoverLink;
+
+        private static readonly System.Text.RegularExpressions.Regex WebAddress = new System.Text.RegularExpressions.Regex(
+            @"https?://[^\s<>""'`|]+", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// The web address at a point: one a program marked as a link, or one written out in the text.
+        /// Only http and https are ever returned - what a device prints must not start anything else.
+        /// <paramref name="shown"/> is the text on the screen, which for a marked link need not be the address.
+        /// </summary>
+        public string LinkAt(Point location, out string shown)
+        {
+            shown = null;
+            int col, row;
+            if (!TryHitTest(location, out col, out row)) return null;
+            lock (_sync)
+            {
+                ScreenBuffer screen = _term.Screen;
+                int abs = AbsRowFor(row);
+                if (abs < 0 || abs >= screen.TotalLines) return null;
+                Line line = screen.GetAbsolute(abs);
+                if (col >= line.Cells.Length) return null;
+
+                ushort id = line.Cells[col].LinkId;
+                if (id != 0)
+                {
+                    string uri = _term.GetLink(id);
+                    if (uri == null || !IsWebAddress(uri)) return null;
+                    int from = col, to = col + 1;
+                    while (from > 0 && line.Cells[from - 1].LinkId == id) from--;
+                    while (to < line.Cells.Length && line.Cells[to].LinkId == id) to++;
+                    shown = screen.GetText(abs, from, abs, to, false);
+                    return uri;
+                }
+
+                // An address written out, which may run over a wrapped line.
+                int first = abs, last = abs;
+                while (first > 0 && abs - first < 8 && screen.GetAbsolute(first - 1).Wrapped) first--;
+                while (last < screen.TotalLines - 1 && last - abs < 8 && screen.GetAbsolute(last).Wrapped) last++;
+                StringBuilder text = new StringBuilder();
+                int at = -1;
+                for (int i = first; i <= last; i++)
+                {
+                    Line part = screen.GetAbsolute(i);
+                    int limit = i < last ? part.WrapLength : part.TrimmedLength();
+                    for (int c = 0; c < limit; c++)
+                    {
+                        if (i == abs && c == col) at = text.Length;
+                        if ((part.Cells[c].Flags & CellFlags.WideTrail) == 0) text.Append(part.Cells[c].Ch == '\0' ? ' ' : part.Cells[c].Ch);
+                    }
+                }
+                if (at < 0) return null;
+                foreach (System.Text.RegularExpressions.Match m in WebAddress.Matches(text.ToString()))
+                {
+                    // Punctuation that ends a sentence or closes a bracket is not part of the address.
+                    string url = TrimAddress(m.Value);
+                    if (at >= m.Index && at < m.Index + url.Length && IsWebAddress(url)) { shown = url; return url; }
+                }
+            }
+            return null;
+        }
+
+        // Punctuation after an address ends the sentence; a bracket ends it only when the address did not open it.
+        private static string TrimAddress(string url)
+        {
+            while (url.Length > 0)
+            {
+                char last = url[url.Length - 1];
+                bool drop = ".,;:!?".IndexOf(last) >= 0;
+                int pair = ")]}".IndexOf(last);
+                if (pair >= 0) drop = url.Split("([{"[pair]).Length < url.Split(last).Length;
+                if (!drop) break;
+                url = url.Substring(0, url.Length - 1);
+            }
+            return url;
+        }
+
+        private static bool IsWebAddress(string url)
+        {
+            Uri parsed;
+            return Uri.TryCreate(url, UriKind.Absolute, out parsed) && (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps);
+        }
+
+        private void HoverLink(Point location)
+        {
+            string url = null, shown = null;
+            if ((Control.ModifierKeys & System.Windows.Forms.Keys.Control) != 0) url = LinkAt(location, out shown);
+            if (url == _hoverLink) return;
+            _hoverLink = url;
+            Cursor = url == null ? Cursors.IBeam : Cursors.Hand;
+            EventHandler<TerminalLinkEventArgs> h = LinkHovered;
+            if (h != null) h(this, new TerminalLinkEventArgs(url, shown));
+        }
 
         /// <summary>Characters treated as part of a word for double-click selection.</summary>
         public string WordCharacters = "_-.:/\\~?=&%+@#";

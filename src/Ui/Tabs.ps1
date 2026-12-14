@@ -216,6 +216,42 @@ function Get-PSTermLogEntries {
 }
 
 # =============================================================================
+# Links and the bell
+# =============================================================================
+
+function Open-PSTermTerminalLink {
+    <#
+        Open a web address from the terminal. A link a device or program marked can read as something
+        else than where it goes, so then the address is shown and asked about first.
+        -Start is what opens it (tests).
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Url, [string]$Shown, [scriptblock]$Start = { param($address) Start-Process $address })
+
+    if ($Url -notmatch '^(?i)https?://') { return }
+    if ($Shown -and $Shown.Trim() -ne $Url) {
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Open link' -Buttons YesNo -YesText 'Open' -NoText 'Cancel' `
+            -Message "This link goes to:`r`n`r`n$Url`r`n`r`nOpen it in the browser?"
+        if ($answer -ne 'Yes') { return }
+    }
+    try { & $Start $Url; Set-PSTermStatusMessage -State $State -Message "Opened $Url" }
+    catch { Set-PSTermStatusMessage -State $State -Message "The link could not be opened: $($_.Exception.Message)" -Level Warning }
+}
+
+function Invoke-PSTermBell {
+    <# A device rang: say which tab, mark it when it is not the one in front, and flash the taskbar when PSTerm is not. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    if (-not $State.Tabs.Contains($Tab)) { return }
+    if (-not [object]::ReferenceEquals((Get-PSTermActiveTab -State $State), $Tab)) {
+        $Tab.Item.Activity = $true
+        $State.TabStrip.Invalidate()
+        Update-PSTermWindowTitle -State $State
+    }
+    Set-PSTermStatusMessage -State $State -Message "Bell: $($Tab.Item.Title)"
+    if ($State.Form.IsHandleCreated -and -not $State.Form.ContainsFocus) { [PSTerm.Render.TaskbarFlash]::Flash($State.Form.Handle) }
+}
+
+# =============================================================================
 # Commands in the scrollback
 # =============================================================================
 

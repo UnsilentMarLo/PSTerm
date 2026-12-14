@@ -1431,6 +1431,32 @@ try {
         }
         finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
     }
+    Test-Case 'links are found only for web addresses, a marked one is asked about, and the bell marks a tab behind' {
+        $shell = { param($name) $p = New-PSTermProfile -Name $name -Type 'Shell'; $p.shell.commandLine = 'cmd.exe'; [void](Set-PSTermProfile -Store $state.Store -Profile $p); $p }
+        $a = New-PSTermSessionTab -State $state -Profile (& $shell 'linkme')
+        $b = New-PSTermSessionTab -State $state -Profile (& $shell 'front')
+        try {
+            Pump 1000
+            Invoke-PSTermBell -State $state -Tab $a
+            Assert-True ($a.Item.Activity -and $state.StatusLeft.Text -eq 'Bell: linkme') $state.StatusLeft.Text
+            $state.TabStrip.SelectedIndex = $state.TabStrip.IndexOf($a.Item); Pump 200
+            $e = [char]27
+            $a.Control.Feed("$e[2J$e[Hsee https://example.com/a(1).`r`n$e]8;;file:///c:/x$e\file$e]8;;$e\ and $e]8;;https://example.org/y$e\docs$e]8;;$e\")
+            Pump 200
+            $cell = { param($col, $row) New-Object System.Drawing.Point([int](($col + 0.5) * $a.Control.CellWidth), [int](($row + 0.5) * $a.Control.CellHeight)) }
+            $shown = ''
+            Assert-Equal 'https://example.com/a(1)' $a.Control.LinkAt((& $cell 8 0), [ref]$shown) 'the written address'
+            Assert-True ($null -eq $a.Control.LinkAt((& $cell 1 1), [ref]$shown)) 'a file: link was offered'
+            Assert-Equal 'https://example.org/y' $a.Control.LinkAt((& $cell 10 1), [ref]$shown)
+            Assert-Equal 'docs' $shown
+            $opened = New-Object System.Collections.ArrayList
+            $start = { param($u) [void]$opened.Add($u) }.GetNewClosure()
+            Open-PSTermTerminalLink -State $state -Url 'https://example.com/x' -Shown 'https://example.com/x' -Start $start
+            Open-PSTermTerminalLink -State $state -Url 'file:///c:/windows' -Start $start
+            Assert-Equal 'https://example.com/x' ($opened -join '|')
+        }
+        finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
+    }
     Test-Case 'a narrow window moves the toolbar buttons that do not fit into a More menu instead of cutting them off' {
         $oldWidth = $form.Width
         try {

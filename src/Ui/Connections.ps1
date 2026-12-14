@@ -220,6 +220,17 @@ function New-PSTermSessionTab {
         Update-PSTermStatus -State $State
     }.GetNewClosure())
 
+    $terminal.Add_LinkHovered({
+        param($sender, $e)
+        if ($e.Url) { Set-PSTermStatusMessage -State $State -Message "Ctrl+click opens $($e.Url)" }
+        elseif ($State.StatusLeft.Text -like 'Ctrl+click opens *') { Set-PSTermStatusMessage -State $State -Message '' }
+    }.GetNewClosure())
+    $terminal.Add_LinkClicked({
+        param($sender, $e)
+        Open-PSTermTerminalLink -State $State -Url $e.Url -Shown $e.Shown
+    }.GetNewClosure())
+    $terminal.Add_BellRang({ Invoke-PSTermBell -State $State -Tab $tab }.GetNewClosure())
+
     Start-PSTermConnection -State $State -Tab $tab
 
     Update-PSTermPortMarks -State $State
