@@ -1217,6 +1217,7 @@ namespace PSTerm.Render
 
                 int historyCount = _term.IsAlternateScreen ? 0 : _term.Primary.HistoryCount;
                 int topAbs = historyCount + 0 - _scrollOffset;
+                FindSelectedNeedle();
 
                 if (full)
                     g.FillRectangle(GetBrush(_palette.Background), 0, 0, _backWidth, _backHeight);
@@ -1267,6 +1268,129 @@ namespace PSTerm.Render
         private char[] _rowChars = new char[0];
 
         /// <summary>The highlight rules in use (null or empty for none). Painted over the text, never stored in it.</summary>
+        // Curly quotes, long dashes, non-breaking and invisible spaces: worth a question even in one line.
+        private static readonly System.Text.RegularExpressions.Regex OddCharacters = new System.Text.RegularExpressions.Regex(
+            "[\\u2018\\u2019\\u201A\\u201C\\u201D\\u201E\\u2013\\u2014\\u2212\\u00A0\\u202F\\u2007\\u200B-\\u200F\\u2060\\u00AD\\uFEFF\\u202A-\\u202E\\u2066-\\u2069]");
+
+        // =====================================================================
+        // Line times, and the other places the selected text is
+        // =====================================================================
+
+        private bool _showLineTimes;
+        /// <summary>Show when each line arrived, at its right end where the line leaves room.</summary>
+        public bool ShowLineTimes
+        {
+            get { return _showLineTimes; }
+            set { if (_showLineTimes == value) return; _showLineTimes = value; InvalidateAll(); }
+        }
+
+        private void RenderLineTime(Graphics g, int row, int abs, Line line, int cols)
+        {
+            if (!_showLineTimes || line.Time == 0 || _term.IsAlternateScreen || cols < 20) return;
+            // Said once per second of output, not on every line of a long listing.
+            if (row > 0 && abs > 0)
+            {
+                Line above = _term.Screen.GetAbsolute(abs - 1);
+                if (above.Time != 0 && above.Time / TimeSpan.TicksPerSecond == line.Time / TimeSpan.TicksPerSecond) return;
+            }
+            const int width = 9;      // a blank and HH:mm:ss
+            for (int c = cols - width; c < cols; c++)
+                if (c < line.Cells.Length && (line.Cells[c].Ch != ' ' || !line.Cells[c].Bg.Equals(Cell.Empty.Bg))) return;
+            string time = new DateTime(line.Time).ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+            Color fore = _palette.Foreground, back = _palette.Background;
+            Color faint = Color.FromArgb((fore.R + back.R) / 2, (fore.G + back.G) / 2, (fore.B + back.B) / 2);
+            TextRun run = new TextRun();
+            run.X = (cols - time.Length) * _cellWidth;
+            run.Y = row * _cellHeight + _baselineOffset;
+            run.Text = time;
+            run.Dx = new int[time.Length];
+            for (int i = 0; i < time.Length; i++) run.Dx[i] = _cellWidth;
+            run.Font = _font;
+            run.Colour = faint;
+            _pendingText.Add(run);
+        }
+
+        // What is selected, when it is something that could be looked for: a word or a few on one line.
+        private string _selectedNeedle;
+        private int[] _selectedSpots;
+
+        private void FindSelectedNeedle()
+        {
+            _selectedNeedle = null;
+            if (!_hasSelection || _selAnchorKey != _selEndKey) return;
+            string text = GetSelectedText();
+            if (text == null) return;
+            text = text.Trim();
+            if (text.Length >= 2 && text.Length <= 100 && text.IndexOf('\n') < 0) _selectedNeedle = text;
+        }
+
+        private void MapSelectedNeedle(Line line, int cols)
+        {
+            _selectedSpots = null;
+            if (_selectedNeedle == null) return;
+            StringBuilder text = new StringBuilder(cols);
+            for (int i = 0; i < cols && i < line.Cells.Length; i++)
+            {
+                char ch = line.Cells[i].Ch;
+                text.Append(ch == '\0' ? ' ' : ch);
+            }
+            string all = text.ToString();
+            int at = all.IndexOf(_selectedNeedle, StringComparison.Ordinal);
+            if (at < 0) return;
+            _selectedSpots = new int[cols];
+            while (at >= 0)
+            {
+                for (int i = at; i < at + _selectedNeedle.Length && i < cols; i++) _selectedSpots[i] = 1;
+                at = all.IndexOf(_selectedNeedle, at + _selectedNeedle.Length, StringComparison.Ordinal);
+            }
+        }
+
+        // =====================================================================
+        // Waiting for text
+        // =====================================================================
+
+        /// <summary>Where the cursor is, as a line that stays the same when history is dropped, and its column.</summary>
+        public void GetCursorMark(out long line, out int column)
+        {
+            lock (_sync) { line = _term.Screen.ScrolledLines + _term.CursorY; column = _term.CursorX; }
+        }
+
+        /// <summary>
+        /// Whether the text has appeared since that mark, in any case of letters. Lines a command was typed
+        /// on do not count, so the command that names the text does not answer for the device.
+        /// </summary>
+        public bool PrintedSince(long line, int column, string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            lock (_sync)
+            {
+                if (_term.IsAlternateScreen) return false;
+                ScreenBuffer screen = _term.Screen;
+                long evicted = screen.ScrolledLines - screen.HistoryCount;
+                System.Collections.Generic.HashSet<long> typed = new System.Collections.Generic.HashSet<long>();
+                foreach (CommandEntry command in _term.Marks.Find(screen, evicted)) typed.Add(command.Abs);
+                int from = (int)Math.Max(0, line - evicted);
+                for (int abs = from; abs < screen.TotalLines; abs++)
+                {
+                    if (typed.Contains(abs)) continue;
+                    // A line that wrapped goes on in the next one.
+                    StringBuilder whole = new StringBuilder();
+                    int first = abs;
+                    while (true)
+                    {
+                        Line part = screen.GetAbsolute(abs);
+                        whole.Append(screen.GetLineText(abs));
+                        if (!part.Wrapped || abs + 1 >= screen.TotalLines) break;
+                        abs++;
+                    }
+                    string value = whole.ToString();
+                    if (first == from && line - evicted >= 0) value = value.Length > column ? value.Substring(column) : "";
+                    if (value.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                }
+            }
+            return false;
+        }
+
         public void SetHighlights(System.Collections.Generic.IList<HighlightRule> rules)
         {
             Highlighter h = (rules == null || rules.Count == 0) ? null : new Highlighter(rules);
@@ -1306,6 +1430,7 @@ namespace PSTerm.Render
 
             MapHighlights(line, cols);
             MapSearch(abs);
+            MapSelectedNeedle(line, cols);
 
             // Pass 1: backgrounds, merged into runs.
             int c = 0;
@@ -1386,6 +1511,7 @@ namespace PSTerm.Render
                 Array.Copy(dxBuf, dx, nDx);
                 DrawRun(g, run.ToString(), start, y, fore, font, styleFlags, c - start, dx);
             }
+            RenderLineTime(g, row, abs, line, cols);
         }
 
         private void DrawRun(Graphics g, string text, int startCol, int y, Color fore, Font font,
@@ -1470,6 +1596,14 @@ namespace PSTerm.Render
                     }
                     break;
                 }
+            }
+
+            if (_selectedSpots != null && col < _selectedSpots.Length && _selectedSpots[col] == 1)
+            {
+                // Weaker than the selection itself.
+                Color own = _palette.Background, mark = _palette.SelectionBackground;
+                back = Color.FromArgb((own.R + mark.R) / 2, (own.G + mark.G) / 2, (own.B + mark.B) / 2);
+                if (ContrastTooLow(fore, back)) fore = PickReadable(back);
             }
 
             if (_hasSelection && IsSelected(abs, col))
@@ -2297,7 +2431,7 @@ namespace PSTerm.Render
                 if (text[text.Length - 1] == '\r') lines--;
 
                 EventHandler<TerminalPasteEventArgs> confirm = PasteRequested;
-                if (lines > 1 && confirm != null)
+                if ((lines > 1 || OddCharacters.IsMatch(text)) && confirm != null)
                 {
                     TerminalPasteEventArgs args = new TerminalPasteEventArgs(text, lines);
                     confirm(this, args);

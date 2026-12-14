@@ -1401,6 +1401,14 @@ Test-Case 'a paste with a reload, an erase or a shutdown of a management interfa
     Assert-True ((Get-PSTermPasteWarning -Text $risky) -match 'line 5: reload') 'the warning does not name the line'
     Assert-Equal 0 @(Find-PSTermRiskyLine -Text '').Count
 }
+Test-Case 'a paste with curly quotes, a long dash or an invisible space is said so, ordinary text with umlauts is not' {
+    Assert-Equal '' (Get-PSTermPasteWarning -Text "description B$([char]0x00FC)ro`r`nno shutdown")
+    $text = "show run`r`ndescription $([char]0x201C)uplink$([char]0x201D)`r`nping 10.0.0.1$([char]0x200B)`r`nshow ip int $([char]0x2013) brief"
+    $odd = @(Find-PSTermOddCharacter -Text $text)
+    Assert-Equal '2,3,4' (($odd | ForEach-Object { $_.LineNumber }) -join ',')
+    $warning = Get-PSTermPasteWarning -Text ($text + "`r`nreload")
+    Assert-True ($warning -match 'line 5: reload' -and $warning -match 'line 2: curly quotes' -and $warning -match 'line 3: an invisible character') $warning
+}
 
 Test-Case 'snippet variables are found once, in order, and replaced as plain text' {
     $text = "hostname {{hostname}}`ninterface Vlan1`n ip address {{ address }} {{mask}}`n description {{hostname}} uplink"

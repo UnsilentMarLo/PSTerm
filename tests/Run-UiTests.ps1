@@ -1508,6 +1508,39 @@ try {
         }
         finally { Remove-Item -LiteralPath $file -Force }
     }
+    Test-Case 'tell me when a tab goes quiet or prints a text, and the typed command does not count' {
+        $prof = New-PSTermProfile -Name 'watched' -Type 'Shell'; $prof.shell.commandLine = 'cmd.exe /q /k prompt sw1#'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
+        $tab = New-PSTermSessionTab -State $state -Profile $prof
+        try {
+            Pump 1500
+            $tab.Session.Send("rem`r"); Pump 800
+            Set-PSTermTabWatch -State $state -Tab $tab -Kind text -Text 'ALL DONE'
+            $tab.Control.Feed("echo all done`r`n"); $tab.Control.Terminal.NoteCommandSent([DateTime]::Now)
+            Update-PSTermTabWatches -State $state
+            Assert-True ($null -ne $tab.Watch) 'the typed command answered'
+            $tab.Control.Feed("`r`nCopy complete, All Done.`r`nsw1#")
+            Update-PSTermTabWatches -State $state
+            Assert-True ($null -eq $tab.Watch) 'the text was not seen'
+            Assert-True ($state.StatusLeft.Text -match "printed 'ALL DONE'") $state.StatusLeft.Text
+
+            Set-PSTermTabWatch -State $state -Tab $tab -Kind quiet
+            $now = [DateTime]::Now
+            Update-PSTermTabWatches -State $state -Now $now.AddSeconds(60)
+            Assert-True ($null -ne $tab.Watch) 'quiet before anything was printed'
+            $tab.Control.Feed("!!!!!"); Update-PSTermTabWatches -State $state -Now $now
+            Update-PSTermTabWatches -State $state -Now $now.AddSeconds(5)
+            Assert-True ($null -ne $tab.Watch) 'too early'
+            Update-PSTermTabWatches -State $state -Now $now.AddSeconds(11)
+            Assert-True ($null -eq $tab.Watch -and $state.StatusLeft.Text -match 'gone quiet') $state.StatusLeft.Text
+
+            Switch-PSTermLineTimes -State $state
+            Assert-True $tab.Control.ShowLineTimes 'line times'
+            Switch-PSTermLineTimes -State $state
+            Assert-True (-not $tab.Control.ShowLineTimes) 'line times off'
+        }
+        finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
+    }
     Test-Case 'a narrow window moves the toolbar buttons that do not fit into a More menu instead of cutting them off' {
         $oldWidth = $form.Width
         try {

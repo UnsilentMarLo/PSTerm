@@ -18,6 +18,8 @@ namespace PSTerm.Vt
         /// <summary>The width the line wrapped at. A wrapped line can be made wider afterwards;
         /// what was added then is not part of the text.</summary>
         public int WrapAt;
+        /// <summary>When text was first put on the line (DateTime ticks), 0 for never.</summary>
+        public long Time;
 
         /// <summary>How many cells of a wrapped line belong to the text, trailing blanks included.</summary>
         public int WrapLength { get { return WrapAt > 0 && WrapAt <= Cells.Length ? WrapAt : Cells.Length; } }
@@ -33,12 +35,14 @@ namespace PSTerm.Vt
         {
             for (int i = 0; i < Cells.Length; i++) Cells[i] = fill;
             Wrapped = false;
+            Time = 0;
         }
 
         public void Fill(int from, int toExclusive, Cell fill)
         {
             if (from < 0) from = 0;
             if (toExclusive > Cells.Length) toExclusive = Cells.Length;
+            if (from == 0 && toExclusive == Cells.Length) Time = 0;
             for (int i = from; i < toExclusive; i++) Cells[i] = fill;
         }
 

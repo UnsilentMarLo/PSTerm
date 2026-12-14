@@ -315,6 +315,7 @@ namespace PSTerm.Vt
             }
 
             Line row = _active.EditRow(_active.CursorY);
+            if (row.Time == 0 && glyph != ' ') row.Time = DateTime.Now.Ticks;
 
             if (InsertMode)
             {

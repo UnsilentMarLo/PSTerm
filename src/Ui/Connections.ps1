@@ -144,6 +144,8 @@ function New-PSTermSessionTab {
         AutoPort    = $false
         # A line speed chosen on the tab; 0 takes the connection's.
         BaudRate    = 0
+        # "Tell me when it goes quiet / prints ...": what is waited for, or nothing.
+        Watch       = $null
         WaitingForPort = $false
         Backend     = $null
         # How often the "no matching algorithm" help was said yes to for this tab: the device can lack a key exchange,
@@ -207,7 +209,7 @@ function New-PSTermSessionTab {
         if (-not $current.confirmMultilinePaste -and -not $warning) { return }
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
             -Title 'Paste' -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
-            -Message ("Paste $($e.LineCount) lines? Each line break is sent as Enter, so every line runs as soon as it arrives." + $(if ($warning) { "`r`n`r`n$warning" } else { '' }))
+            -Message ($(if ($e.LineCount -gt 1) { "Paste $($e.LineCount) lines? Each line break is sent as Enter, so every line runs as soon as it arrives." } else { 'Paste this line?' }) + $(if ($warning) { "`r`n`r`n$warning" } else { '' }))
         if ($answer -ne 'Yes') { $e.Cancel = $true }
     }.GetNewClosure())
 

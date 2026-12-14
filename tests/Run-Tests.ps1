@@ -648,6 +648,16 @@ Test-Case 'scp gets the connection''s settings, the old protocol, and no termina
     $args = [PSTerm.Backends.SshArguments]::BuildScp($o, 'C:\images\x y.bin', 'flash:/x.bin') -join '|'
     Assert-Equal '-O|-P|2222|-i|C:\k|-J|jump|-o|ServerAliveInterval=5|--|C:\images\x y.bin|admin@[fe80::1]:flash:/x.bin' $args
 }
+Test-Case 'a line knows when text was first put on it, and forgets when it is erased' {
+    $t = New-Term -Cols 20 -Rows 4 -Scrollback 10
+    $before = [DateTime]::Now.Ticks
+    Write-Term $t "one`r`n`r`ntwo"
+    $first = $t.Screen.GetAbsolute(0).Time
+    Assert-True ($first -ge $before -and $first -le [DateTime]::Now.Ticks) 'no time'
+    Assert-Equal 0 $t.Screen.GetAbsolute(1).Time 'an empty line'
+    Write-Term $t "$([char]27)[H$([char]27)[2K"
+    Assert-Equal 0 $t.Screen.GetAbsolute(0).Time 'erased'
+}
 Test-Case 'ED 3 clears the scrollback' {
     $t = New-Term -Cols 10 -Rows 3 -Scrollback 50
     for ($i = 0; $i -lt 10; $i++) { Write-Term $t "l$i`r`n" }

@@ -944,6 +944,7 @@ function Start-PSTermBackgroundWork {
         Update-PSTermLookups -State $State
         Update-PSTermTabActivity -State $State
         Update-PSTermSerialStatus -State $State
+        Update-PSTermTabWatches -State $State
         Update-PSTermFromDisk -State $State
     }.GetNewClosure())
     $timer.Start()
@@ -1051,6 +1052,7 @@ function Update-PSTermStatus {
     $parts.Add([string]$tab.Profile.type)
     $parts.Add([string]$tab.Profile.terminal.encoding)
     if ($tab.Logger) { $parts.Add('logging') }
+    if ($tab.Watch) { $parts.Add($(if ($tab.Watch.Kind -eq 'quiet') { 'waiting for quiet' } else { 'waiting for text' })) }
     $serial = Get-PSTermSerialBackend -Tab $tab
     if ($serial) {
         $parts.Add("$($serial.Settings.BaudRate) baud")

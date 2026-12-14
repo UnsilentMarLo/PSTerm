@@ -399,6 +399,8 @@ function New-PSTermDefaultSettings {
         pacePasteLines   = 1
         # Paint a few words in colour as they are drawn (down, err-disabled, % Invalid input, ...).
         highlightKeywords = $false
+        # When each line arrived, at its right end.
+        showLineTimes = $false
         # Terminal colours of connections that set none, and whose folders set none: a scheme name and,
         # beside it, single colours as #RRGGBB. '' = the scheme's.
         terminalScheme     = ''

@@ -96,6 +96,7 @@ function Set-PSTermMouseOptions {
 
     if (-not $Settings) { $Settings = Import-PSTermSettings -Root $State.Root }
     $Terminal.CopyOnSelect = [bool]$Settings.copyOnSelect
+    $Terminal.ShowLineTimes = [bool]$Settings.showLineTimes
     $action = [PSTerm.Render.RightClickAction]::CopyOrPaste
     if (-not [Enum]::TryParse([string]$Settings.rightClick, $true, [ref]$action)) { $action = [PSTerm.Render.RightClickAction]::CopyOrPaste }
     $Terminal.RightClick = $action
@@ -238,8 +239,14 @@ function Open-PSTermTerminalLink {
 }
 
 function Invoke-PSTermBell {
-    <# A device rang: say which tab, mark it when it is not the one in front, and flash the taskbar when PSTerm is not. #>
+    <# A device rang: say which tab. #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+    Invoke-PSTermTabNotice -State $State -Tab $Tab -Message "Bell: $($Tab.Item.Title)"
+}
+
+function Invoke-PSTermTabNotice {
+    <# Say something about a tab, mark it when it is not the one in front, and flash the taskbar when PSTerm is not. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)][string]$Message, [switch]$Sound)
 
     if (-not $State.Tabs.Contains($Tab)) { return }
     if (-not [object]::ReferenceEquals((Get-PSTermActiveTab -State $State), $Tab)) {
@@ -247,8 +254,80 @@ function Invoke-PSTermBell {
         $State.TabStrip.Invalidate()
         Update-PSTermWindowTitle -State $State
     }
-    Set-PSTermStatusMessage -State $State -Message "Bell: $($Tab.Item.Title)"
+    Set-PSTermStatusMessage -State $State -Message $Message
+    if ($Sound) { try { [System.Media.SystemSounds]::Asterisk.Play() } catch { } }
     if ($State.Form.IsHandleCreated -and -not $State.Form.ContainsFocus) { [PSTerm.Render.TaskbarFlash]::Flash($State.Form.Handle) }
+}
+
+# =============================================================================
+# Tell me when ...
+# =============================================================================
+
+function Set-PSTermTabWatch {
+    <# Wait for a tab to go quiet or to print a text, and say so once. -Kind '' stops waiting. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [AllowEmptyString()][ValidateSet('', 'quiet', 'text')][string]$Kind, [string]$Text = '')
+
+    if (-not $Kind) {
+        $Tab.Watch = $null
+        Update-PSTermStatus -State $State
+        Set-PSTermStatusMessage -State $State -Message "No longer waiting for $($Tab.Item.Title)."
+        return
+    }
+    $line = [long]0; $column = 0
+    $Tab.Control.GetCursorMark([ref]$line, [ref]$column)
+    $Tab.Watch = @{ Kind = $Kind; Text = $Text; Line = $line; Column = $column; Bytes = [long]$Tab.Control.BytesFed; At = $null }
+    Update-PSTermStatus -State $State
+    Set-PSTermStatusMessage -State $State -Message $(if ($Kind -eq 'quiet') { "PSTerm says when $($Tab.Item.Title) has been quiet for 10 seconds after its next output." } else { "PSTerm says when $($Tab.Item.Title) prints '$Text'." })
+}
+
+function Update-PSTermTabWatches {
+    <# On the window's timer. -Now is for the tests. #>
+    param([Parameter(Mandatory)]$State, [datetime]$Now = [datetime]::Now)
+
+    foreach ($tab in @($State.Tabs)) {
+        if (-not $tab -or -not $tab.PSObject.Properties['Watch'] -or -not $tab.Watch -or -not $tab.Control) { continue }
+        $watch = $tab.Watch
+        $said = ''
+        $bytes = [long]$tab.Control.BytesFed
+        if ($bytes -ne $watch.Bytes) {
+            $watch.Bytes = $bytes
+            $watch.At = $Now
+            if ($watch.Kind -eq 'text' -and $tab.Control.PrintedSince($watch.Line, $watch.Column, $watch.Text)) { $said = "$($tab.Item.Title) printed '$($watch.Text)'." }
+        }
+        elseif ($watch.Kind -eq 'quiet' -and $watch.At -and ($Now - $watch.At).TotalSeconds -ge 10) { $said = "$($tab.Item.Title) has gone quiet." }
+        if (-not $said -and $tab.Closed) { $said = "$($tab.Item.Title) disconnected." }
+        if ($said) {
+            $tab.Watch = $null
+            Update-PSTermStatus -State $State
+            Invoke-PSTermTabNotice -State $State -Tab $tab -Message $said -Sound
+        }
+    }
+}
+
+function Read-PSTermTabWatchText {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+    $answer = Show-PSTermInputDialog -State $State -Title 'Tell me when it prints' -Prompt 'Text to wait for (in any case of letters):'
+    if (-not $answer -or -not ([string]$answer.Value).Trim()) { return }
+    Set-PSTermTabWatch -State $State -Tab $Tab -Kind text -Text ([string]$answer.Value).Trim()
+}
+
+function Get-PSTermWatchEntries {
+    <# The two menu entries, ticked while waiting; a ticked one stops it. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+    $kind = $(if ($Tab.Watch) { [string]$Tab.Watch.Kind } else { '' })
+    [pscustomobject]@{ Text = 'Tell me when it goes quiet'; Checked = ($kind -eq 'quiet')
+        Action = { Set-PSTermTabWatch -State $State -Tab $Tab -Kind $(if ($kind -eq 'quiet') { '' } else { 'quiet' }) }.GetNewClosure() }
+    [pscustomobject]@{ Text = 'Tell me when it prints...'; Checked = ($kind -eq 'text')
+        Action = { if ($kind -eq 'text') { Set-PSTermTabWatch -State $State -Tab $Tab -Kind '' } else { Read-PSTermTabWatchText -State $State -Tab $Tab } }.GetNewClosure() }
+}
+
+function Switch-PSTermLineTimes {
+    param([Parameter(Mandatory)]$State)
+    $settings = Import-PSTermSettings -Root $State.Root
+    $settings.showLineTimes = -not [bool]$settings.showLineTimes
+    Save-PSTermSettings -Root $State.Root -Settings $settings
+    Update-PSTermTerminalOptions -State $State
+    Set-PSTermStatusMessage -State $State -Message $(if ($settings.showLineTimes) { 'Each line now shows when it arrived, where it leaves room.' } else { 'Line times are off.' })
 }
 
 # =============================================================================
@@ -413,6 +492,10 @@ function Show-PSTermTerminalMenu {
         [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
         foreach ($entry in (Get-PSTermLogEntries -State $State -Tab $shown)) { & $add $entry.Text $entry.Action $entry.Enabled }
         Add-PSTermSerialSubmenu -State $State -Tab $shown -Menu $menu
+        [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+        foreach ($entry in (Get-PSTermWatchEntries -State $State -Tab $shown)) { & $add $entry.Text $entry.Action; $menu.Items[$menu.Items.Count - 1].Checked = $entry.Checked }
+        & $add 'Show line times' { Switch-PSTermLineTimes -State $State }.GetNewClosure()
+        $menu.Items[$menu.Items.Count - 1].Checked = [bool]$keys.showLineTimes
     }
     $menu.Add_Closed({ $Terminal.Focus() | Out-Null }.GetNewClosure())
     $menu.Show($Location)
@@ -948,6 +1031,7 @@ function Show-PSTermTabContext {
     }
 
     Add-PSTermSerialSubmenu -State $State -Tab $tab -Menu $menu
+    foreach ($entry in (Get-PSTermWatchEntries -State $State -Tab $tab)) { (Add-PSTermMenuItem $menu $entry.Text $entry.Action).Checked = $entry.Checked }
 
     [void]$menu.Items.Add('-')
     [void](Add-PSTermMenuItem $menu 'Clear scrollback' { $tab.Control.ClearScrollback() }.GetNewClosure())
