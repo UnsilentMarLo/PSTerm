@@ -1499,6 +1499,15 @@ Test-Case 'a connection written by hand without an id gets one, which is saved' 
     finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+Test-Case 'a CSV folder column keeps its levels; a slash in a model name does not make one' {
+    $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+    $rows = @([pscustomobject]@{ ip = '10.0.0.1'; folder = 'Headquarters/Core'; model = 'C9300-24P/48P' })
+    $a = @(ConvertFrom-PSTermCsvRows -Store $store -Rows $rows -Mapping @{ Host = 'ip' } -GroupBy 'folder' -BaseFolder 'Imported')
+    Assert-Equal 'Imported/Headquarters/Core' $a[0].folder
+    $b = @(ConvertFrom-PSTermCsvRows -Store $store -Rows $rows -Mapping @{ Host = 'ip' } -GroupBy 'model')
+    Assert-Equal 'C9300-24P-48P' $b[0].folder
+}
+
 Test-Case 'the line being typed is followed through backspace and cancel, and arrow keys are ignored' {
     $s = @{ Buffer = '' }
     Assert-True ($null -eq (ConvertTo-PSTermTypedLine -State $s -Text 'exi'))

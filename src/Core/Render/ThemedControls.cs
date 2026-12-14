@@ -125,6 +125,19 @@ namespace PSTerm.Render
             NativeTheme.SetCaptionColors(this, CaptionBack, CaptionText);
         }
 
+        // Sizes are worked out from the font, and on a small screen with large text that can be more
+        // than fits: the buttons at the bottom would be out of reach.
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            if (WindowState != FormWindowState.Normal) return;
+            Rectangle room = Screen.FromControl(this).WorkingArea;
+            if (Width <= room.Width && Height <= room.Height) return;
+            MinimumSize = new Size(Math.Min(MinimumSize.Width, room.Width), Math.Min(MinimumSize.Height, room.Height));
+            Size = new Size(Math.Min(Width, room.Width), Math.Min(Height, room.Height));
+            Location = new Point(Math.Max(room.Left, Math.Min(Left, room.Right - Width)), Math.Max(room.Top, Math.Min(Top, room.Bottom - Height)));
+        }
+
         /// <summary>Ask the desktop window manager for a dark title bar.</summary>
         public void SetDarkTitleBar(bool dark)
         {

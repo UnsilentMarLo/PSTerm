@@ -1218,7 +1218,7 @@ function Invoke-PSTermDeleteProfile {
     if (-not $profile) { return }
 
     $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
-        -Title 'Delete connection' -Buttons YesNo -Level Warning `
+        -Title 'Delete connection' -Buttons YesNo -YesText 'Delete' -NoText 'Keep' -Level Warning `
         -Message "Delete '$($profile.name)'?"
     if ($answer -ne 'Yes') { return }
 
@@ -1641,9 +1641,7 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'Compare backups...' { Show-PSTermBackupCompare -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
     $import = $menu.Items.Add('Import')
-    $import.DropDown.Renderer = $menu.Renderer
-    $import.DropDown.BackColor = $State.Theme.Surface
-    $import.DropDown.ForeColor = $State.Theme.Text
+    Set-PSTermSubMenu -Menu $menu -Item $import -Theme $State.Theme
     foreach ($entry in @(Get-PSTermImportEntries)) {
         $item = $import.DropDownItems.Add($entry[0])
         $item.ToolTipText = $entry[2]

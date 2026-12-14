@@ -868,7 +868,11 @@ function ConvertFrom-PSTermCsvRows {
         $rowFolder = & $value $map.Folder
         if ($rowFolder) { $folder = Join-PSTermFolderPath -Segments @($folder, $rowFolder) }
         $group = & $value $GroupBy
-        if ($group) { $folder = Join-PSTermFolderPath -Segments @($folder, ($group -replace '[\\/]', '-')) }
+        # "Headquarters/Core" in a folder column means two levels; in a model or role column the slash is part of the name.
+        if ($group) {
+            $levels = $(if ($GroupBy -match '^(folder|ordner|path|pfad|group|gruppe)$') { @($group -split '[\\/]' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } else { @($group -replace '[\\/]', '-') })
+            $folder = Join-PSTermFolderPath -Segments (@($folder) + $levels)
+        }
 
         $profile = New-PSTermProfileInFolder -Store $Store -Folder $folder -Type $Type -Name $(if ($name) { $name } else { $address })
         switch ($Type) {

@@ -529,7 +529,7 @@ namespace PSTerm.Render
             _iconSize = icon; _labelHeight = label; _vPad = vPad; _buttonHeight = button;
 
             // Roomy first; tighter if the window is narrow; and only then a "more" button.
-            double[] pads = new double[] { 0.7, 0.45, 0.25 };
+            double[] pads = new double[] { 0.7, 0.45, 0.25, 0.12 };
             for (int i = 0; i < pads.Length; i++)
             {
                 _padX = (int)(line * pads[i]);

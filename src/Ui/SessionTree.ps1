@@ -896,13 +896,13 @@ function Invoke-PSTermDeleteFolder {
     $inside = @(@($State.Store.profiles) | Where-Object { $_.folder -eq $Path -or (Test-PSTermPathBelow -Path ([string]$_.folder) -Parent $Path) })
     $contents = $false
     if ($inside.Count -gt 0) {
-        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Delete folder' -Buttons YesNo -Level Warning `
-            -Message "'$Path' holds $($inside.Count) connection(s).`r`n`r`nYes: delete the folder AND its connections.`r`nNo: leave everything as it is."
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Delete folder' -Buttons YesNo -YesText 'Delete all' -NoText 'Keep' -Level Warning `
+            -Message "'$Path' holds $($inside.Count) connection(s).`r`n`r`nDelete the folder AND its connections?"
         if ($answer -ne 'Yes') { return }
         $contents = $true
     }
     else {
-        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Delete folder' -Buttons YesNo -Level Warning -Message "Delete the empty folder '$Path'?"
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Delete folder' -Buttons YesNo -YesText 'Delete' -NoText 'Keep' -Level Warning -Message "Delete the empty folder '$Path'?"
         if ($answer -ne 'Yes') { return }
     }
 

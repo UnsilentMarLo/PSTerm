@@ -480,11 +480,29 @@ function New-PSTermMainWindow {
         Invoke-PSTermRibbonAction -State $state -Key $e.Item.Key -Location $e.MenuLocation
     }.GetNewClosure())
 
+    # A saved name that begins with what is typed is offered, and taken only with Tab: completing by itself
+    # could turn "sw1" into the saved "sw10".
+    $quickBox.Add_TextChanged({
+        if (-not $quickBox.Focused) { return }
+        $name = Get-PSTermNameCompletion -Store $state.Store -Text $quickBox.Text
+        if ($name) { Set-PSTermStatusMessage -State $state -Message "Tab completes: $name" }
+    }.GetNewClosure())
+    $quickBox.Add_PreviewKeyDown({
+        param($sender, $e)
+        if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Tab -and -not $e.Shift -and -not $e.Control -and
+            (Get-PSTermNameCompletion -Store $state.Store -Text $quickBox.Text)) { $e.IsInputKey = $true }
+    }.GetNewClosure())
     $quickBox.Add_KeyDown({
         param($sender, $e)
         if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
             $e.SuppressKeyPress = $true
             Invoke-PSTermQuickConnect -State $state
+        }
+        elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Tab -and -not $e.Shift -and -not $e.Control -and
+                ($name = Get-PSTermNameCompletion -Store $state.Store -Text $sender.Text)) {
+            $e.SuppressKeyPress = $true
+            $sender.Text = $name
+            $sender.SelectionStart = $name.Length
         }
         elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) {
             $e.SuppressKeyPress = $true
@@ -565,6 +583,10 @@ function New-PSTermMainWindow {
         elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Delete) {
             $e.SuppressKeyPress = $true
             Invoke-PSTermDeleteSelected -State $state
+        }
+        elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::F2 -and $info.Kind -eq 'p') {
+            $e.SuppressKeyPress = $true
+            Invoke-PSTermEditSelected -State $state
         }
         elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::F2 -and $info.Kind -eq 'f') {
             $e.SuppressKeyPress = $true
@@ -943,6 +965,19 @@ function Update-PSTermFromDisk {
     catch { $State.DiskStamp = '' }
     # A share that answers slowly, or not at all, is asked less often.
     $State.NextDiskCheck = [DateTime]::UtcNow.AddSeconds($(if ($watch.ElapsedMilliseconds -gt 500) { 60 } else { 3 }))
+}
+
+function Get-PSTermNameCompletion {
+    <# The first saved name, in alphabetical order, that begins with the typed text and is longer than it. #>
+    param([Parameter(Mandatory)]$Store, [AllowEmptyString()][string]$Text)
+    if ($Text.Length -lt 2) { return $null }
+    $best = $null
+    foreach ($p in @($Store.profiles)) {
+        $name = [string]$p.name
+        if ($name.Length -gt $Text.Length -and $name.StartsWith($Text, [System.StringComparison]::OrdinalIgnoreCase) -and
+            (-not $best -or [string]::Compare($name, $best, [System.StringComparison]::OrdinalIgnoreCase) -lt 0)) { $best = $name }
+    }
+    $best
 }
 
 function Set-PSTermStatusMessage {

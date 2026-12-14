@@ -352,6 +352,8 @@ function Show-PSTermCredentialManager {
     $shell.Tips.SetTip($new, 'Clear the fields to enter a new credential.')
     $shell.Tips.SetTip($save, 'Save this credential (add it, or update the selected one).')
     $shell.Tips.SetTip($delete, 'Delete the selected credential and its stored password.')
+    $delete.Enabled = $false
+    $list.Add_SelectedIndexChanged({ $delete.Enabled = ($list.SelectedIndex -ge 0) }.GetNewClosure())
 
     $shell.Body.Controls.Add($buttons)
     $shell.Body.Controls.Add($usage)
@@ -422,13 +424,14 @@ function Show-PSTermCredentialManager {
         $question = "Delete '$($c.name)' and its stored password?"
         $where = & $usageText (Get-PSTermCredentialUse -Store $State.Store -Id $edit.Id)
         if ($where) { $question += "`n`nUsed by $where. They keep their user name, but will ask for the password." }
-        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete credential' -Buttons YesNo -Level Warning -Message $question
+        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete credential' -Buttons YesNo -YesText 'Delete' -NoText 'Keep' -Level Warning -Message $question
         if ($answer -ne 'Yes') { return }
         Remove-PSTermCredential -Store $State.Store -Root $State.Root -Id $edit.Id
         $edit.Id = ''
         $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''; $usage.Text = ''
         [PSTerm.Render.NativeTheme]::SetCueBanner($secretBox, '')
         & $refresh
+        $delete.Enabled = $false
     }.GetNewClosure())
 
     [void](Show-PSTermDialogShell -Shell $shell -State $State)
@@ -666,6 +669,7 @@ function Show-PSTermSnippetManager {
     $shell.Tips.SetTip($new, 'Clear the fields to enter a new snippet.')
     $shell.Tips.SetTip($save, 'Save this snippet (add it, or update the selected one).')
     $shell.Tips.SetTip($delete, 'Delete the selected snippet.')
+    $delete.Enabled = $false
 
     $shell.Body.Controls.Add($buttons)
     $shell.Body.Controls.Add($hint)
@@ -687,6 +691,7 @@ function Show-PSTermSnippetManager {
         $items = @($model.Items)
         if ($index -lt 0 -or $index -ge $items.Count) { return }
         $model.Id = [string]$items[$index].id
+        $delete.Enabled = $true
         $nameBox.Text = [string]$items[$index].name
         $textBox.Text = ([string]$items[$index].text) -replace "`r?`n", "`r`n"
     }.GetNewClosure())
@@ -694,6 +699,7 @@ function Show-PSTermSnippetManager {
     $new.Add_Click({
         $list.ClearSelected()
         $model.Id = ''
+        $delete.Enabled = $false
         $nameBox.Text = ''; $textBox.Text = ''
         $nameBox.Focus() | Out-Null
     }.GetNewClosure())
@@ -726,7 +732,7 @@ function Show-PSTermSnippetManager {
 
     $delete.Add_Click({
         if (-not $model.Id) { return }
-        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete snippet' -Buttons YesNo -Level Warning -Message "Delete '$($nameBox.Text)'?"
+        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete snippet' -Buttons YesNo -YesText 'Delete' -NoText 'Keep' -Level Warning -Message "Delete '$($nameBox.Text)'?"
         if ($answer -ne 'Yes') { return }
         $items = @(@($model.Items) | Where-Object { [string]$_.id -ne $model.Id })
         try { $items = @(Save-PSTermSnippets -Root $State.Root -Snippet $items -Base @($model.Base)) }
@@ -737,6 +743,7 @@ function Show-PSTermSnippetManager {
         $model.Items = $items
         $model.Base = @($items)
         $model.Id = ''
+        $delete.Enabled = $false
         $nameBox.Text = ''; $textBox.Text = ''
         & $refresh
     }.GetNewClosure())
@@ -2150,9 +2157,7 @@ function Add-PSTermProfileMenu {
     $current = @($list | Where-Object { $_.Current })[0]
     $item = $Menu.Items.Add($(if ($current -and $current.Folder) { "Profile: $($current.Name)" } else { 'Profile' }))
     $item.ToolTipText = 'Switch to another set of connections, saved credentials, settings and snippets: a profile folder, on this PC or on a share.'
-    $item.DropDown.Renderer = $Menu.Renderer
-    $item.DropDown.BackColor = $State.Theme.Surface
-    $item.DropDown.ForeColor = $State.Theme.Text
+    Set-PSTermSubMenu -Menu $Menu -Item $item -Theme $State.Theme
     foreach ($entry in $list) {
         $one = $entry
         $choice = $item.DropDownItems.Add($(if ($one.Folder) { [string]$one.Name } else { 'Default (Profiles beside PSTerm)' }))

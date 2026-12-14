@@ -481,7 +481,7 @@ function Close-PSTermTab {
 
     if ($tab -and -not $tab.Closed -and -not $Force) {
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
-            -Title 'Close session' -Buttons YesNo `
+            -Title 'Close session' -Buttons YesNo -YesText 'Close' -NoText 'Keep open' `
             -Message "'$($item.Title)' is still connected. Close it?"
         if ($answer -ne 'Yes') { return }
     }
@@ -517,7 +517,7 @@ function Close-PSTermTabs {
         if ($tab -and -not $tab.Closed) { $live++ }
     }
     if ($live -gt 0) {
-        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Close sessions' -Buttons YesNo `
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Close sessions' -Buttons YesNo -YesText 'Close them' -NoText 'Keep open' `
             -Message "$live session(s) are still connected. Close them?"
         if ($answer -ne 'Yes') { return }
     }
@@ -611,7 +611,7 @@ function Confirm-PSTermClose {
     # A restart after an update has been agreed to already.
     if ($live.Count -gt 0 -and -not $State.RestartRequested) {
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
-            -Title 'Exit' -Buttons YesNo `
+            -Title 'Exit' -Buttons YesNo -YesText 'Exit' -NoText 'Stay' `
             -Message "$($live.Count) session(s) are still connected. Exit PSTerm?"
         if ($answer -ne 'Yes') { return $false }
     }
