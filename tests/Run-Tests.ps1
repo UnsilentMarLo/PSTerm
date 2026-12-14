@@ -544,6 +544,41 @@ Test-Case 'history is capped at the configured limit' {
     Assert-True ($t.Screen.HistoryCount -le 5) "history was $($t.Screen.HistoryCount)"
 }
 
+Test-Case 'search: wrapped lines are one line, a widened one adds no blanks, and copying keeps the blank at the margin' {
+    $t = New-Term -Cols 10 -Rows 4 -Scrollback 50
+    Write-Term $t "abcdefghi second`r`nWORD word`r`n"
+    $t.Resize(30, 4)
+    $e = ''
+    $hits = [PSTerm.Vt.ScrollbackSearch]::FindAll($t.Screen, 'i second', $false, $false, [ref]$e)
+    Assert-Equal 1 $hits.Count 'the match over the margin'
+    Assert-Equal 'abcdefghi second' ($t.Screen.GetText(0, 0, 1, 30, $false).TrimEnd()) 'copied text'
+    Assert-Equal 2 ([PSTerm.Vt.ScrollbackSearch]::FindAll($t.Screen, 'word', $false, $false, [ref]$e).Count)
+    Assert-Equal 1 ([PSTerm.Vt.ScrollbackSearch]::FindAll($t.Screen, 'word', $true, $false, [ref]$e).Count)
+    Assert-Equal 2 ([PSTerm.Vt.ScrollbackSearch]::FindAll($t.Screen, 'w[o0]rd', $false, $true, [ref]$e).Count)
+    Assert-Equal 0 ([PSTerm.Vt.ScrollbackSearch]::FindAll($t.Screen, 'w[', $false, $true, [ref]$e).Count)
+    Assert-True ($e.Length -gt 0) 'a broken pattern gives no reason'
+}
+Test-Case 'commands: found from the lines Enter was pressed on, pasted ones too, and kept in place by a resize' {
+    $t = New-Term -Cols 40 -Rows 5 -Scrollback 100
+    $at = [datetime]'2026-12-14 10:00:00'
+    Write-Term $t "banner # not a command`r`nsw1>enable"
+    $t.NoteCommandSent($at)
+    Write-Term $t "`r`nPassword: "
+    $t.NoteCommandSent($at.AddSeconds(2))
+    Write-Term $t "`r`nsw1#show clock"
+    $t.NoteCommandSent($at.AddSeconds(5))
+    Write-Term $t "`r`n10:00:05 UTC`r`nsw1#show users`r`nnobody # at all`r`nsw1#`r`n%LINK-3-UPDOWN: Gi0/1`r`nsw1(config)#no shutdown`r`nsw1(config)#"
+    $find = { $t.Marks.Find($t.Screen, $t.Screen.ScrolledLines - $t.Screen.HistoryCount) }
+    $c = @(& $find)
+    Assert-Equal 'enable|show clock|show users|no shutdown' (($c | ForEach-Object { $_.Command }) -join '|')
+    Assert-Equal '10:00:05 UTC' $t.Screen.GetText($c[1].OutputAbs, 0, $c[1].EndAbs - 1, 40, $false).Trim()
+    Assert-Equal $at.AddSeconds(5) $c[2].When 'a pasted command takes the time of the Enter before it'
+    Assert-Equal 'nobody # at all' $t.Screen.GetText($c[2].OutputAbs, 0, $c[2].EndAbs - 1, 40, $false).Trim() 'a bare prompt ends the output'
+    $t.Resize(40, 12); $t.Resize(30, 3)
+    $c = @(& $find)
+    Assert-Equal 4 $c.Count 'after a resize'
+    Assert-Equal $at $c[0].When
+}
 Test-Case 'ED 3 clears the scrollback' {
     $t = New-Term -Cols 10 -Rows 3 -Scrollback 50
     for ($i = 0; $i -lt 10; $i++) { Write-Term $t "l$i`r`n" }

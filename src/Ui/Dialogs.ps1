@@ -1296,6 +1296,9 @@ function Show-PSTermCommandPalette {
     Add-Command 'Find in scrollback...'  (& $keyOf 'find' '') { Show-PSTermFind -State $State }.GetNewClosure()
     $current = Get-PSTermActiveTab -State $State
     if ($current) {
+        Add-Command 'Copy the last command''s output' (& $keyOf 'copyoutput' 'This tab') { Copy-PSTermCommandOutput -State $State -Tab $current }.GetNewClosure()
+        Add-Command 'Scroll to the command before'    (& $keyOf 'prevcommand' 'This tab') { Move-PSTermToCommand -State $State -Tab $current }.GetNewClosure()
+        Add-Command 'Scroll to the command after'     (& $keyOf 'nextcommand' 'This tab') { Move-PSTermToCommand -State $State -Tab $current -Newer }.GetNewClosure()
         foreach ($entry in (Get-PSTermLogEntries -State $State -Tab $current | Where-Object { $_.Enabled })) {
             Add-Command $entry.Text 'This tab' $entry.Action
         }

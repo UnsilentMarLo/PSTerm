@@ -1405,6 +1405,32 @@ try {
         }
         finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
     }
+    Test-Case 'commands in the scrollback: typed and pasted ones are found, their output is copied, the view jumps between them' {
+        $prof = New-PSTermProfile -Name 'marks' -Type 'Shell'; $prof.shell.commandLine = 'cmd.exe /q /k prompt sw1#'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
+        $tab = New-PSTermSessionTab -State $state -Profile $prof
+        try {
+            Pump 1500
+            $type = { param($text) $tab.Session.Send("$text`r"); Pump 1200 }
+            & $type 'echo alpha output'
+            & $type 'for /l %i in (1,1,60) do @echo line %i'
+            & $type 'echo omega output'
+            $commands = @($tab.Control.GetCommands())
+            Assert-Equal 3 $commands.Count (($commands | ForEach-Object { $_.Command }) -join ' | ')
+            Assert-Equal 'alpha output' $tab.Control.GetCommandOutput($commands[0]).Trim()
+            Assert-Equal 60 @($tab.Control.GetCommandOutput($commands[1]).Trim() -split "`r`n").Count
+            Assert-True ($commands[2].When -ne [datetime]::MinValue -and $commands[2].When -ge $commands[0].When) 'no times'
+            Assert-Equal 'omega output' $tab.Control.GetCommandOutput($commands[2]).Trim()
+            $back = $tab.Control.JumpToCommand($true)
+            Assert-True ($back.Command -match '^for /l') "up went to $($back.Command)"
+            Assert-Equal 'echo alpha output' $tab.Control.JumpToCommand($true).Command
+            Assert-True ($tab.Control.JumpToCommand($false).Command -match '^for /l') 'down did not come back'
+            Copy-PSTermCommandOutput -State $state -Tab $tab
+            Assert-True ($state.StatusLeft.Text -match 'Copied the output of echo omega output: 1 line') $state.StatusLeft.Text
+            Assert-True ((Get-PSTermKeyText -Settings (Import-PSTermSettings -Root $state.Root) -Action prevcommand) -eq 'Ctrl+Shift+Up') 'no key'
+        }
+        finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
+    }
     Test-Case 'a narrow window moves the toolbar buttons that do not fit into a More menu instead of cutting them off' {
         $oldWidth = $form.Width
         try {

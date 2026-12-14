@@ -215,6 +215,40 @@ function Get-PSTermLogEntries {
     [pscustomobject]@{ Text = 'Open log file'; Enabled = [bool]$Tab.LogPath; Action = { Open-PSTermTabLog -State $State -Tab $Tab }.GetNewClosure() }
 }
 
+# =============================================================================
+# Commands in the scrollback
+# =============================================================================
+
+function Format-PSTermCommandName {
+    <# The command, short enough for a menu, and when it ran if that is known. #>
+    param([Parameter(Mandatory)]$Command, [int]$Length = 40, [switch]$Time)
+    $name = [string]$Command.Command
+    if ($name.Length -gt $Length) { $name = $name.Substring(0, $Length - 3) + '...' }
+    if ($Time -and $Command.When -ne [datetime]::MinValue) { $name += " - ran $($Command.When.ToString('HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))" }
+    $name
+}
+
+function Move-PSTermToCommand {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [switch]$Newer)
+
+    $command = $Tab.Control.JumpToCommand(-not $Newer)
+    if ($command) { Set-PSTermStatusMessage -State $State -Message (Format-PSTermCommandName -Command $command -Length 80 -Time) }
+    elseif (@($Tab.Control.GetCommands()).Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'No commands to go to yet. Commands typed at a prompt are remembered from now on.' }
+}
+
+function Copy-PSTermCommandOutput {
+    <# -Command: the one to copy; without it the last one that printed something. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, $Command)
+
+    if (-not $Command) { $Command = @($Tab.Control.GetCommands() | Where-Object { $Tab.Control.GetCommandOutput($_) }) | Select-Object -Last 1 }
+    $text = $(if ($Command) { $Tab.Control.GetCommandOutput($Command) })
+    if (-not $text) { Set-PSTermStatusMessage -State $State -Message 'There is no command output to copy.' -Level Warning; return }
+    try { [System.Windows.Forms.Clipboard]::SetText($text) }
+    catch { Set-PSTermStatusMessage -State $State -Message 'The clipboard is in use by another program. Try again.' -Level Warning; return }
+    $lines = @($text -split "`r`n").Count
+    Set-PSTermStatusMessage -State $State -Message "Copied the output of $(Format-PSTermCommandName -Command $Command -Length 60): $lines line$(if ($lines -ne 1) { 's' })."
+}
+
 function Show-PSTermTerminalMenu {
     <# The menu of a right click in the terminal, when Settings asks for a menu. #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, [System.Drawing.Point]$Location)
@@ -237,6 +271,13 @@ function Show-PSTermTerminalMenu {
     & $add 'Clear scrollback' { $Terminal.ClearScrollback() }.GetNewClosure() $true (Get-PSTermKeyText -Settings $keys -Action clearscrollback)
     $shown = @($State.Tabs | Where-Object { [object]::ReferenceEquals($_.Control, $Terminal) })[0]
     if ($shown) {
+        # What was right-clicked: the command there, when it printed something.
+        $command = $Terminal.CommandAt($Terminal.PointToClient($Location))
+        if ($command -and $Terminal.GetCommandOutput($command)) {
+            [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+            & $add "Copy output of $((Format-PSTermCommandName -Command $command) -replace '&', '&&')" { Copy-PSTermCommandOutput -State $State -Tab $shown -Command $command }.GetNewClosure()
+            if ($command.When -ne [datetime]::MinValue) { & $add "Ran at $($command.When.ToString('HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))" {} $false }
+        }
         [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
         foreach ($entry in (Get-PSTermLogEntries -State $State -Tab $shown)) { & $add $entry.Text $entry.Action $entry.Enabled }
     }

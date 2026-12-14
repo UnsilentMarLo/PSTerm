@@ -395,6 +395,10 @@ namespace PSTerm.Vt
                     cursorShift = -(shrink - spare);
                 }
 
+                // A line keeps its number (counted from the first ever) whichever side of the
+                // top of the screen the resize puts it.
+                _scrolledLines -= cursorShift;
+
                 // Compact the ring into the new array, dropping the oldest lines that
                 // no longer fit within scrollback + rows.
                 int keep = Math.Min(_count, newCapacity);

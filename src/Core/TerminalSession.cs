@@ -701,6 +701,8 @@ namespace PSTerm
             SessionLogger logger = _logger;
             if (logger != null) logger.WriteFromUser(data, offset, count);
 
+            if (Array.IndexOf(data, (byte)13, offset, count) >= 0) _term.NoteCommandSent(DateTime.Now);
+
             _backend.Write(data, offset, count);
         }
 

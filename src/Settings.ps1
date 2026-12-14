@@ -455,6 +455,9 @@ function Get-PSTermKeyActions {
         @{ Name = 'prevtab'; Label = 'Previous tab'; Default = 'Ctrl+Shift+Tab' }
         @{ Name = 'find'; Label = 'Find'; Default = 'Ctrl+Shift+F' }
         @{ Name = 'clearscrollback'; Label = 'Clear the scrollback'; Default = 'Ctrl+Shift+L' }
+        @{ Name = 'prevcommand'; Label = 'Scroll to the command before'; Default = 'Ctrl+Shift+Up' }
+        @{ Name = 'nextcommand'; Label = 'Scroll to the command after'; Default = 'Ctrl+Shift+Down' }
+        @{ Name = 'copyoutput'; Label = 'Copy the last command''s output'; Default = '' }
         @{ Name = 'break'; Label = 'Send break'; Default = '' }
         @{ Name = 'broadcast'; Label = 'Broadcast'; Default = '' }
         @{ Name = 'snippets'; Label = 'Snippets menu'; Default = '' }

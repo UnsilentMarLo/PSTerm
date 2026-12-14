@@ -31,6 +31,7 @@ using Line = PSTerm.Vt.Line;
 using ScreenBuffer = PSTerm.Vt.ScreenBuffer;
 using ScrollbackSearch = PSTerm.Vt.ScrollbackSearch;
 using TextMatch = PSTerm.Vt.TextMatch;
+using CommandEntry = PSTerm.Vt.CommandEntry;
 using TerminalEmulator = PSTerm.Vt.TerminalEmulator;
 using KeyEncoder = PSTerm.Vt.KeyEncoder;
 using KeyEncoderSettings = PSTerm.Vt.KeyEncoderSettings;
@@ -2320,6 +2321,71 @@ namespace PSTerm.Render
             _rowSpans = null;
             Dictionary<long, List<int[]>> rows = _searchRows;
             if (rows != null) rows.TryGetValue(abs + EvictedLines(), out _rowSpans);
+        }
+
+        // =====================================================================
+        // Commands
+        // =====================================================================
+
+        /// <summary>The commands in the scrollback, oldest first. Lines are numbers into the buffer as it
+        /// is now, so use them at once.</summary>
+        public CommandEntry[] GetCommands()
+        {
+            lock (_sync)
+            {
+                if (_term.IsAlternateScreen) return new CommandEntry[0];
+                return _term.Marks.Find(_term.Primary, EvictedLines()).ToArray();
+            }
+        }
+
+        /// <summary>The command whose line or output is at this point of the control, or null.</summary>
+        public CommandEntry CommandAt(Point location)
+        {
+            CommandEntry[] commands = GetCommands();
+            if (commands.Length == 0 || _cellHeight <= 0) return null;
+            int abs;
+            lock (_sync) { abs = AbsRowFor(Math.Max(0, Math.Min(_term.Rows - 1, location.Y / _cellHeight))); }
+            for (int i = commands.Length - 1; i >= 0; i--)
+                if (abs >= commands[i].Abs && abs < commands[i].EndAbs) return commands[i];
+            return null;
+        }
+
+        /// <summary>What a command printed, without the prompt after it.</summary>
+        public string GetCommandOutput(CommandEntry command)
+        {
+            if (command == null || command.EndAbs <= command.OutputAbs) return string.Empty;
+            lock (_sync)
+            {
+                return _term.Screen.GetText(command.OutputAbs, 0, command.EndAbs - 1, int.MaxValue, false).TrimEnd();
+            }
+        }
+
+        /// <summary>
+        /// Scroll to the command above the top of the view, or below it, and return it. Going newer
+        /// past the last one goes to the end of the output and returns null.
+        /// </summary>
+        public CommandEntry JumpToCommand(bool older)
+        {
+            CommandEntry[] commands = GetCommands();
+            if (commands.Length == 0) return null;
+            int history;
+            lock (_sync) { history = _term.Primary.HistoryCount; }
+            int top = history - Math.Min(_scrollOffset, history);
+            CommandEntry target = null;
+            if (older)
+            {
+                for (int i = commands.Length - 1; i >= 0; i--) if (commands[i].Abs < top) { target = commands[i]; break; }
+                if (target == null) return null;
+            }
+            else
+            {
+                for (int i = 0; i < commands.Length; i++) if (commands[i].Abs > top) { target = commands[i]; break; }
+            }
+            // A command already on the last screen cannot be brought to the top: the end is shown.
+            _scrollOffset = target == null ? 0 : Math.Max(0, history - target.Abs);
+            UpdateScrollBar();
+            InvalidateAll();
+            return target;
         }
 
         /// <summary>Scroll so that the given absolute line is visible.</summary>

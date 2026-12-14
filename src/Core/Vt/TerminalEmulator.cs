@@ -87,6 +87,16 @@ namespace PSTerm.Vt
 
         public ScreenBuffer Screen { get { return _active; } }
         public ScreenBuffer Primary { get { return _primary; } }
+
+        private readonly CommandMarks _marks = new CommandMarks();
+        /// <summary>Where Enter was pressed, for finding commands in the scrollback.</summary>
+        public CommandMarks Marks { get { return _marks; } }
+
+        /// <summary>Enter is being sent: remember the line the cursor is on.</summary>
+        public void NoteCommandSent(DateTime at)
+        {
+            if (!_usingAlternate) _marks.Add(_primary.ScrolledLines + _primary.CursorY, at);
+        }
         public bool IsAlternateScreen { get { return _usingAlternate; } }
         public int Cols { get { return _active.Cols; } }
         public int Rows { get { return _active.Rows; } }

@@ -1127,6 +1127,9 @@ function Invoke-PSTermKeyAction {
         'prevtab' { Select-PSTermNextTab -State $State -Delta -1 }
         'find' { Show-PSTermFind -State $State }
         'clearscrollback' { if ($tab) { $tab.Control.ClearScrollback() } }
+        'prevcommand' { if ($tab) { Move-PSTermToCommand -State $State -Tab $tab } }
+        'nextcommand' { if ($tab) { Move-PSTermToCommand -State $State -Tab $tab -Newer } }
+        'copyoutput' { if ($tab) { Copy-PSTermCommandOutput -State $State -Tab $tab } }
         'break' { Invoke-PSTermSendBreak -State $State }
         'broadcast' { Show-PSTermBroadcastDialog -State $State }
         'snippets' {
