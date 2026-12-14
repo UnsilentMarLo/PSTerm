@@ -67,14 +67,6 @@ function Add-PSTermField {
     if ($Label -and $Control.Tag -is [System.Windows.Forms.TextBox] -and -not $Control.Tag.AccessibleName) { $Control.Tag.AccessibleName = ($Label -replace '[:&]', '').Trim() }
     $Control.Dock = 'Fill'
     $Control.Margin = New-Object System.Windows.Forms.Padding(3)
-    # A combo box will not take an arbitrary height, so the row is matched to it
-    # rather than the other way round.
-    if ($Control -is [PSTerm.Render.ThemedComboBox]) {
-        # The control has no parent yet, so its own Font is still the framework default; the height comes from the UI font it will get.
-        $uiFont = New-PSTermFont
-        $Control.ItemHeight = [int]($uiFont.Height * 1.25)
-        $uiFont.Dispose()
-    }
     $Grid.Controls.Add($Control, 1, $row)
 
     if ($Tips -and $Tip) {
@@ -139,7 +131,6 @@ function New-PSTermPickRow {
     $panel.RowCount = 1
     $panel.Margin = New-Object System.Windows.Forms.Padding(0)
     if ($Control -is [PSTerm.Render.ThemedComboBox]) {
-        $Control.ItemHeight = [int]($font.Height * 1.25)
         $height = $Control.ItemHeight + 6
     }
     else {
@@ -178,6 +169,12 @@ function New-PSTermComboField {
     param([string[]]$Items, [string]$Value = '', [switch]$Editable)
     $c = New-Object PSTerm.Render.ThemedComboBox
     $c.DropDownStyle = if ($Editable) { 'DropDown' } else { 'DropDownList' }
+    # As tall as a text box in the same font (a combo box is its item height and 6 pixels of frame).
+    $probe = New-Object System.Windows.Forms.TextBox
+    $probe.BorderStyle = 'FixedSingle'
+    $probe.Font = New-PSTermFont
+    $c.ItemHeight = $probe.PreferredHeight - 6
+    $probe.Font.Dispose(); $probe.Dispose()
     foreach ($item in $Items) { [void]$c.Items.Add($item) }
     if ($Value -and $c.Items.Contains($Value)) { $c.SelectedItem = $Value }
     elseif ($Editable) { $c.Text = [string]$Value }

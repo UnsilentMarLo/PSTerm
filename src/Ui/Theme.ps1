@@ -386,6 +386,7 @@ function Set-PSTermFormTheme {
             $Control.FlatAppearance.MouseOverBackColor = $Theme.FieldHover
             $Control.FlatAppearance.MouseDownBackColor = $Theme.Selection
             $Control.UseVisualStyleBackColor = $false
+            [PSTerm.Render.DisabledButtons]::Attach($Control, (New-PSTermControlTheme -Theme $Theme))
         }
         ($Control -is [System.Windows.Forms.CheckBox]) {
             $Control.BackColor = [System.Drawing.Color]::Transparent

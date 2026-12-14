@@ -19,6 +19,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -295,8 +296,10 @@ namespace PSTerm.Render
             using (SolidBrush brush = new SolidBrush(_theme.Field))
                 g.FillRectangle(brush, ClientRectangle);
             if (DropDownStyle == ComboBoxStyle.DropDownList && SelectedIndex >= 0)
-                DrawText(g, GetItemText(Items[SelectedIndex]), new Rectangle(7, 0, Width - buttonWidth - 12, Height),
-                    Enabled ? _theme.Text : _theme.TextDisabled);
+                // Starting where the text of a text box starts, so a column of fields lines up.
+                TextRenderer.DrawText(g, GetItemText(Items[SelectedIndex]), Font, new Rectangle(3, 0, Width - buttonWidth - 6, Height),
+                    Enabled ? _theme.Text : _theme.TextDisabled,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             g.ResetClip();
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -338,6 +341,48 @@ namespace PSTerm.Render
 
     // =========================================================================
     // Check box
+    // =========================================================================
+    // Disabled buttons
+    // =========================================================================
+
+    /// <summary>
+    /// Draws a flat button that cannot be used so that it looks it: no fill, a faint frame and dim
+    /// text. The system's disabled text is nearly invisible on a dark button and close to the normal
+    /// colour on a light one.
+    /// </summary>
+    public static class DisabledButtons
+    {
+        private static readonly ConditionalWeakTable<Button, ControlTheme> Themes = new ConditionalWeakTable<Button, ControlTheme>();
+
+        public static void Attach(Button button, ControlTheme theme)
+        {
+            if (button == null || theme == null) return;
+            ControlTheme known;
+            if (Themes.TryGetValue(button, out known)) Themes.Remove(button);
+            else button.Paint += Paint;
+            Themes.Add(button, theme);
+            button.Invalidate();
+        }
+
+        private static void Paint(object sender, PaintEventArgs e)
+        {
+            Button button = (Button)sender;
+            ControlTheme theme;
+            if (button.Enabled || !Themes.TryGetValue(button, out theme)) return;
+
+            Color behind = theme.Surface;
+            for (Control parent = button.Parent; parent != null; parent = parent.Parent)
+                if (parent.BackColor.A == 255) { behind = parent.BackColor; break; }
+
+            using (SolidBrush brush = new SolidBrush(behind))
+                e.Graphics.FillRectangle(brush, button.ClientRectangle);
+            using (Pen pen = new Pen(Color.FromArgb(150, theme.Border)))
+                e.Graphics.DrawRectangle(pen, 0, 0, button.Width - 1, button.Height - 1);
+            TextRenderer.DrawText(e.Graphics, button.Text, button.Font, button.ClientRectangle, theme.TextDisabled,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+    }
+
     // =========================================================================
 
     /// <summary>

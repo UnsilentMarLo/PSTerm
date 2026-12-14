@@ -507,7 +507,8 @@ function Complete-PSTermConnection {
         $advice = 'Press Ctrl+Shift+R to try again, or Ctrl+Shift+W to close the tab.'
         if ($Tab.Profile.type -eq 'Serial') {
             $ports = @([System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object)
-            $advice = "Serial ports on this PC now: $(if ($ports.Count) { $ports -join ', ' } else { 'none' }). Another program may have the port open.`r`n  $advice"
+            $why = $(if ($ports -contains $Tab.Profile.serial.portName) { ' Another program may have the port open.' } elseif (-not $ports.Count) { ' Is the adapter plugged in?' } else { '' })
+            $advice = "Serial ports on this PC now: $(if ($ports.Count) { $ports -join ', ' } else { 'none' }).$why`r`n  $advice"
         }
         $terminal.Feed("`r`n  Could not connect.`r`n`r`n  $message`r`n`r`n  $advice`r`n")
         Set-PSTermStatusMessage -State $State -Message $message -Level Danger

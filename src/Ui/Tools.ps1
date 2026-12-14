@@ -815,7 +815,7 @@ function Show-PSTermBroadcastDialog {
 
     $inputRow = New-Object System.Windows.Forms.TableLayoutPanel
     $inputRow.Dock = 'Top'; $inputRow.ColumnCount = 2; $inputRow.RowCount = 1
-    $inputRow.Height = $shell.RowHeight + [int](14 * $scale)
+    $inputRow.Height = $shell.RowHeight + [int](8 * $scale)
     $inputRow.Padding = New-Object System.Windows.Forms.Padding(0, [int](8 * $scale), 0, 0)
     [void]$inputRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
     [void]$inputRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', [int](110 * $scale))))
@@ -823,6 +823,10 @@ function Show-PSTermBroadcastDialog {
     $lineBox = New-PSTermComboField -Items @($history) -Value '' -Editable
     $lineBox.Dock = 'Fill'
     $send = New-Object System.Windows.Forms.Button; $send.Text = 'Send'; $send.Dock = 'Fill'
+    # The box and its button are one row of one height.
+    $lineBox.ItemHeight = $shell.RowHeight - 6
+    $lineBox.Margin = New-Object System.Windows.Forms.Padding(0, 0, [int](6 * $scale), 0)
+    $send.Margin = New-Object System.Windows.Forms.Padding(0)
     $inputRow.Controls.Add($lineBox, 0, 0); $inputRow.Controls.Add($send, 1, 0)
     $shell.Tips.SetTip($lineBox, 'One line, typed into every ticked tab followed by Enter. Earlier lines are in the list.')
     $shell.Tips.SetTip($send, 'Send the line to the ticked tabs (Enter).')
