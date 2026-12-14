@@ -13,6 +13,8 @@ namespace PSTerm.Vt
         public int OutputAbs;
         /// <summary>The line after the last of its output: the next prompt, or the end.</summary>
         public int EndAbs;
+        /// <summary>How many lines had been dropped when the numbers above were taken.</summary>
+        public long Evicted;
         public string Prompt;
         public string Command;
         /// <summary>When Enter was pressed for it, or for the last one before it when it was pasted
@@ -128,6 +130,7 @@ namespace PSTerm.Vt
                 if (command.Length == 0) continue;
                 open = new CommandEntry();
                 open.Abs = starts[i];
+                open.Evicted = evicted;
                 open.OutputAbs = ends[i];
                 open.EndAbs = total;
                 open.Prompt = texts[i].Substring(0, match.Groups["command"].Index).TrimEnd();

@@ -497,6 +497,46 @@ Test-Case 'a paced paste does not answer the device''s question with its next li
     $t.Session.Dispose()
 }
 
+Test-Case 'a paste waiting behind one that stopped at a question is not sent, one behind a good one is' {
+    $t = New-PasteSession
+    $t.Session.SendPaced("show version`rconfirm-me`rshow version`r")
+    $t.Session.SendPaced("show clock`rshow users`r")
+    Wait-NotPacing $t.Session
+    Assert-Equal 'show version|confirm-me' (@($t.Device.Sent) -join '|') 'the waiting paste was typed into the question'
+    $t.Session.Dispose()
+
+    $t = New-PasteSession
+    $t.Session.SendPaced("show version`rslow`r")
+    $t.Session.SendPaced("show clock`r")
+    $t.Session.SendPaced("show users`rshow version`r")
+    Wait-NotPacing $t.Session
+    Assert-Equal 'show version|slow|show clock|show users|show version' (@($t.Device.Sent) -join '|') 'the waiting pastes, in their order'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a cancelled paste takes the waiting one with it' {
+    $t = New-PasteSession
+    $t.Session.SendPaced("slow`rslow`rslow`r")
+    $t.Session.SendPaced("show clock`r")
+    Start-Sleep -Milliseconds 100
+    $t.Session.CancelPaced()
+    Wait-NotPacing $t.Session
+    Assert-True (@($t.Device.Sent) -notcontains 'show clock') (@($t.Device.Sent) -join '|')
+    $t.Session.Dispose()
+}
+
+Test-Case 'only an invitation to go on counts as asking for Return' {
+    $term = New-Object PSTerm.Vt.TerminalEmulator(80, 10, 100)
+    $session = New-Object PSTerm.TerminalSession((New-Object FakeIosDevice), (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    foreach ($line in 'Press RETURN to get started!', 'Please press Enter to activate this console.', 'Press any key to continue') {
+        $term.Write("`r`n$line"); Assert-True ($session.AsksForReturn()) $line
+    }
+    foreach ($line in 'Press any key to stop autoboot: 3', 'Press enter to interrupt the boot', 'Press any key to enter setup') {
+        $term.Write("`r`n$line"); Assert-True (-not $session.AsksForReturn()) "Enter would be pressed into: $line"
+    }
+    $session.Dispose()
+}
+
 Test-Case 'a paced paste goes on into a question when the next line can only be an answer' {
     $t = New-PasteSession
     $t.Session.SendPaced("confirm-me`ry`rshow version`r")
@@ -577,6 +617,19 @@ Test-Case 'a silent serial console is woken with one Enter, then sent the comman
     Start-PSTermAutoInput -Tab (New-AutoInputTab $session 'Serial') -Lines @('show clock')
     Wait-Pumping 9000 { @($device.Sent).Count -ge 2 }
     Assert-Equal '|show clock' (@($device.Sent) -join '|')
+    $session.Dispose()
+}
+
+Test-Case 'a local shell takes the commands at any quiet line, and gets no Enter of its own' {
+    $term = New-Object PSTerm.Vt.TerminalEmulator(80, 10, 100)
+    $device = New-Object FakeIosDevice
+    $device.StartDelayMs = 600000
+    $session = New-Object PSTerm.TerminalSession($device, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    $session.Connect()
+    $term.Write('~ ' + [char]0x276F + ' ')
+    Start-PSTermAutoInput -Tab (New-AutoInputTab $session 'Shell') -Lines @('git status')
+    Wait-Pumping 3000 { @($device.Sent).Count -ge 1 }
+    Assert-Equal 'git status' (@($device.Sent) -join '|')
     $session.Dispose()
 }
 
@@ -784,8 +837,27 @@ Test-Case 'nothing is copied without room, without the SCP server, or from an un
 Test-Case 'a checksum that differs is reported, and a destination that is not one is refused' {
     $r = Invoke-TestCopy -Answers @{ 'dir' = $dirFree; 'show running-config' = $scpOn; 'verify /md5' = @('verify /md5 (flash:/x) = 00000000000000000000000000000000') }
     Assert-True ($r.Problem -match 'damaged') $r.Problem
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-TestCopy -Answers @{} -Destination ('flash:' + ('a' * 40) + ' x')
+    Assert-True ($r.Problem -match 'not a place' -and $clock.Elapsed.TotalSeconds -lt 5) "$($r.Problem) after $([int]$clock.Elapsed.TotalSeconds) s"
     $r = Invoke-TestCopy -Answers @{} -Destination 'flash: ; reload'
     Assert-True ($r.Problem -match 'not a place' -and $r.Commands.Count -eq 0) $r.Problem
+}
+Test-Case 'through a jump host the device password answers only a question that names the device' {
+    foreach ($case in @(@('lab@jump.example', $false), @('lab@sw.example', $true))) {
+        # cmd stands in for scp: it asks as ssh does and says what it was given.
+        $line = 'cmd.exe /v /c "set /p x=' + $case[0] + '''s password: & echo got !x!"'
+        $scp = New-Object PSTerm.Automation.ScpUpload($line, 'device-secret', '', 'sw.example')
+        try {
+            $scp.Start()
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            while (-not $scp.Done -and $clock.ElapsedMilliseconds -lt 8000) { Start-Sleep -Milliseconds 50 }
+            Start-Sleep -Milliseconds 300
+            if ($case[1]) { Assert-True ($scp.Output -match 'got device-secret') "not answered: $($scp.Output) $($scp.Problem)" }
+            else { Assert-True ($scp.Problem -match 'was not sent' -and $scp.Output -notmatch 'device-secret') "$($scp.Problem) $($scp.Output)" }
+        }
+        finally { $scp.Dispose() }
+    }
 }
 Remove-Item -LiteralPath $copyFile -Force
 

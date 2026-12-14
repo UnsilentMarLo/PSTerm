@@ -2644,7 +2644,12 @@ namespace PSTerm.Render
             if (command == null || command.EndAbs <= command.OutputAbs) return string.Empty;
             lock (_sync)
             {
-                return _term.Screen.GetText(command.OutputAbs, 0, command.EndAbs - 1, int.MaxValue, false).TrimEnd();
+                // A full scrollback drops lines at the top while a menu is open: the numbers move with it.
+                long moved = Math.Max(0, EvictedLines() - command.Evicted);
+                int from = (int)Math.Max(0, command.OutputAbs - moved);
+                int to = (int)Math.Max(-1, command.EndAbs - moved - 1);
+                if (to < from) return string.Empty;
+                return _term.Screen.GetText(from, 0, to, int.MaxValue, false).TrimEnd();
             }
         }
 

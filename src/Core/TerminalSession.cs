@@ -149,6 +149,8 @@ namespace PSTerm
             {
                 if (value != null) value.DeviceEncoding = _decoder.Kind;
                 _logger = value;
+                // One attached to a running session needs the height as much as one given before Connect.
+                TellLoggerTheScreenHeight(_term.Rows);
             }
         }
 
@@ -250,6 +252,15 @@ namespace PSTerm
         private volatile bool _cancelPacing;
         private volatile StringBuilder _paceCapture;   // what the device says while a paste is fed to it
 
+        private sealed class PendingPaste
+        {
+            public List<string> Lines;
+            public bool LastLineEnds;
+            public int Block;
+        }
+        // Pastes made while one is still going out, oldest first. Guarded by _pacingGate, as _pacing is.
+        private readonly Queue<PendingPaste> _waiting = new Queue<PendingPaste>();
+
         /// <summary>True while a pasted block is being fed to the device line by line.</summary>
         public bool IsPacing { get { return Volatile.Read(ref _pacing) != 0; } }
 
@@ -285,35 +296,81 @@ namespace PSTerm
             // A file transfer owns the line; nothing typed or pasted may reach it.
             if (_transferLink != null) return;
 
+            PendingPaste paste = new PendingPaste();
+            paste.Lines = lines;
+            paste.LastLineEnds = endsWithBreak;
+            paste.Block = blockLines;
+
+            bool queued = false;
+            lock (_pacingGate)
+            {
+                if (IsPacing)
+                {
+                    // A paste is already running: this one, of one line or many, waits its turn behind it.
+                    _waiting.Enqueue(paste);
+                    queued = true;
+                }
+                else if (lines.Count > 1)
+                {
+                    _cancelPacing = false;
+                    Interlocked.Exchange(ref _pacing, 1);
+                }
+            }
+            if (queued) { RaisePacing("This paste goes out after the one being sent."); return; }
             if (lines.Count <= 1)
             {
                 Send(text);
                 return;
             }
-
-            if (Interlocked.Exchange(ref _pacing, 1) != 0)
-            {
-                // A paste is already running: this one waits its turn behind it.
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    while (IsPacing && !_hasClosed) Thread.Sleep(100);
-                    SendPaced(text, blockLines);
-                });
-                return;
-            }
-
-            _cancelPacing = false;
-            ThreadPool.QueueUserWorkItem(delegate { RunPaced(lines, endsWithBreak, blockLines); });
+            ThreadPool.QueueUserWorkItem(delegate { RunPaced(paste); });
         }
 
-        private void RunPaced(List<string> lines, bool lastLineEnds, int block)
+        private void RunPaced(PendingPaste paste)
         {
+            bool textEntry = false, waited = false;
+            while (paste != null)
+            {
+                bool clean;
+                string outcome = SendOnePaste(paste, waited, ref textEntry, out clean);
+                PendingPaste next = null;
+                int dropped = 0;
+                lock (_pacingGate)
+                {
+                    if (clean && !_cancelPacing && !_hasClosed && _waiting.Count > 0) next = _waiting.Dequeue();
+                    else
+                    {
+                        // What was meant to follow would land in a password prompt, a question or the
+                        // wrong configuration mode. It is not sent, and said so.
+                        foreach (PendingPaste left in _waiting) dropped += left.Lines.Count;
+                        _waiting.Clear();
+                    }
+                    if (next == null) Interlocked.Exchange(ref _pacing, 0);
+                }
+                if (dropped > 0) outcome += " The paste waiting behind it (" + dropped.ToString() + (dropped == 1 ? " line) was not sent." : " lines) was not sent.");
+                RaisePacing(outcome);
+                paste = next;
+                waited = true;
+            }
+        }
+
+        // One paste, line by line. Clean: every line went out and the device took them.
+        private string SendOnePaste(PendingPaste paste, bool waited, ref bool textEntry, out bool clean)
+        {
+            List<string> lines = paste.Lines;
+            bool lastLineEnds = paste.LastLineEnds;
+            int block = paste.Block;
+            clean = false;
             int sent = 0;
-            bool refused = false, textEntry = false;
+            bool refused = false;
             string outcome = null;
             StringBuilder capture = new StringBuilder();
             try
             {
+                if (waited && !textEntry && !PlainAnswer.IsMatch(lines[0]))
+                {
+                    string open = QuestionAtCursor();
+                    if (open != null) return "The paste that was waiting (" + lines.Count.ToString() + " lines) was not sent: the device asks \"" + Shorten(open) + "\".";
+                }
                 for (int i = 0; i < lines.Count; i += block)
                 {
                     if (_cancelPacing) { outcome = "Paste stopped after " + sent.ToString() + " of " + lines.Count.ToString() + " lines."; break; }
@@ -367,11 +424,14 @@ namespace PSTerm
                     if (!last) RaisePacing("Pasting: " + progress + " lines...");
                 }
                 if (outcome == null)
-                    outcome = "Pasted " + lines.Count.ToString() + " lines" + (refused ? "; the device refused a command." : ".");
+                {
+                    outcome = "Pasted " + lines.Count.ToString() + (lines.Count == 1 ? " line" : " lines") + (refused ? "; the device refused a command." : ".");
+                    clean = !refused;
+                }
             }
             catch (Exception ex) { outcome = "The paste failed: " + ex.Message; }
-            finally { _paceCapture = null; Interlocked.Exchange(ref _pacing, 0); }
-            RaisePacing(outcome);
+            finally { _paceCapture = null; }
+            return outcome;
         }
 
         private static readonly Regex RefusedLine = new Regex(@"% (Invalid input|Incomplete command|Ambiguous command|Invalid command)", RegexOptions.None, TimeSpan.FromSeconds(1));
@@ -437,7 +497,7 @@ namespace PSTerm
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         private static readonly Regex Ruler = new Regex(@"^[#*=\-]{2,}$|\d%$", RegexOptions.None, TimeSpan.FromSeconds(1));
         private static readonly Regex Asks = new Regex(@"[?:]$|(\[confirm\]|\(y/n\)|\[y/n\]|\[yes/no\]|\(yes/no(/\[fingerprint\])?\))$|\s\[[^\]]*\]$", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        private static readonly Regex PressKey = new Regex(@"press (return|enter|any key)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        private static readonly Regex PressKey = new Regex(@"press (return|enter|any key)( to (continue|get started|activate|log ?in|begin|connect)\b|[\s.!:]*$)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
         /// <summary>True for a line that waits for a command: a device's or a shell's prompt, never a login or a question.</summary>
         public static bool IsCommandPromptLine(string line)

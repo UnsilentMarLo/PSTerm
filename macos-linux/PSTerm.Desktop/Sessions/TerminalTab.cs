@@ -108,7 +108,7 @@ public sealed class TerminalTab
             "Serial" => Profile.Type == "Serial",
             _ => Profile.Type == "Serial" || NetworkPrompt(s),
         };
-        if (pace && PSTerm.Vt.PasteText.CountLines(text) > 1) s.SendPaced(text, Math.Max(1, PaceLines));
+        if (s.IsPacing || (pace && PSTerm.Vt.PasteText.CountLines(text) > 1)) s.SendPaced(text, Math.Max(1, PaceLines));
         else s.Send(text);
     }
 
@@ -344,11 +344,11 @@ public sealed class TerminalTab
                 long waited = clock.ElapsedMilliseconds;
                 if (quiet && (first || session.DataChunks > seen))
                 {
-                    if (type == "Local"
+                    if (type == "Shell"
                         ? (!session.ScreenIsEmpty() && session.QuestionAtCursor() == null) || waited >= 4000
                         : session.AtCommandPrompt()) break;
                 }
-                if (!woken && type != "SSH" && type != "Local"
+                if (!woken && type != "SSH" && type != "Shell"
                     && ((session.ScreenIsEmpty() && waited >= (type == "Serial" ? 4000 : 8000)) || (quiet && session.AsksForReturn())))
                 {
                     woken = true;

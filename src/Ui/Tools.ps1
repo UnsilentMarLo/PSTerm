@@ -612,7 +612,7 @@ function Invoke-PSTermSnippet {
     if ($answer -ne 'Yes') { return }
 
     $text = ($lines -join "`r") + "`r"
-    if ($lines.Count -gt 1 -and (Test-PSTermPacePaste -State $State -Tab $tab -Text $text)) {
+    if ($tab.Session.IsPacing -or ($lines.Count -gt 1 -and (Test-PSTermPacePaste -State $State -Tab $tab -Text $text))) {
         $block = [Math]::Max(1, [int](Import-PSTermSettings -Root $State.Root).pacePasteLines)
         $tab.Session.SendPaced($text, $block)
     }

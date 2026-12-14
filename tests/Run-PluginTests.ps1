@@ -461,6 +461,12 @@ $t = $t -replace '(?s)(GigabitEthernet0/1 is up.*?)0 input errors, 0 CRC', '${1}
         $plain = Invoke-PSTermPlugin -Plugin (Get-Builtin 'config-backup') -Target $pair[0] -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -Parameter @{ Folder = (Join-Path $sandbox 'plain'); MaskSecrets = $false }
         Assert-True ([System.IO.File]::ReadAllText($plain.Rows[0].File).Contains('enable password cisco')) 'masking could not be turned off'
     }
+    Test-Case 'a MAC address made of digits is not taken for an age' {
+        $found = @(Compare-PSTermChangeOutput -Command 'show arp' -Before @('10.0.0.1 00:50:56:12:34:56 eth0') -After @('10.0.0.1 00:50:56:99:88:77 eth0'))
+        Assert-True ($found.Count -gt 0) 'two different addresses compared as the same'
+        Assert-Equal 0 @(Compare-PSTermChangeOutput -Command 'show x' -Before @('up 00:01:02, flaps 0') -After @('up 12:34:56, flaps 0')).Count 'an age is not a change'
+    }
+
     Test-Case 'change check: uptimes, ages and counters are not differences; a changed port is named field by field' {
         $before = @('Port      Name               Status       Vlan       Duplex  Speed Type', 'Gi0/1                        connected    1          a-full a-1000 10/100/1000BaseTX', 'Gi0/2                        notconnect   1            auto   auto 10/100/1000BaseTX')
         $after = @($before[0], $before[2], 'Gi0/1                        notconnect   10           auto   auto 10/100/1000BaseTX')

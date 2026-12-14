@@ -234,7 +234,12 @@ function Open-PSTermTerminalLink {
             -Message "This link goes to:`r`n`r`n$Url`r`n`r`nOpen it in the browser?"
         if ($answer -ne 'Yes') { return }
     }
-    try { & $Start $Url; Set-PSTermStatusMessage -State $State -Message "Opened $Url" }
+    try {
+        # Quotes and spaces escaped: what opens it must get one address, not several arguments.
+        $address = (New-Object System.Uri $Url).AbsoluteUri
+        & $Start $address
+        Set-PSTermStatusMessage -State $State -Message "Opened $Url"
+    }
     catch { Set-PSTermStatusMessage -State $State -Message "The link could not be opened: $($_.Exception.Message)" -Level Warning }
 }
 
@@ -651,7 +656,7 @@ function Restart-PSTermTab {
     $panes = @($State.Panes)
     $activePane = $State.PaneHost.ActivePane
     Close-PSTermTab -State $State -Index $position -Force
-    $new = New-PSTermSessionTab -State $State -Profile $profile -Temporary:$temporary
+    $new = New-PSTermSessionTab -State $State -Profile $profile -Temporary:$temporary -BaudRate ([int]$tab.BaudRate) -ManualLog ([string]$tab.ManualLog)
 
     # The new tab is appended; put it back where the old one was, in the tab row and in the split view.
     $State.TabStrip.MoveItem($State.TabStrip.Count - 1, [Math]::Min($position, $State.TabStrip.Count - 1))

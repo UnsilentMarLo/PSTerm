@@ -385,6 +385,11 @@ try {
         $made = Add-LongList
         $state.SearchBox.Focus() | Out-Null
         $state.SearchBox.Text = 'sw-07'
+        $state.SearchBox.Text = ''
+        $before = $state.Tabs.Count
+        Assert-True (Invoke-PSTermSearchKey -State $state -Key ([System.Windows.Forms.Keys]::Enter))
+        Assert-Equal $before $state.Tabs.Count 'Enter in an empty box opened a connection'
+        $state.SearchBox.Text = 'sw-07'
         Assert-True (Invoke-PSTermSearchKey -State $state -Key ([System.Windows.Forms.Keys]::Down)) 'Down was not taken'
         Assert-True ([string]$state.Tree.SelectedNode.Text).StartsWith('sw-07') "selected: $($state.Tree.SelectedNode.Text)"
         $state.SearchBox.Text = 'there is no such switch'
@@ -1456,6 +1461,28 @@ try {
             Assert-Equal 'https://example.com/x' ($opened -join '|')
         }
         finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
+    }
+    Test-Case 'a tab opened again by hand keeps its log and its line speed; a late log gets the screen height' {
+        $prof = New-PSTermProfile -Name 'kept' -Type 'Shell'; $prof.shell.commandLine = 'cmd.exe /q /k prompt sw1#'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
+        $tab = New-PSTermSessionTab -State $state -Profile $prof
+        $path = Join-Path $env:TEMP "psterm-kept-$PID.log"
+        try {
+            Pump 1500
+            Start-PSTermTabLog -State $state -Tab $tab -Path $path
+            foreach ($n in 1..3) { $tab.Session.Send("echo output-number-$n`r"); Pump 500 }
+            $tab.BaudRate = 19200
+            Restart-PSTermTab -State $state -Index ($state.TabStrip.Count - 1)
+            $new = $state.Tabs[$state.Tabs.Count - 1]
+            Pump 1500
+            Assert-True ($new.ManualLog -eq $path -and $new.BaudRate -eq 19200) "$($new.ManualLog) $($new.BaudRate)"
+            $text = Get-Content -LiteralPath $path -Raw
+            foreach ($n in 1..3) { Assert-True ($text -match "(?m)^output-number-$n\s*$") "output $n is not in the log: $text" }
+        }
+        finally {
+            Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
     }
     Test-Case 'the serial line menu changes speed and lines of a serial tab, and is not there for another one' {
         $backend = New-Object PSTerm.Backends.SerialBackend((New-Object PSTerm.Backends.SerialSettings))

@@ -658,6 +658,12 @@ Test-Case 'a line knows when text was first put on it, and forgets when it is er
     Write-Term $t "$([char]27)[H$([char]27)[2K"
     Assert-Equal 0 $t.Screen.GetAbsolute(0).Time 'erased'
 }
+Test-Case 'a noncharacter followed by a combining mark does not end the session' {
+    $t = New-Term -Cols 20 -Rows 4 -Scrollback 10
+    Write-Term $t ('a' + [char]0xFFFF + [char]0x0301 + 'b' + [char]0xFFFE + [char]0x0301 + 'c')
+    Assert-True ($t.Screen.GetLineText(0).EndsWith('c')) $t.Screen.GetLineText(0)
+}
+
 Test-Case 'ED 3 clears the scrollback' {
     $t = New-Term -Cols 10 -Rows 3 -Scrollback 50
     for ($i = 0; $i -lt 10; $i++) { Write-Term $t "l$i`r`n" }

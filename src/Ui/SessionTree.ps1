@@ -110,6 +110,8 @@ function Invoke-PSTermSearchKey {
     }
     if ($Key -notin @([System.Windows.Forms.Keys]::Enter, [System.Windows.Forms.Keys]::Down)) { return $false }
 
+    # With nothing typed there is no hit: Enter must not log in to whatever is listed first.
+    if ($Key -eq [System.Windows.Forms.Keys]::Enter -and -not $State.SearchBox.Text.Trim()) { return $true }
     Complete-PSTermSearch -State $State
     $node = Find-PSTermFirstMatch -Nodes $State.Tree.Nodes
     if (-not $node) { return $true }

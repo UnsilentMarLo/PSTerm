@@ -274,8 +274,12 @@ namespace PSTerm.Vt
                     char under = line.Cells[px].Ch;
                     if (under > ' ' && !char.IsSurrogate(under) && !char.IsSurrogate(glyph))
                     {
-                        string joined = new string(new char[] { under, glyph }).Normalize(NormalizationForm.FormC);
-                        if (joined.Length == 1) line.Cells[px].Ch = joined[0];
+                        try
+                        {
+                            string joined = new string(new char[] { under, glyph }).Normalize(NormalizationForm.FormC);
+                            if (joined.Length == 1) line.Cells[px].Ch = joined[0];
+                        }
+                        catch (ArgumentException) { }      // a noncharacter such as U+FFFF: it stays as it was
                     }
                     _active.MarkDirty(_active.CursorY);
                 }

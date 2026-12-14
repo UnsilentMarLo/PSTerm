@@ -84,7 +84,10 @@ function New-PSTermSessionTab {
         [Parameter(Mandatory)]$State,
         [Parameter(Mandatory)]$Profile,
         # A connection that is not in the saved list (quick connect, a detected port).
-        [switch]$Temporary
+        [switch]$Temporary,
+        # What a tab being opened again had chosen for itself.
+        [int]$BaudRate = 0,
+        [string]$ManualLog = ''
     )
 
     $terminal = New-Object PSTerm.Render.TerminalControl
@@ -123,7 +126,7 @@ function New-PSTermSessionTab {
         Closed      = $false
         Logger      = $null
         # A log started by hand on this tab: it carries on over a reconnect.
-        ManualLog   = ''
+        ManualLog   = $ManualLog
         LogPath     = ''
         RemoteTitle = ''
         AutoInputStarted = $false
@@ -143,7 +146,7 @@ function New-PSTermSessionTab {
         # "First available port": the tab holds a copy of the connection with the port it took.
         AutoPort    = $false
         # A line speed chosen on the tab; 0 takes the connection's.
-        BaudRate    = 0
+        BaudRate    = $BaudRate
         # "Tell me when it goes quiet / prints ...": what is waited for, or nothing.
         Watch       = $null
         WaitingForPort = $false
@@ -175,7 +178,7 @@ function New-PSTermSessionTab {
         if (-not $session) { return }
 
         if ($e.IsPaste) {
-            if (Test-PSTermPacePaste -State $State -Tab $tab -Text $e.Text) {
+            if ($session.IsPacing -or (Test-PSTermPacePaste -State $State -Tab $tab -Text $e.Text)) {
                 $lines = [int](Import-PSTermSettings -Root $State.Root).pacePasteLines
                 $session.SendPaced($e.Text, [Math]::Max(1, $lines))
                 return
@@ -803,12 +806,12 @@ function Start-PSTermAutoInput {
 
         $ready = $false
         if ($quiet -and $heard) {
-            if ($type -eq 'Local') { $ready = (-not $session.ScreenIsEmpty() -and -not $session.QuestionAtCursor()) -or ($elapsed -ge 4000) }
+            if ($type -eq 'Shell') { $ready = (-not $session.ScreenIsEmpty() -and -not $session.QuestionAtCursor()) -or ($elapsed -ge 4000) }
             else { $ready = $session.AtCommandPrompt() }
         }
 
         if (-not $ready) {
-            if (-not $wait.Woken -and $type -ne 'SSH') {
+            if (-not $wait.Woken -and $type -ne 'SSH' -and $type -ne 'Shell') {
                 $silent = $session.ScreenIsEmpty() -and $elapsed -ge $(if ($type -eq 'Serial') { 4000 } else { 8000 })
                 if ($silent -or ($quiet -and $session.AsksForReturn())) {
                     $wait.Woken = $true

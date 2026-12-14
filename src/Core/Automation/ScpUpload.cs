@@ -24,15 +24,18 @@ namespace PSTerm.Automation
         private readonly TerminalEmulator _term = new TerminalEmulator(250, 50, 200);
         private readonly Decoder _decoder = Encoding.UTF8.GetDecoder();
         private readonly object _sync = new object();
-        private readonly string _password, _passphrase;
+        private readonly string _password, _passphrase, _onlyHost;
         private bool _sentPassword, _sentPassphrase;
         private volatile bool _done;
         private int _exitCode = -1;
         private int _percent = -1;
         private string _problem = "";
 
-        public ScpUpload(string commandLine, string password, string passphrase)
+        /// <param name="onlyHost">With a jump host set: the device's host name. The password is then given
+        /// only to a question that names it. Empty without one.</param>
+        public ScpUpload(string commandLine, string password, string passphrase, string onlyHost)
         {
+            _onlyHost = onlyHost ?? "";
             _backend = new ConPtyBackend(commandLine, null, "scp");
             _backend.SetInitialSize(250, 50);
             _password = password;
@@ -112,7 +115,9 @@ namespace PSTerm.Automation
                 }
                 else if (PasswordAsk.IsMatch(last))
                 {
-                    if (!_sentPassword && !string.IsNullOrEmpty(_password)) { _sentPassword = true; answer = _password; }
+                    if (!_sentPassword && _onlyHost.Length > 0 && last.IndexOf("@" + _onlyHost, StringComparison.OrdinalIgnoreCase) < 0)
+                        stop = "Something other than the device asks for a password (the jump host?). The device's password was not sent; set up a key for the jump host first.";
+                    else if (!_sentPassword && !string.IsNullOrEmpty(_password)) { _sentPassword = true; answer = _password; }
                     else if (!_sentPassword) stop = "The device asks for a password and none is saved.";
                 }
                 if (_sentPassword && asked > 1) stop = "The device did not take the password.";

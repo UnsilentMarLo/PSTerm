@@ -19,7 +19,8 @@ function ConvertTo-PSTermStableText {
     $t = $t -replace '(?i)\b(Last (input|output|clearing of [^,]*))[^,]*', '$1 <age>'
     $t = $t -replace '(?i)\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]* (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* +\d{1,2}( +\d{4})?', '<date>'
     $t = $t -replace '\b(\d+y)?(\d+w)\d+d\b|\b\d+d\d+h\b|\b\d+y\d+w\b|\b\d+h\d+m\d*s?\b', '<age>'
-    $t = $t -replace '\b\d{1,3}:\d{2}:\d{2}(\.\d+)?\b', '<age>'
+    # Not inside a longer run of colon groups: 00:50:56:12:34:56 is an address, not two ages.
+    $t = $t -replace '(?<![\w]|[0-9A-Fa-f:]:)\d{1,3}:\d{2}:\d{2}(\.\d+)?(?!\w|:[0-9A-Fa-f])', '<age>'
     $t = $t -replace '(?i)\b\d+ (years?|weeks?|days?|hours?|minutes?|seconds?|milliseconds?|msecs?|secs?|mins?)\b', '<n> $1'
     $t = $t -replace '(?i)\b\d+ (packets?/sec|bits/sec|packets?|bytes|broadcasts|multicasts|input errors|output errors|errors|drops|discards|runts|giants|throttles|CRC|frame|overrun|ignored|collisions|interface resets|output buffer failures|underruns|deferred|babbles|late collision|lost carrier|no carrier|pause input|pause output|watchdog|unknown protocol drops|no buffer)\b', '<n> $1'
     $t = $t -replace '(?i)\b(reliability|txload|rxload) \d+/255', '$1 <n>/255'

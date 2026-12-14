@@ -70,7 +70,7 @@ function Copy-PSTermDeviceFile {
     $name = $file.Name
     if ($name -notmatch '^[A-Za-z0-9._()+-]+$') { throw "The device cannot take the file name '$name'. Rename the file: letters, digits, dots, hyphens and underscores only." }
     $folder = $Destination.Trim()
-    if ($folder -notmatch '^[A-Za-z][A-Za-z0-9-]*:(/?[A-Za-z0-9._-]+)*/?$') { throw "'$Destination' is not a place on the device. Give a file system and a folder, for example flash: or bootflash:/images." }
+    if ($folder -notmatch '^[A-Za-z][A-Za-z0-9-]*:/?([A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/?)?$') { throw "'$Destination' is not a place on the device. Give a file system and a folder, for example flash: or bootflash:/images." }
     $folder = $folder.TrimEnd('/')
     $remote = "$folder/$name"
     $size = [long]$file.Length
@@ -121,7 +121,8 @@ function Copy-PSTermDeviceFile {
         else {
             $line = [PSTerm.Backends.ConPtyCommands]::BuildScpCommandLine($options, $file.FullName, $remote)
             $passphrase = $(if ($Login.PSObject.Properties['KeyPassphrase']) { [string]$Login.KeyPassphrase } else { '' })
-            $scp = New-Object PSTerm.Automation.ScpUpload($line, [string]$Login.Password, $passphrase)
+            $onlyHost = $(if ($options.ProxyJump) { [string]$options.Host } else { '' })
+            $scp = New-Object PSTerm.Automation.ScpUpload($line, [string]$Login.Password, $passphrase, $onlyHost)
             try {
                 $Status['Upload'] = $scp
                 $scp.Start()
