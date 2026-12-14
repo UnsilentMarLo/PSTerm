@@ -1883,10 +1883,10 @@ function Show-PSTermSettings {
     }
     $rightClick = Add-PSTermField $terminal 'Right click' (New-PSTermComboField -Items @($clickChoices.Values) -Value $(if ($clickChoices.Contains([string]$settings.rightClick)) { $clickChoices[[string]$settings.rightClick] } else { $clickChoices.CopyOrPaste })) $theme -Tips $shell.Tips `
         -Tip 'Copy the selection, or paste: as in Windows Terminal - with text selected a right click copies it, without, it pastes. Copy the selection and paste it in: as in PuTTY or SecureCRT, the selected text is typed straight into the terminal. Paste: always paste. Show a menu: Copy, Paste, Select all, Find and more.'
-    $lineTimes = Add-PSTermField $terminal '' (New-PSTermCheckField 'Show when each line arrived' ([bool]$settings.showLineTimes)) $theme -Tips $shell.Tips `
-        -Tip 'The time at the right end of a line, where the line leaves room, once for each second of output.'
     $copySelect = Add-PSTermField $terminal '' (New-PSTermCheckField 'Copy text as soon as it is selected' ([bool]$settings.copyOnSelect)) $theme -Tips $shell.Tips `
         -Tip 'Puts the selected text on the clipboard when you let go of the mouse button, without Ctrl+C.'
+    $lineTimes = Add-PSTermField $terminal '' (New-PSTermCheckField 'Show when each line arrived' ([bool]$settings.showLineTimes)) $theme -Tips $shell.Tips `
+        -Tip 'The time at the right end of a line, where the line leaves room, once for each second of output.'
     $widthChoices = @('Fit the window', '80', '132', '160', '200', '250')
     $columns = Add-PSTermField $terminal 'Width (columns)' (New-PSTermComboField -Items $widthChoices -Value $(if ((ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) -gt 0) { [string](ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) } else { 'Fit the window' }) -Editable) $theme -Tips $shell.Tips `
         -Tip 'How many columns the device is told the terminal has, for connections and folders that set none. Fit the window: as many as fit, changing with the window. A number (20 to 500) keeps long lines from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways.'
