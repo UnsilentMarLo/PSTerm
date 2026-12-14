@@ -44,28 +44,31 @@ namespace PSTerm.Vt
         public void SetEncoding(TerminalEncoding kind)
         {
             _kind = kind;
+            _encoding = EncodingFor(kind);
+            _decoder = _encoding.GetDecoder();
+        }
+
+        /// <summary>The .NET encoding a terminal encoding stands for.</summary>
+        public static Encoding EncodingFor(TerminalEncoding kind)
+        {
             switch (kind)
             {
                 case TerminalEncoding.Latin1:
-                    _encoding = Encoding.GetEncoding(28591);
-                    break;
+                    return Encoding.GetEncoding(28591);
                 case TerminalEncoding.Ascii:
-                    _encoding = Encoding.ASCII;
-                    break;
+                    return Encoding.ASCII;
                 case TerminalEncoding.Oem:
-                    try { _encoding = Encoding.GetEncoding(437); }
-                    catch (ArgumentException) { _encoding = Encoding.GetEncoding(28591); }
-                    break;
+                    try { return Encoding.GetEncoding(437); }
+                    catch (ArgumentException) { return Encoding.GetEncoding(28591); }
+                    catch (NotSupportedException) { return Encoding.GetEncoding(28591); }
                 default:
                     // Replacement fallback: a malformed byte becomes U+FFFD instead of
                     // throwing or silently vanishing, so a corrupt line stays readable.
-                    _encoding = Encoding.GetEncoding(
+                    return Encoding.GetEncoding(
                         "utf-8",
                         EncoderFallback.ReplacementFallback,
                         DecoderFallback.ReplacementFallback);
-                    break;
             }
-            _decoder = _encoding.GetDecoder();
         }
 
         /// <summary>Discard any partial multi-byte sequence. Call on reconnect.</summary>

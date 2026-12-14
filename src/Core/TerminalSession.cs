@@ -145,7 +145,11 @@ namespace PSTerm
         public SessionLogger Logger
         {
             get { return _logger; }
-            set { _logger = value; }
+            set
+            {
+                if (value != null) value.DeviceEncoding = _decoder.Kind;
+                _logger = value;
+            }
         }
 
         public void Connect()

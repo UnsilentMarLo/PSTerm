@@ -555,6 +555,24 @@ Test-Case 'ED 3 clears the scrollback' {
 
 Write-Host "`nResize" -ForegroundColor Yellow
 
+Test-Case 'the log of a Latin-1 or code page session keeps its umlauts' {
+    foreach ($case in @(@('Latin1', 28591), @('Oem', 437), @('Utf8', 65001))) {
+        $path = Join-Path ([IO.Path]::GetTempPath()) ('psterm-enc-' + [guid]::NewGuid().ToString('N') + '.log')
+        try {
+            $options = New-Object PSTerm.Io.SessionLoggerOptions
+            $options.PathTemplate = $path
+            $logger = New-Object PSTerm.Io.SessionLogger($options, $null)
+            $logger.DeviceEncoding = [PSTerm.Vt.TerminalEncoding]$case[0]
+            $text = 'description B' + [char]0xFC + 'ro M' + [char]0xFC + 'nchen'
+            $bytes = [Text.Encoding]::GetEncoding([int]$case[1]).GetBytes($text + "`r`n")
+            $logger.WriteFromHost($bytes, 0, $bytes.Length)
+            $logger.Close()
+            Assert-Equal $text ([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8).Trim([char]0xFEFF, "`r", "`n")) "as $($case[0])"
+        }
+        finally { Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue }
+    }
+}
+
 Test-Case 'narrowing hides the end of long lines and widening shows it again' {
     $t = New-Term -Cols 20 -Rows 4 -Scrollback 50
     Write-Term $t "abcdefghij`r`nklmno`r`n"

@@ -18,6 +18,7 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using PSTerm.Vt;
 
 namespace PSTerm.Io
 {
@@ -310,14 +311,27 @@ namespace PSTerm.Io
             _signal.Set();
         }
 
+        private volatile int _encoding = (int)TerminalEncoding.Utf8;
+
+        /// <summary>
+        /// The encoding the device sends in. The log itself is always UTF-8; without this an
+        /// umlaut from a Latin-1 or code page device was written as a replacement character.
+        /// </summary>
+        public TerminalEncoding DeviceEncoding
+        {
+            get { return (TerminalEncoding)_encoding; }
+            set { _encoding = (int)value; }
+        }
+
         // =====================================================================
         // Consumer side - the writer thread
         // =====================================================================
 
         private void WriteLoop()
         {
-            System.Text.Decoder hostDecoder = new UTF8Encoding(false, false).GetDecoder();
-            System.Text.Decoder userDecoder = new UTF8Encoding(false, false).GetDecoder();
+            System.Text.Decoder hostDecoder = null;
+            System.Text.Decoder userDecoder = null;
+            int decoding = -1;
             char[] chars = new char[8192];
 
             while (true)
@@ -333,7 +347,17 @@ namespace PSTerm.Io
                         entry = _queue.Dequeue();
                     }
 
-                    try { WriteEntry(entry, hostDecoder, userDecoder, ref chars); }
+                    try
+                    {
+                        if (decoding != _encoding)
+                        {
+                            decoding = _encoding;
+                            Encoding encoding = StreamDecoder.EncodingFor((TerminalEncoding)decoding);
+                            hostDecoder = encoding.GetDecoder();
+                            userDecoder = encoding.GetDecoder();
+                        }
+                        WriteEntry(entry, hostDecoder, userDecoder, ref chars);
+                    }
                     catch (IOException ex) { RaiseFault("The log could not be written: " + ex.Message); }
                     catch (ObjectDisposedException) { return; }
                     catch (Exception ex) { _stream = null; RaiseFault("The log stopped: " + ex.Message); }
