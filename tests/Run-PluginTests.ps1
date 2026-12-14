@@ -461,6 +461,41 @@ $t = $t -replace '(?s)(GigabitEthernet0/1 is up.*?)0 input errors, 0 CRC', '${1}
         $plain = Invoke-PSTermPlugin -Plugin (Get-Builtin 'config-backup') -Target $pair[0] -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -Parameter @{ Folder = (Join-Path $sandbox 'plain'); MaskSecrets = $false }
         Assert-True ([System.IO.File]::ReadAllText($plain.Rows[0].File).Contains('enable password cisco')) 'masking could not be turned off'
     }
+    Test-Case 'change check: uptimes, ages and counters are not differences; a changed port is named field by field' {
+        $before = @('Port      Name               Status       Vlan       Duplex  Speed Type', 'Gi0/1                        connected    1          a-full a-1000 10/100/1000BaseTX', 'Gi0/2                        notconnect   1            auto   auto 10/100/1000BaseTX')
+        $after = @($before[0], $before[2], 'Gi0/1                        notconnect   10           auto   auto 10/100/1000BaseTX')
+        $found = @(Compare-PSTermChangeOutput -Platform 'cisco_ios' -Command 'show interfaces status' -Before $before -After $after)
+        Assert-Equal 1 $found.Count ($found | Out-String)
+        Assert-Equal 'changed' $found[0].Change; Assert-Equal 'Gi0/1' $found[0].Item
+        Assert-True ($found[0].Detail -match 'status: connected -> notconnect' -and $found[0].Detail -match 'vlan_id: 1 -> 10') $found[0].Detail
+        $arp = { param($age) @('Protocol  Address          Age (min)  Hardware Addr   Type   Interface', "Internet  10.0.0.1              $age   0011.2233.4455  ARPA   Vlan1") }
+        Assert-Equal 0 @(Compare-PSTermChangeOutput -Platform 'cisco_ios' -Command 'show ip arp' -Before (& $arp 3) -After (& $arp 118)).Count 'an age is not a change'
+
+        $old = @('lab uptime is 3 weeks, 2 days', '  5 minute input rate 1000 bits/sec, 2 packets/sec', '     12 packets input, 900 bytes', 'O 10.1.0.0/24 [110/2] via 10.0.0.2, 2w3d, Vlan1', 'ntp server 10.0.0.9')
+        $new = @('lab uptime is 4 minutes', 'O 10.1.0.0/24 [110/2] via 10.0.0.2, 00:03:11, Vlan1', '  5 minute input rate 99000 bits/sec, 40 packets/sec', '     990001 packets input, 1 bytes', 'ntp server 10.0.0.10')
+        $lines = @(Compare-PSTermChangeOutput -Command 'show something' -Before $old -After $new)
+        Assert-Equal 'gone: ntp server 10.0.0.9|new: ntp server 10.0.0.10' (@($lines | ForEach-Object { "$($_.Change): $($_.Detail)" }) -join '|')
+    }
+    Test-Case 'change check: the first run keeps a copy, the next one says what is different' {
+        $folder = Join-Path $sandbox 'changes'
+        $check = Get-Builtin 'change-check'
+        Assert-True ($null -ne $check -and -not $check.Problem) "the plugin does not load: $($check.Problem)"
+        $ask = @{ Folder = $folder; Change = 'uplink move'; Commands = "show interfaces status`nshow version" }
+        $run = { param($mutate, $values) Invoke-PSTermPlugin -Plugin $check -Target $pair -Store $store -Root $sandbox -SessionFactory (New-FactoryText -Mutate $mutate) -Parameter $values }
+        $first = & $run '' $ask
+        Assert-Equal 0 @($first.Hosts | Where-Object { $_.Status -ne 'OK' }).Count "hosts: $($first.Hosts | Out-String)"
+        Assert-Equal 2 @($first.Rows | Where-Object { $_.Status -eq 'saved' }).Count ($first.Rows | Out-String)
+        $same = & $run '$t = $t.Replace("14 minutes", "3 hours, 1 minute")' $ask
+        Assert-Equal 2 @($same.Rows | Where-Object { $_.Status -eq 'same' }).Count "a new uptime was reported: $($same.Rows | Format-List | Out-String) $($same.Hosts | Format-List | Out-String)"
+        # No commands given: the ones in the copy are asked again.
+        $moved = & $run '$t = $t -replace "(Gi0/10\s+)connected", "`${1}disabled "' @{ Folder = $folder; Change = 'uplink move' }
+        $port = @($moved.Rows | Where-Object { $_.Target -eq 'lab-core' -and $_.Item -eq 'Gi0/10' })
+        Assert-Equal 1 $port.Count ($moved.Rows | Out-String)
+        Assert-True ($port[0].Status -eq 'ATTENTION' -and $port[0].Change -match 'status: connected -> disabled') $port[0].Change
+        Assert-Equal 2 @(Get-ChildItem -LiteralPath $folder -Recurse -Filter 'before-*.txt').Count 'a later run replaced the Before copy'
+        $none = & $run '' @{ Folder = $folder; Change = 'another'; Phase = 'After' }
+        Assert-True (@($none.Rows | Where-Object { $_.Change -match 'no Before copy' }).Count -eq 2) ($none.Rows | Out-String)
+    }
     Test-Case 'config drift: same, drifted (with the block), no backup; masked copies do not differ on every secret' {
         $folder = Join-Path $sandbox 'drift'
         $drift = Get-Builtin 'config-drift'

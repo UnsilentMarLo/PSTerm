@@ -283,7 +283,7 @@ paste in the middle of a line. Other sessions (a Linux shell) get the paste at o
 
 *Plugins...* in the menu opens a window that runs a small script against many devices at
 once and shows what comes back as a table you can sort and save as CSV. Pick a plugin, fill in
-its form, pick devices (a click on a folder name picks all listed under it), and Run. Nine ship with PSTerm,
+its form, pick devices (a click on a folder name picks all listed under it), and Run. Eleven ship with PSTerm,
 all read-only:
 
 | Plugin | What it gives you |
@@ -297,6 +297,7 @@ all read-only:
 | Config backup | the running configuration of each device as a dated file, with what changed since the last copy (compared by block: a `no shutdown` is named after the interface it is under, noise like clock stamps is ignored); secrets can be masked. *Compare backups...* (main menu) shows what changed between any two saved copies of a device |
 | Find an endpoint | where a MAC address, an IP address or a port description is, from the MAC and ARP tables, with uplinks told apart |
 | Config drift | the running configuration of each device right now against its newest saved copy (the ones Config backup writes): *same* or *drifted*, with the lines added and removed and the block each is in, or *no backup*; secrets are masked on both sides, nothing is saved |
+| Change check | run it before a change and again after it: ports, VLANs, port channels, neighbours and routing (or the commands you give) that are different, named per port or neighbour where a template reads the output; uptimes, ages and counters are ignored |
 | Compliance check | the running configuration against a list of rules (HTTP server off, no default SNMP communities, ...) that you can extend |
 
 The window is opened by the **Plugins** button on the toolbar (or the menu). Its device list holds

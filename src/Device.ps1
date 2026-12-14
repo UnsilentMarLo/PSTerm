@@ -16,6 +16,7 @@ Set-StrictMode -Version Latest
 
 # Comparing two copies of a configuration (by block) is used by the backup below.
 . (Join-Path $PSScriptRoot 'ConfigDiff.ps1')
+. (Join-Path $PSScriptRoot 'ChangeCheck.ps1')
 
 function Get-PSTermDriver {
     <#

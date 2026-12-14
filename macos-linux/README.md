@@ -151,9 +151,9 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
 - A connection's own font and size (in points, as on Windows; Consolas 10.5 from a PC count as the
   default), and a fixed terminal width per connection, folder or in Settings: a width wider than the
   window scrolls sideways with Shift + wheel or a sideways swipe.
-- *Plugins* (ribbon, or *Shell > Plugins...*): the ten plugins of the Windows build (interface and device
-  health, optics, inventory, neighbours and topology, config backup and drift, compliance, find an
-  endpoint, run commands) and your own from a `Plugins` folder in the PSTerm folder, which are approved
+- *Plugins* (ribbon, or *Shell > Plugins...*): the eleven plugins of the Windows build (interface and device
+  health, optics, inventory, neighbours and topology, config backup and drift, change check,
+  compliance, find an endpoint, run commands) and your own from a `Plugins` folder in the PSTerm folder, which are approved
   once before they run. Pick devices, fill in the plugin's form, run; the table sorts by any column,
   copies to a spreadsheet and saves as CSV; the topology is drawn and saves as SVG or PNG; each run
   writes a log. Logins come from the connections or from a saved credential, passwords from the Keychain.

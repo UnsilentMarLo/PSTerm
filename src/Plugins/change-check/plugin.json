@@ -1,0 +1,14 @@
+{
+  "title": "Change check",
+  "description": "Run it before a change and again after it: it shows what is different on each device (ports, neighbors, routes, VLANs, or the commands you give). Uptimes and counters are ignored. Only look-only commands are accepted.",
+  "version": "1.0",
+  "driver": "any",
+  "timeoutSec": 600,
+  "parameters": {
+    "Change": { "label": "Name of the change", "tip": "The copies of one change are kept together under this name. Use a new name for a new change." },
+    "Phase": { "label": "This run is", "tip": "Auto takes the Before copy the first time and compares with it from then on. Before takes a new copy, After compares." },
+    "Commands": { "label": "Commands", "tip": "One command per line. Empty uses a set for the kind of device: interfaces, VLANs, port channels, neighbors, routing." },
+    "Folder": { "label": "Keep the copies in", "tip": "Empty uses PSTerm Change Checks in your Documents folder." },
+    "MaskSecrets": { "label": "Mask passwords and keys", "tip": "Replace passwords, secrets and keys with <removed> before the output is written to disk." }
+  }
+}
