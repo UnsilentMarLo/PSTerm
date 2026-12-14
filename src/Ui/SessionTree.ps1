@@ -77,6 +77,14 @@ function Update-PSTermPortMarks {
     }
 }
 
+function Complete-PSTermSearch {
+    <# Build the list for what is in the search box now, if the pause after typing has not yet. #>
+    param([Parameter(Mandatory)]$State)
+    if (-not $State.SearchPause -or -not $State.SearchPause.Enabled) { return }
+    $State.SearchPause.Stop()
+    Update-PSTermTree -State $State
+}
+
 function Update-PSTermTree {
     <#
     .SYNOPSIS
@@ -106,9 +114,10 @@ function Update-PSTermTree {
             # -like treats [ ] * ? as wildcards, and a lone [ is an invalid pattern
             # that throws. Searching for "[lab" must mean those characters.
             $pattern = '*' + [System.Management.Automation.WildcardPattern]::Escape($filter) + '*'
-            $profiles = @($profiles | Where-Object {
-                $target = Get-PSTermProfileTarget -Profile $_
-                ($_.name -like $pattern) -or ($target -like $pattern) -or ($_.folder -like $pattern)
+            # A plain loop, and the address only when the name and folder do not match: this runs for
+            # every connection at every search.
+            $profiles = @(foreach ($p in $profiles) {
+                if ($p.name -like $pattern -or $p.folder -like $pattern -or (Get-PSTermProfileTarget -Profile $p) -like $pattern) { $p }
             })
         }
 
@@ -120,7 +129,7 @@ function Update-PSTermTree {
             $node = $collection.Add($text)
             $node.Tag = "p:$($profile.id)"
             $node.ToolTipText = "$($profile.type): $target"
-            $cloud = Get-PSTermCloudSummary -Profile $profile
+            $cloud = $(if ($profile.PSObject.Properties['cloud']) { Get-PSTermCloudSummary -Profile $profile })
             if ($cloud) {
                 $node.ToolTipText += "`n$cloud"
                 $tree.RowTips[[string]$node.Tag] = [string]$node.ToolTipText
@@ -129,10 +138,9 @@ function Update-PSTermTree {
         }
 
         # Pinned connections come first.
-        $pinned = @(@($State.Store.pinned) | ForEach-Object {
-            $id = $_
-            $profiles | Where-Object { $_.id -eq $id }
-        } | Where-Object { $_ })
+        $byId = @{}
+        if ($tree.PinnedIds.Count -gt 0) { foreach ($p in $profiles) { if ($tree.PinnedIds.Contains([string]$p.id)) { $byId[[string]$p.id] = $p } } }
+        $pinned = @(foreach ($id in @($State.Store.pinned)) { if ($byId.ContainsKey([string]$id)) { $byId[[string]$id] } })
         if ($pinned.Count -gt 0) {
             $section = $tree.Nodes.Add('Pinned')
             $section.Tag = 'pin:'

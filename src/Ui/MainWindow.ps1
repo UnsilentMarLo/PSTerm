@@ -69,6 +69,7 @@ function New-PSTermMainWindow {
         Collapsed   = @{}
         TreeBuilding = $false
         TreeFilter = ''
+        SearchPause = $null
         # Connections waiting for a reverse-DNS answer.
         Lookups     = (New-Object System.Collections.Generic.List[psobject])
         MainTimer   = $null
@@ -493,7 +494,16 @@ function New-PSTermMainWindow {
 
     $connectButton.Add_Click({ Invoke-PSTermQuickConnect -State $state }.GetNewClosure())
 
-    $searchBox.Add_TextChanged({ Update-PSTermTree -State $state }.GetNewClosure())
+    # The list is rebuilt once the typing pauses: rebuilding for every letter made a long list lag behind the keys.
+    $searchPause = New-Object System.Windows.Forms.Timer
+    $searchPause.Interval = 200
+    $searchPause.Add_Tick({ Complete-PSTermSearch -State $state }.GetNewClosure())
+    $state.SearchPause = $searchPause
+    $searchBox.Add_TextChanged({
+        $state.SearchPause.Stop()
+        # A short list is rebuilt fast enough to follow every letter.
+        if (@($state.Store.profiles).Count -le 150) { Update-PSTermTree -State $state } else { $state.SearchPause.Start() }
+    }.GetNewClosure())
 
     $treeHost.Add_Resize({ Update-PSTermTreeScroll -State $state }.GetNewClosure())
     $treeScroll.Add_ValueChanged({

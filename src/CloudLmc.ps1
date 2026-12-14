@@ -231,7 +231,7 @@ function Get-PSTermLmcInventory {
 function Get-PSTermCloudRecord {
     <# The cloud record of a connection, or $null for one made by hand. #>
     param([Parameter(Mandatory)]$Profile)
-    if ($Profile.PSObject.Properties.Name -contains 'cloud' -and $Profile.cloud) { $Profile.cloud } else { $null }
+    if ($Profile.PSObject.Properties['cloud'] -and $Profile.cloud) { $Profile.cloud } else { $null }
 }
 
 function Get-PSTermCloudSummary {

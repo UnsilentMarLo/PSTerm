@@ -1483,6 +1483,22 @@ Test-Case 'automatic reconnection waits longer each time, outlasts a reload, giv
     Assert-True ($again.Reconnect -and $again.Attempt -eq 1) 'a session that lasted a while did not reset the count'
 }
 
+Test-Case 'a connection written by hand without an id gets one, which is saved' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ('psterm-noid-' + [guid]::NewGuid().ToString('N'))
+    try {
+        [void](New-Item -ItemType Directory -Path (Join-Path $dir 'Profiles'))
+        $file = Join-Path $dir 'Profiles\profiles.json'
+        [IO.File]::WriteAllText($file, '{"version":2,"profiles":[{"name":"a","type":"SSH","id":"0123"},{"name":"b","type":"SSH"},{"name":"c","type":"Telnet","id":""}]}')
+        $first = Import-PSTermProfiles -Root $dir
+        $ids = @($first.profiles | ForEach-Object { [string]$_.id })
+        Assert-Equal '0123' $ids[0] 'the id that was there changed'
+        Assert-True ($ids[1] -and $ids[2]) 'no id was given'
+        $again = Import-PSTermProfiles -Root $dir
+        Assert-Equal ($ids -join ',') (@($again.profiles | ForEach-Object { [string]$_.id }) -join ',') 'the ids were not saved'
+    }
+    finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 Test-Case 'the line being typed is followed through backspace and cancel, and arrow keys are ignored' {
     $s = @{ Buffer = '' }
     Assert-True ($null -eq (ConvertTo-PSTermTypedLine -State $s -Text 'exi'))
