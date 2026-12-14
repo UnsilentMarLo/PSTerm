@@ -29,6 +29,8 @@ using Cell = PSTerm.Vt.Cell;
 using CellFlags = PSTerm.Vt.CellFlags;
 using Line = PSTerm.Vt.Line;
 using ScreenBuffer = PSTerm.Vt.ScreenBuffer;
+using ScrollbackSearch = PSTerm.Vt.ScrollbackSearch;
+using TextMatch = PSTerm.Vt.TextMatch;
 using TerminalEmulator = PSTerm.Vt.TerminalEmulator;
 using KeyEncoder = PSTerm.Vt.KeyEncoder;
 using KeyEncoderSettings = PSTerm.Vt.KeyEncoderSettings;
@@ -450,6 +452,7 @@ namespace PSTerm.Render
                 _term.Write(buffer, offset, count);
                 HoldViewport(before);
             }
+            _searchStale = true;
             _needsPaint = true;
         }
 
@@ -462,6 +465,7 @@ namespace PSTerm.Render
                 _term.Write(text);
                 HoldViewport(before);
             }
+            _searchStale = true;
             _needsPaint = true;
         }
 
@@ -769,7 +773,7 @@ namespace PSTerm.Render
             lock (_sync)
             {
                 changed = (cols != _term.Cols || rows != _term.Rows);
-                if (changed) { _term.Resize(cols, rows); _hasSelection = false; }   // resizing moves lines in and out of the history
+                if (changed) { _term.Resize(cols, rows); _hasSelection = false; _searchStale = true; }   // resizing moves lines in and out of the history
             }
 
             if (changed)
@@ -1003,6 +1007,8 @@ namespace PSTerm.Render
 
         private void OnRenderTick(object sender, EventArgs e)
         {
+            // Marks of a search belong to text: when the text changes they are looked up again.
+            if (_searchStale && _searchRows != null && unchecked(Environment.TickCount - _searchMarked) >= 250) RefreshMarks();
             if (!_needsPaint) return;
             _needsPaint = false;
             // New output adds history, scrolls the view or leaves the alternate
@@ -1260,6 +1266,7 @@ namespace PSTerm.Render
             }
 
             MapHighlights(line, cols);
+            MapSearch(abs);
 
             // Pass 1: backgrounds, merged into runs.
             int c = 0;
@@ -1407,6 +1414,23 @@ namespace PSTerm.Render
                 HighlightRule rule = _highlighter.Rule(_rowMap[col]);
                 if (!rule.Fore.IsEmpty) fore = rule.Fore;
                 if (!rule.Back.IsEmpty) back = rule.Back;
+            }
+
+            if (_rowSpans != null)
+            {
+                for (int i = 0; i < _rowSpans.Count; i++)
+                {
+                    int[] span = _rowSpans[i];
+                    if (col < span[0] || col >= span[1]) continue;
+                    bool dark = TerminalPalette.Luminance(_palette.Background) < 0.5;
+                    if (span[2] == 1) { back = Color.FromArgb(255, 190, 40); fore = Color.Black; }
+                    else
+                    {
+                        back = dark ? Color.FromArgb(104, 86, 24) : Color.FromArgb(255, 232, 150);
+                        if (ContrastTooLow(fore, back)) fore = PickReadable(back);
+                    }
+                    break;
+                }
             }
 
             if (_hasSelection && IsSelected(abs, col))
@@ -2057,6 +2081,17 @@ namespace PSTerm.Render
             }
         }
 
+        /// <summary>The scrollback and the screen as text, wrapped lines joined; the selection is left alone.</summary>
+        public string GetAllText()
+        {
+            lock (_sync)
+            {
+                ScreenBuffer screen = _term.Screen;
+                if (screen.TotalLines == 0) return string.Empty;
+                return screen.GetText(0, 0, screen.TotalLines - 1, int.MaxValue, false).TrimEnd();
+            }
+        }
+
         public void CopySelection()
         {
             string text = GetSelectedText();
@@ -2139,33 +2174,152 @@ namespace PSTerm.Render
         // Search
         // =====================================================================
 
-        /// <summary>
-        /// Find text in the scrollback, searching upward from the current view.
-        /// Returns the absolute line number, or -1.
-        /// </summary>
-        public int FindInScrollback(string needle, int fromAbs, bool forward, bool matchCase)
-        {
-            if (string.IsNullOrEmpty(needle)) return -1;
-            StringComparison cmp = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        // Where the matches are: for each row (counted from the first line ever), from, to and whether
+        // it is the one the search stands on.
+        private Dictionary<long, List<int[]>> _searchRows;
+        private string _searchNeedle;
+        private bool _searchCase;
+        private bool _searchRegex;
+        private volatile bool _searchStale;
+        private int _searchMarked;
+        private List<int[]> _rowSpans;
+        private long _searchKey;
+        private int _searchCol;
+        private bool _searchStands;
+        private int _searchCount;
+        private int _searchPosition;
+        private string _searchError = string.Empty;
 
+        /// <summary>How many matches the last search found.</summary>
+        public int SearchCount { get { return _searchCount; } }
+        /// <summary>Which of them is shown, counted from the oldest; 0 when none is.</summary>
+        public int SearchPosition { get { return _searchPosition; } }
+        /// <summary>Why the last search could not be made, or empty.</summary>
+        public string SearchError { get { return _searchError; } }
+
+        /// <summary>
+        /// Mark every match and go to the next one older or newer than the one shown, round the
+        /// ends. With <paramref name="restart"/> the search begins again: at the newest match when
+        /// going older, at the oldest when going newer. False when there is no match.
+        /// </summary>
+        public bool SearchStep(string needle, bool matchCase, bool regex, bool older, bool restart)
+        {
+            List<TextMatch> hits;
+            string error;
+            long evicted;
             lock (_sync)
             {
-                ScreenBuffer screen = _term.Screen;
-                int total = screen.TotalLines;
-                if (total == 0) return -1;
+                hits = ScrollbackSearch.FindAll(_term.Screen, needle, matchCase, regex, out error);
+                evicted = EvictedLines();
+            }
+            if (hits.Count == 0)
+            {
+                ClearSearch();
+                _searchError = error ?? string.Empty;
+                return false;
+            }
+            _searchError = error ?? string.Empty;
+            _searchNeedle = needle; _searchCase = matchCase; _searchRegex = regex;
 
-                int step = forward ? 1 : -1;
-                int abs = fromAbs;
-                for (int n = 0; n < total; n++)
+            int index = older ? hits.Count - 1 : 0;
+            if (!restart && _searchStands)
+            {
+                for (int n = 0; n < hits.Count; n++)
                 {
-                    abs += step;
-                    if (abs < 0) abs = total - 1;
-                    if (abs >= total) abs = 0;
-
-                    if (screen.GetLineText(abs).IndexOf(needle, cmp) >= 0) return abs;
+                    int i = older ? hits.Count - 1 - n : n;
+                    long key = hits[i].StartAbs + evicted;
+                    int order = key != _searchKey ? key.CompareTo(_searchKey) : hits[i].StartCol.CompareTo(_searchCol);
+                    if (older ? order < 0 : order > 0) { index = i; break; }
                 }
             }
-            return -1;
+
+            Mark(hits, evicted, index);
+
+            int history, visible;
+            lock (_sync)
+            {
+                history = _term.IsAlternateScreen ? 0 : _term.Primary.HistoryCount;
+                visible = _term.Rows;
+            }
+            int top = history - Math.Min(_scrollOffset, history);
+            if (hits[index].StartAbs < top || hits[index].StartAbs >= top + visible) ScrollToLine(hits[index].StartAbs);
+            else InvalidateAll();
+            return true;
+        }
+
+        private void Mark(List<TextMatch> hits, long evicted, int index)
+        {
+            _searchStands = true;
+            _searchKey = hits[index].StartAbs + evicted;
+            _searchCol = hits[index].StartCol;
+            _searchCount = hits.Count;
+            _searchPosition = index + 1;
+
+            Dictionary<long, List<int[]>> rows = new Dictionary<long, List<int[]>>();
+            for (int i = 0; i < hits.Count; i++)
+            {
+                TextMatch hit = hits[i];
+                for (int abs = hit.StartAbs; abs <= hit.EndAbs; abs++)
+                {
+                    List<int[]> spans;
+                    if (!rows.TryGetValue(abs + evicted, out spans)) rows[abs + evicted] = spans = new List<int[]>(1);
+                    spans.Add(new int[] { abs == hit.StartAbs ? hit.StartCol : 0, abs == hit.EndAbs ? hit.EndCol : int.MaxValue, i == index ? 1 : 0 });
+                }
+            }
+            _searchRows = rows;
+            _searchStale = false;
+            _searchMarked = Environment.TickCount;
+        }
+
+        // The same search over the text as it is now, staying on the match shown (or the one before it).
+        private void RefreshMarks()
+        {
+            List<TextMatch> hits;
+            string error;
+            long evicted;
+            lock (_sync)
+            {
+                hits = ScrollbackSearch.FindAll(_term.Screen, _searchNeedle, _searchCase, _searchRegex, out error);
+                evicted = EvictedLines();
+            }
+            if (hits.Count == 0)
+            {
+                _searchRows.Clear();
+                _searchCount = 0;
+                _searchPosition = 0;
+                _searchStale = false;
+                _searchMarked = Environment.TickCount;
+            }
+            else
+            {
+                int index = 0;
+                for (int i = hits.Count - 1; i >= 0; i--)
+                {
+                    long key = hits[i].StartAbs + evicted;
+                    if (key < _searchKey || (key == _searchKey && hits[i].StartCol <= _searchCol)) { index = i; break; }
+                }
+                Mark(hits, evicted, index);
+            }
+            InvalidateAll();
+        }
+
+        /// <summary>Take the marks of a search away.</summary>
+        public void ClearSearch()
+        {
+            bool marked = _searchRows != null;
+            _searchRows = null;
+            _searchStands = false;
+            _searchCount = 0;
+            _searchPosition = 0;
+            _searchError = string.Empty;
+            if (marked) InvalidateAll();
+        }
+
+        private void MapSearch(int abs)
+        {
+            _rowSpans = null;
+            Dictionary<long, List<int[]>> rows = _searchRows;
+            if (rows != null) rows.TryGetValue(abs + EvictedLines(), out _rowSpans);
         }
 
         /// <summary>Scroll so that the given absolute line is visible.</summary>

@@ -59,7 +59,9 @@ function New-PSTermMainWindow {
         TreeHost    = $null
         SidebarButton = $null
         SidebarExpand = $null
-        FindDialog  = $null
+        FindBar     = $null
+        Scale       = 1.0
+        RowHeight   = 0
         Status      = $null
         StatusLeft  = $null
         StatusRight = $null
@@ -134,6 +136,8 @@ function New-PSTermMainWindow {
     # One height for every control that sits in a row beside a button, so the
     # quick-connect bar, the search box and the buttons line up exactly.
     $rowHeight = [int]($form.Font.Height * 1.85)
+    $state.RowHeight = $rowHeight
+    $state.Scale = $scale
 
     # ------------------------------------------------------------- top bar ---
 
@@ -1014,6 +1018,7 @@ function Update-PSTermStatus {
     }
 
     Update-PSTermStartPage -State $State
+    Update-PSTermFindBar -State $State
 
     # The toolbar enables what the current tab can do.
     if ($ribbon) {
@@ -1043,6 +1048,7 @@ function Update-PSTermStatus {
     $parts.Add("$($terminal.Cols)x$($terminal.Rows)")
     $parts.Add([string]$tab.Profile.type)
     $parts.Add([string]$tab.Profile.terminal.encoding)
+    if ($tab.Logger) { $parts.Add('logging') }
     if ($tab.Logger) { $parts.Add('logging') }
     $parts.Add($(if ($tab.Closed) { 'disconnected' } else { 'connected' }))
 

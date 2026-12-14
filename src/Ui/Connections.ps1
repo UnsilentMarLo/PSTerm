@@ -122,6 +122,9 @@ function New-PSTermSessionTab {
         Temp        = [bool]$Temporary
         Closed      = $false
         Logger      = $null
+        # A log started by hand on this tab: it carries on over a reconnect.
+        ManualLog   = ''
+        LogPath     = ''
         RemoteTitle = ''
         AutoInputStarted = $false
         CustomTitle = $false
@@ -422,8 +425,10 @@ function Complete-PSTermConnection {
         # {user} in the log file name is whoever actually logs in.
         $logProfile = $Profile
         if ($Tab.User -and $Tab.User -ne [string]$Profile.ssh.user) { $logProfile = Copy-PSTermObject -Value $Profile; $logProfile.ssh.user = $Tab.User }
+        if ($Tab.ManualLog) { $logProfile = Get-PSTermLogProfile -Profile $logProfile -Path $Tab.ManualLog }
         $logger = New-PSTermLogger -Profile $logProfile -Root $State.Root -Failure ([ref]$loggerFailure)
         if ($logger) {
+            $Tab.LogPath = $logger.Path
             $session.Logger = $logger
             $Tab.Logger = $logger
         }

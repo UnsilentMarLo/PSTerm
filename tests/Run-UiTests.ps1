@@ -1343,27 +1343,67 @@ try {
         Update-PSTermTreeButtons -State $state
         foreach ($name in 'Edit', 'Pin', 'Delete') { Assert-True ((Get-SideButton $name).Enabled) "$name is dimmed for a connection" }
     }
-    Test-Case 'the find window is a window of its own: it does not lock the main window, and closes cleanly' {
+    Test-Case 'the find bar counts the matches, finds one across a wrapped line, and follows Enter and Esc' {
         $prof = New-PSTermProfile -Name 'findme' -Type 'Shell'; $prof.shell.commandLine = 'cmd.exe'
         [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
         $tab = New-PSTermSessionTab -State $state -Profile $prof
         try {
             Pump 800
+            $rows = $tab.Control.Terminal.Screen.Rows
             Show-PSTermFind -State $state
-            Assert-True ($null -ne $state.FindDialog -and $state.FindDialog.Visible) 'the find window is not showing'
-            Assert-True $state.Form.Enabled 'the main window was locked'
-            Assert-True ($state.FindDialog.FormBorderStyle -eq 'FixedDialog') 'not the standard dialog frame'
-            Assert-True ($state.FindDialog.Owner -eq $state.Form) 'not owned by the main window'
-            # a second request brings the same window back instead of opening another
-            $first = $state.FindDialog; Show-PSTermFind -State $state
-            Assert-True ([object]::ReferenceEquals($first, $state.FindDialog)) 'a second window opened'
-            # the main window still works while it is open
-            Set-PSTermStatusMessage -State $state -Message 'still alive'
-            Assert-Equal 'still alive' $state.StatusLeft.Text
-            $state.FindDialog.Close(); Pump 200
-            Assert-True ($null -eq $state.FindDialog) 'the window was not forgotten after closing'
+            $bar = $state.FindBar
+            Pump 200
+            Assert-True ($bar.Panel.Visible) 'the bar is not showing'
+            Assert-Equal $rows $tab.Control.Terminal.Screen.Rows 'opening the bar resized the session'
+            Assert-True ($state.PaneHost.Bounds.Contains($bar.Panel.Bounds)) "the bar is not over the terminal: $($bar.Panel.Bounds) in $($state.PaneHost.Bounds)"
+            Assert-Equal $bar.Older.Height $bar.Input.Parent.Height 'the buttons are not as tall as the field'
+            $cols = $tab.Control.Terminal.Screen.Cols
+            $tab.Control.Feed("`r`nneedle one`r`n" + ('-' * ($cols - 3)) + "needle two`r`nNEEDLE three`r`n")
+            Pump 200
+            $bar.Input.Text = 'needle'
+            Invoke-PSTermFindStep -State $state -Restart
+            Assert-Equal '3 of 3' $bar.Result.Text 'the wrapped one is missed, or capitals are not ignored'
+            Invoke-PSTermFindStep -State $state
+            Assert-Equal '2 of 3' $bar.Result.Text
+            Invoke-PSTermFindStep -State $state -Newer
+            Assert-Equal '3 of 3' $bar.Result.Text
+            $bar.Case.Checked = $true
+            Assert-Equal '2 of 2' $bar.Result.Text 'match case is ignored'
+            $bar.Regex.Checked = $true
+            $bar.Input.Text = 'need(le) t[a-z]+'
+            Invoke-PSTermFindStep -State $state -Restart
+            Assert-Equal '1 of 1' $bar.Result.Text
+            $bar.Input.Text = 'need('
+            Invoke-PSTermFindStep -State $state -Restart
+            Assert-True ($bar.Result.Text -and $bar.Result.Text -notmatch ' of ') "a broken pattern: $($bar.Result.Text)"
+            Close-PSTermFind -State $state
+            Assert-True (-not $bar.Panel.Visible) 'the bar stayed'
+            Assert-Equal 0 $tab.Control.SearchCount 'the marks stayed'
         }
-        finally { if ($state.FindDialog) { $state.FindDialog.Close() }; Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
+        finally { Close-PSTermFind -State $state; Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
+    }
+    Test-Case 'the scrollback can be saved, and a log started and stopped on an open tab' {
+        $prof = New-PSTermProfile -Name 'keepme' -Type 'Shell'; $prof.shell.commandLine = 'cmd.exe /q /k echo from-the-device'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
+        $tab = New-PSTermSessionTab -State $state -Profile $prof
+        $folder = Join-Path ([System.IO.Path]::GetTempPath()) ('psterm-keep-' + [Guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $folder)
+        try {
+            Pump 1200
+            $text = Join-Path $folder 'all.txt'
+            Save-PSTermScrollback -State $state -Tab $tab -Path $text
+            Assert-True ((Get-Content -Raw -LiteralPath $text) -match 'from-the-device') 'the scrollback was not saved'
+            $log = Join-Path $folder 'session.log'
+            Start-PSTermTabLog -State $state -Tab $tab -Path $log
+            Assert-True ($null -ne $tab.Logger -and [object]::ReferenceEquals($tab.Session.Logger, $tab.Logger)) 'the session does not log'
+            Assert-True (@(Get-PSTermLogEntries -State $state -Tab $tab).Text -contains 'Stop logging') 'no way to stop it'
+            $tab.Session.Send("echo typed-after-start`r")
+            Pump 1500
+            Stop-PSTermTabLog -State $state -Tab $tab
+            Assert-True ($null -eq $tab.Logger -and $null -eq $tab.Session.Logger) 'still logging'
+            Assert-True ((Get-Content -Raw -LiteralPath $log) -match 'typed-after-start') 'the log does not hold what came after the start'
+        }
+        finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
     }
     Test-Case 'a narrow window moves the toolbar buttons that do not fit into a More menu instead of cutting them off' {
         $oldWidth = $form.Width

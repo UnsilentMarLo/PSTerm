@@ -265,7 +265,9 @@ namespace PSTerm.Vt
 
             if (_pendingWrap && AutoWrap)
             {
-                _active.GetRow(_active.CursorY).Wrapped = true;
+                Line full = _active.GetRow(_active.CursorY);
+                full.Wrapped = true;
+                full.WrapAt = _active.Cols;
                 CarriageReturn();
                 LineFeedInRegion();
                 _pendingWrap = false;
@@ -276,7 +278,9 @@ namespace PSTerm.Vt
             {
                 if (AutoWrap)
                 {
-                    _active.GetRow(_active.CursorY).Wrapped = true;
+                    Line early = _active.GetRow(_active.CursorY);
+                    early.Wrapped = true;
+                    early.WrapAt = _active.CursorX;
                     CarriageReturn();
                     LineFeedInRegion();
                 }

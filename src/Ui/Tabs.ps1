@@ -105,6 +105,116 @@ function Set-PSTermMouseOptions {
     }
 }
 
+# =============================================================================
+# Keeping what a session showed
+# =============================================================================
+
+function Get-PSTermLogProfile {
+    <# A copy of the profile that logs to the given file, whatever the saved one says. #>
+    param([Parameter(Mandatory)]$Profile, [Parameter(Mandatory)][string]$Path)
+
+    $copy = Copy-PSTermObject -Value $Profile
+    $copy.logging.enabled = $true
+    $copy.logging.pathTemplate = $Path
+    $copy.logging.append = $true
+    $copy
+}
+
+function Get-PSTermSuggestedLogName {
+    param([Parameter(Mandatory)]$Tab)
+    $name = ([string]$Tab.Profile.name) -replace '[\\/:*?"<>|{}]', '_'
+    "$name-$((Get-Date).ToString('yyyyMMdd-HHmm', [System.Globalization.CultureInfo]::InvariantCulture)).log"
+}
+
+function Select-PSTermSaveFile {
+    param([Parameter(Mandatory)]$State, [string]$Name, [string]$Filter, [string]$Title, [string]$Folder)
+
+    $dialog = New-Object System.Windows.Forms.SaveFileDialog
+    $dialog.Title = $Title
+    $dialog.Filter = $Filter
+    $dialog.FileName = $Name
+    if ($Folder) {
+        if (-not (Test-Path -LiteralPath $Folder)) { [void](New-Item -ItemType Directory -Path $Folder -Force -ErrorAction SilentlyContinue) }
+        $dialog.InitialDirectory = $Folder
+    }
+    try { if ($dialog.ShowDialog($State.Form) -eq 'OK') { return $dialog.FileName } }
+    finally { $dialog.Dispose() }
+    ''
+}
+
+function Save-PSTermScrollback {
+    <# Everything the tab holds, as a text file. -Path skips the file question (tests). #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [string]$Path = '')
+
+    if (-not $Path) {
+        $name = (Get-PSTermSuggestedLogName -Tab $Tab) -replace '\.log$', '.txt'
+        $Path = Select-PSTermSaveFile -State $State -Name $name -Title 'Save the scrollback' -Filter 'Text file (*.txt)|*.txt|All files (*.*)|*.*'
+    }
+    if (-not $Path) { return }
+    try {
+        [System.IO.File]::WriteAllText($Path, $Tab.Control.GetAllText() + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+        Set-PSTermStatusMessage -State $State -Message "Saved $Path"
+    }
+    catch { Set-PSTermStatusMessage -State $State -Message "The file could not be saved: $($_.Exception.Message)" -Level Warning }
+}
+
+function Start-PSTermTabLog {
+    <# Log this tab from now on. -Path skips the file question (tests). #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [string]$Path = '')
+
+    if ($Tab.Logger) { return }
+    if (-not $Path) {
+        $Path = Select-PSTermSaveFile -State $State -Name (Get-PSTermSuggestedLogName -Tab $Tab) -Folder (Join-Path $State.Root 'Logs') `
+            -Title 'Log this session to' -Filter 'Log file (*.log)|*.log|All files (*.*)|*.*'
+    }
+    if (-not $Path) { return }
+
+    $failure = ''
+    $logger = New-PSTermLogger -Profile (Get-PSTermLogProfile -Profile $Tab.Profile -Path $Path) -Root $State.Root -Failure ([ref]$failure)
+    if (-not $logger) {
+        Set-PSTermStatusMessage -State $State -Message "Logging could not be started: $failure" -Level Warning
+        return
+    }
+    $Tab.Logger = $logger
+    $Tab.ManualLog = $Path
+    $Tab.LogPath = $logger.Path
+    if ($Tab.Session) { $Tab.Session.Logger = $logger }
+    Set-PSTermStatusMessage -State $State -Message "Logging to $($logger.Path)"
+    Update-PSTermStatus -State $State
+}
+
+function Stop-PSTermTabLog {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    $Tab.ManualLog = ''
+    if (-not $Tab.Logger) { return }
+    if ($Tab.Session) { $Tab.Session.Logger = $null }
+    try { $Tab.Logger.Close() } catch { }
+    $Tab.Logger = $null
+    Set-PSTermStatusMessage -State $State -Message "Logging stopped: $($Tab.LogPath)"
+    Update-PSTermStatus -State $State
+}
+
+function Open-PSTermTabLog {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    if (-not $Tab.LogPath -or -not (Test-Path -LiteralPath $Tab.LogPath)) {
+        Set-PSTermStatusMessage -State $State -Message $(if ($Tab.Logger) { 'Nothing has been written to the log yet.' } else { 'This tab has no log.' }) -Level Warning
+        return
+    }
+    Start-Process notepad.exe -ArgumentList ('"' + $Tab.LogPath + '"')
+}
+
+function Get-PSTermLogEntries {
+    <# The entries about keeping the output, for the menus: text, what it does, whether it can. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    [pscustomobject]@{ Text = 'Save scrollback...'; Enabled = $true; Action = { Save-PSTermScrollback -State $State -Tab $Tab }.GetNewClosure() }
+    if ($Tab.Logger) { [pscustomobject]@{ Text = 'Stop logging'; Enabled = $true; Action = { Stop-PSTermTabLog -State $State -Tab $Tab }.GetNewClosure() } }
+    else { [pscustomobject]@{ Text = 'Start logging...'; Enabled = $true; Action = { Start-PSTermTabLog -State $State -Tab $Tab }.GetNewClosure() } }
+    [pscustomobject]@{ Text = 'Open log file'; Enabled = [bool]$Tab.LogPath; Action = { Open-PSTermTabLog -State $State -Tab $Tab }.GetNewClosure() }
+}
+
 function Show-PSTermTerminalMenu {
     <# The menu of a right click in the terminal, when Settings asks for a menu. #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, [System.Drawing.Point]$Location)
@@ -125,6 +235,11 @@ function Show-PSTermTerminalMenu {
     & $add 'Select all' { $Terminal.SelectAll() }.GetNewClosure()
     & $add 'Find...' { Show-PSTermFind -State $State }.GetNewClosure() $true (Get-PSTermKeyText -Settings $keys -Action find)
     & $add 'Clear scrollback' { $Terminal.ClearScrollback() }.GetNewClosure() $true (Get-PSTermKeyText -Settings $keys -Action clearscrollback)
+    $shown = @($State.Tabs | Where-Object { [object]::ReferenceEquals($_.Control, $Terminal) })[0]
+    if ($shown) {
+        [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+        foreach ($entry in (Get-PSTermLogEntries -State $State -Tab $shown)) { & $add $entry.Text $entry.Action $entry.Enabled }
+    }
     $menu.Add_Closed({ $Terminal.Focus() | Out-Null }.GetNewClosure())
     $menu.Show($Location)
 }
@@ -660,6 +775,7 @@ function Show-PSTermTabContext {
 
     [void]$menu.Items.Add('-')
     [void](Add-PSTermMenuItem $menu 'Clear scrollback' { $tab.Control.ClearScrollback() }.GetNewClosure())
+    foreach ($entry in (Get-PSTermLogEntries -State $State -Tab $tab)) { [void](Add-PSTermMenuItem $menu $entry.Text $entry.Action '' $entry.Enabled) }
     [void](Add-PSTermMenuItem $menu 'Edit connection...' {
         $stored = Get-PSTermProfileById -Store $State.Store -Id ([string]$tab.Profile.id)
         if ($stored) { [void](Invoke-PSTermEditProfile -State $State -Profile $stored) }

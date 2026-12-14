@@ -1294,6 +1294,12 @@ function Show-PSTermCommandPalette {
     Add-Command 'Reconnect tab'          (& $keyOf 'reconnect' '') { Restart-PSTermTab -State $State }.GetNewClosure()
     Add-Command 'Clear scrollback'       (& $keyOf 'clearscrollback' '') { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.ClearScrollback() } }.GetNewClosure()
     Add-Command 'Find in scrollback...'  (& $keyOf 'find' '') { Show-PSTermFind -State $State }.GetNewClosure()
+    $current = Get-PSTermActiveTab -State $State
+    if ($current) {
+        foreach ($entry in (Get-PSTermLogEntries -State $State -Tab $current | Where-Object { $_.Enabled })) {
+            Add-Command $entry.Text 'This tab' $entry.Action
+        }
+    }
     Add-Command 'Copy selection'         'Ctrl+Shift+C'                { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.CopySelection() } }.GetNewClosure()
     Add-Command 'Paste'                  'Ctrl+Shift+V'                { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.PasteClipboard() } }.GetNewClosure()
     Add-Command 'Select all'             ''                            { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.SelectAll() } }.GetNewClosure()
@@ -1522,100 +1528,205 @@ function Show-PSTermCommandPalette {
 # Scrollback search
 # =============================================================================
 
-function Show-PSTermFind {
+# =============================================================================
+# Find in the scrollback: a bar over the top right corner of the terminal
+# =============================================================================
+
+function New-PSTermFindBar {
     <#
-    .SYNOPSIS
-        The scrollback search. It is a window of its own beside the terminal, not a modal
-        dialog: the main window stays usable while it is open, and Ctrl+Shift+F again just
-        brings it back.
+        The bar itself. It is made once, on first use, and hidden rather than thrown away. It lies over
+        the terminal: taking room from it would resize the session, and a device is told of that.
     #>
     param([Parameter(Mandatory)]$State)
 
-    if ($State.FindDialog -and -not $State.FindDialog.IsDisposed) {
-        $State.FindDialog.Activate()
-        $State.FindDialog.Tag.Query.Focus() | Out-Null
-        return
+    $theme = $State.Theme
+    $scale = $State.Scale
+    $row = $State.RowHeight
+    $pad = [int](6 * $scale)
+    $tips = New-Object PSTerm.Render.ThemedToolTip
+
+    $panel = New-Object PSTerm.Render.ThemedPanel
+    $panel.Visible = $false
+    $panel.Padding = New-Object System.Windows.Forms.Padding(1)
+
+    # Wraps onto a second row in a narrow window instead of running off it.
+    $flow = New-Object System.Windows.Forms.FlowLayoutPanel
+    $flow.AutoSize = $true
+    $flow.AutoSizeMode = 'GrowAndShrink'
+    $flow.Location = New-Object System.Drawing.Point(1, 1)
+    $flow.Padding = New-Object System.Windows.Forms.Padding($pad, $pad, 0, 0)
+
+    $frame = New-Object PSTerm.Render.FieldFrame
+    $frame.Font = New-PSTermFont
+    $frame.Width = [int](220 * $scale); $frame.Height = $row
+    $frame.Margin = New-Object System.Windows.Forms.Padding(0, 0, $pad, $pad)
+    $box = $frame.Input
+    $box.AccessibleName = 'Find in scrollback'
+    Set-PSTermPlaceholder -TextBox $box -Theme $theme -Text 'Find in scrollback'
+    $tips.SetTip($box, 'The text to look for. Enter: the match before, back from the newest output. Shift+Enter: the one after. Esc closes.')
+    $flow.Controls.Add($frame)
+
+    $button = {
+        param($text, $tip, $width)
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = $text
+        $b.Width = [int]($width * $scale); $b.Height = $row
+        $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, $pad, $pad)
+        $tips.SetTip($b, $tip)
+        $flow.Controls.Add($b)
+        $b
     }
+    $older = & $button 'Older' 'The match before this one, towards older output (Enter).' 66
+    $newer = & $button 'Newer' 'The match after this one, towards newer output (Shift+Enter).' 66
+
+    $check = {
+        param($text, $tip)
+        $c = New-PSTermCheckField -Text $text -Checked $false
+        $c.Margin = New-Object System.Windows.Forms.Padding($pad, [Math]::Max(0, [int](($row - $c.PreferredSize.Height) / 2)), $pad, 0)
+        $tips.SetTip($c, $tip)
+        $flow.Controls.Add($c)
+        $c
+    }
+    $case = & $check 'Match case' 'Only matches with the same capital and small letters.'
+    $regex = & $check 'Regex' 'The text is a regular expression, for example: Gi\d+/\d+ .*notconnect'
+
+    # A width of its own, so the bar does not move about as the count changes.
+    $result = New-Object System.Windows.Forms.Label
+    $result.AutoSize = $false; $result.AutoEllipsis = $true
+    $result.Width = [int](76 * $scale); $result.Height = $row
+    $result.TextAlign = 'MiddleLeft'
+    $result.Tag = 'muted'
+    $result.ForeColor = $theme.TextMuted
+    $result.Margin = New-Object System.Windows.Forms.Padding(0, 0, $pad, $pad)
+    $flow.Controls.Add($result)
+    $result.Add_TextChanged({ $tips.SetTip($result, $result.Text) }.GetNewClosure())
+    $close = & $button 'Close' 'Close the find bar (Esc).' 66
+
+    $panel.Controls.Add($flow)
+
+    $bar = [pscustomobject]@{
+        Panel = $panel; Input = $box; Older = $older; Newer = $newer; Close = $close
+        Case = $case; Regex = $regex; Result = $result; Tips = $tips
+        Tab = $null; Timer = (New-Object System.Windows.Forms.Timer)
+    }
+    # Typing searches by itself, once the typing pauses.
+    $bar.Timer.Interval = 200
+    $bar.Timer.Add_Tick({ $bar.Timer.Stop(); Invoke-PSTermFindStep -State $State -Restart }.GetNewClosure())
+    $again = { $bar.Timer.Stop(); $bar.Timer.Start() }.GetNewClosure()
+    $box.Add_TextChanged($again)
+    $case.Add_CheckedChanged({ Invoke-PSTermFindStep -State $State -Restart }.GetNewClosure())
+    $regex.Add_CheckedChanged({ Invoke-PSTermFindStep -State $State -Restart }.GetNewClosure())
+    $older.Add_Click({ Invoke-PSTermFindStep -State $State }.GetNewClosure())
+    $newer.Add_Click({ Invoke-PSTermFindStep -State $State -Newer }.GetNewClosure())
+    $close.Add_Click({ Close-PSTermFind -State $State }.GetNewClosure())
+    $keys = {
+        param($sender, $e)
+        if ($e.KeyCode -eq 'Escape') { Close-PSTermFind -State $State }
+        elseif ($e.KeyCode -eq 'F3' -or ($e.KeyCode -eq 'Return' -and [object]::ReferenceEquals($sender, $box))) {
+            # Enter straight after typing must not wait for the pause.
+            if ($bar.Timer.Enabled) { $bar.Timer.Stop(); Invoke-PSTermFindStep -State $State -Restart -Newer:$e.Shift }
+            else { Invoke-PSTermFindStep -State $State -Newer:$e.Shift }
+        }
+        else { return }
+        $e.Handled = $true
+        $e.SuppressKeyPress = $true
+    }.GetNewClosure()
+    foreach ($c in @($box, $older, $newer, $close, $case, $regex)) { $c.Add_KeyDown($keys) }
+
+    $State.TabHost.Controls.Add($panel)
+    Set-PSTermFormTheme -Control $panel -Theme $theme
+    $panel.Add_Paint({
+        param($sender, $e)
+        $pen = New-Object System.Drawing.Pen($State.Theme.Border)
+        $e.Graphics.DrawRectangle($pen, 0, 0, $sender.Width - 1, $sender.Height - 1)
+        $pen.Dispose()
+    }.GetNewClosure())
+    $State.PaneHost.Add_Resize({ Set-PSTermFindBarPlace -State $State }.GetNewClosure())
+    $bar | Add-Member -NotePropertyName Flow -NotePropertyValue $flow
+    $bar
+}
+
+function Set-PSTermFindBarPlace {
+    <# The top right corner of the terminals, clear of the scroll bar. #>
+    param([Parameter(Mandatory)]$State)
+
+    $bar = $State.FindBar
+    if (-not $bar) { return }
+    $area = $State.PaneHost.Bounds
+    $gap = [int](8 * $State.Scale)
+    $clear = [int](24 * $State.Scale)
+    $bar.Flow.MaximumSize = New-Object System.Drawing.Size([Math]::Max(1, $area.Width - $gap - $clear), 0)
+    $size = $bar.Flow.PreferredSize
+    $bar.Panel.Size = New-Object System.Drawing.Size(($size.Width + 2), ($size.Height + 2))
+    $bar.Panel.Location = New-Object System.Drawing.Point([Math]::Max($area.Left, $area.Right - $bar.Panel.Width - $clear), ($area.Top + $gap))
+}
+
+function Show-PSTermFind {
+    <# Open the find bar, or put the cursor back into it. #>
+    param([Parameter(Mandatory)]$State)
 
     $tab = Get-PSTermActiveTab -State $State
     if (-not $tab) { return }
+    if (-not $State.FindBar) { $State.FindBar = New-PSTermFindBar -State $State }
+    $bar = $State.FindBar
 
-    $theme = $State.Theme
-    $shell = New-PSTermDialogShell -State $State -Title 'Find in scrollback' -Width 460 -Height 210 -OkText 'Close' -NoCancel
-    $dialog = $shell.Form
-    $scale = $shell.Scale
+    # What is selected in the terminal is what one usually wants to find.
+    $selected = $tab.Control.GetSelectedText()
+    if ($selected -and $selected.Length -lt 200 -and $selected -notmatch '[\r\n]') { $bar.Input.Text = $selected; $tab.Control.ClearSelection() }
 
-    $grid = New-PSTermFieldGrid
-    $grid.Dock = 'Top'
-    $queryBox = Add-PSTermField $grid 'Find' (New-PSTermTextField '') $theme -Tips $shell.Tips -Tip 'The text to look for in the scrollback. Older (Enter) searches back from the newest output, Newer forwards.'
-    $caseBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Match case' $false) $theme -Tips $shell.Tips
-
-    $result = New-Object System.Windows.Forms.Label
-    $result.Dock = 'Top'
-    $result.Height = [int]($shell.RowHeight * 1.1)
-    $result.Padding = New-Object System.Windows.Forms.Padding([int](10 * $scale), [int](4 * $scale), 0, 0)
-    $result.Tag = 'muted'
-    $result.ForeColor = $theme.TextMuted
-    $result.Text = ''
-
-    $prevButton = New-Object System.Windows.Forms.Button
-    $prevButton.Text = 'Newer'
-    $nextButton = New-Object System.Windows.Forms.Button
-    $nextButton.Text = 'Older'
-    foreach ($b in @($prevButton, $nextButton)) { $b.Width = [int](96 * $scale); $b.Height = $shell.RowHeight }
-    $shell.Tips.SetTip($prevButton, 'Find the next match towards newer output.')
-    $shell.Tips.SetTip($nextButton, 'Find the next match going back towards older output (Enter). The search starts at the newest line.')
-    # The row runs right to left: Close is already at the end, these go to its left.
-    $shell.Flow.Controls.Add($nextButton)
-    $shell.Flow.Controls.Add($prevButton)
-
-    $shell.Body.Controls.Add($result)
-    $shell.Body.Controls.Add($grid)
-    $dialog.AcceptButton = $nextButton
-    $dialog.Tag = [pscustomobject]@{ Query = $queryBox }
-
-    # Search starts from the live bottom and walks backwards, which is what people
-    # mean by "find the last time this happened". It follows whichever tab is active.
-    $position = @{ Tab = $tab; Line = $tab.Control.Terminal.Screen.TotalLines }
-
-    $search = {
-        param([bool]$Forward)
-        $needle = $queryBox.Text
-        if (-not $needle) { return }
-        $current = Get-PSTermActiveTab -State $State
-        if (-not $current) { $result.Text = 'There is no open tab to search.'; return }
-        if (-not [object]::ReferenceEquals($current, $position.Tab)) {
-            $position.Tab = $current
-            $position.Line = $current.Control.Terminal.Screen.TotalLines
-        }
-        $found = $current.Control.FindInScrollback($needle, $position.Line, $Forward, $caseBox.Checked)
-        if ($found -ge 0) {
-            $position.Line = $found
-            $current.Control.ScrollToLine($found)
-            $result.Text = "Found on line $found."
-        }
-        else {
-            $result.Text = 'No match.'
-        }
-    }.GetNewClosure()
-
-    $nextButton.Add_Click({ & $search $false }.GetNewClosure())
-    $prevButton.Add_Click({ & $search $true }.GetNewClosure())
-
-    # Closing it (the Close button, Escape, the X) returns the keyboard to the terminal.
-    $dialog.Add_FormClosed({
-        $State.FindDialog = $null
-        $shell.Tips.Dispose()
-        $active = Get-PSTermActiveTab -State $State
-        if ($active) { $active.Control.Focus() | Out-Null }
-    }.GetNewClosure())
-
-    Set-PSTermFormTheme -Control $dialog -Theme $theme
-    $State.FindDialog = $dialog
-    $dialog.Owner = $State.Form
-    $dialog.Show()
-    $queryBox.Focus() | Out-Null
+    Set-PSTermFindBarPlace -State $State
+    $bar.Panel.Visible = $true
+    $bar.Panel.BringToFront()
+    $bar.Tab = $tab
+    $bar.Input.Focus() | Out-Null
+    $bar.Input.SelectAll()
+    if ($bar.Input.Text) { $bar.Timer.Stop(); Invoke-PSTermFindStep -State $State -Restart }
 }
+
+function Invoke-PSTermFindStep {
+    <# Go to the next match: older unless -Newer. -Restart begins at the end, for a new search. #>
+    param([Parameter(Mandatory)]$State, [switch]$Newer, [switch]$Restart)
+
+    $bar = $State.FindBar
+    if (-not $bar) { return }
+    $tab = Get-PSTermActiveTab -State $State
+    if (-not $tab) { $bar.Result.Text = 'There is no open tab to search.'; return }
+    if (-not [object]::ReferenceEquals($tab, $bar.Tab)) { $bar.Tab = $tab; $Restart = $true }
+    $needle = $bar.Input.Text
+    if (-not $needle) { $tab.Control.ClearSearch(); $bar.Result.Text = ''; return }
+    $found = $tab.Control.SearchStep($needle, $bar.Case.Checked, $bar.Regex.Checked, (-not $Newer), [bool]$Restart)
+    $bar.Result.Text = $(if ($found) { "$($tab.Control.SearchPosition) of $($tab.Control.SearchCount)" }
+        elseif ($tab.Control.SearchError) { $tab.Control.SearchError }
+        else { 'No match' })
+}
+
+function Update-PSTermFindBar {
+    <# The bar follows the tab that is shown. #>
+    param([Parameter(Mandatory)]$State)
+
+    $bar = $State.FindBar
+    if (-not $bar -or -not $bar.Panel.Visible) { return }
+    $tab = Get-PSTermActiveTab -State $State
+    if ([object]::ReferenceEquals($tab, $bar.Tab)) { return }
+    if ($bar.Tab -and $State.Tabs.Contains($bar.Tab)) { $bar.Tab.Control.ClearSearch() }
+    $bar.Tab = $tab
+    if (-not $tab) { $bar.Panel.Visible = $false; return }
+    $bar.Result.Text = ''
+    Invoke-PSTermFindStep -State $State -Restart
+}
+
+function Close-PSTermFind {
+    param([Parameter(Mandatory)]$State)
+
+    $bar = $State.FindBar
+    if (-not $bar) { return }
+    $bar.Timer.Stop()
+    $bar.Panel.Visible = $false
+    foreach ($tab in @($State.Tabs)) { $tab.Control.ClearSearch() }
+    $active = Get-PSTermActiveTab -State $State
+    if ($active) { $active.Control.Focus() | Out-Null }
+}
+
 # =============================================================================
 # Menu and commands
 # =============================================================================

@@ -15,6 +15,12 @@ namespace PSTerm.Vt
         /// <summary>True when the line was filled to the right margin and the next
         /// line is a logical continuation. Used for selection and copy.</summary>
         public bool Wrapped;
+        /// <summary>The width the line wrapped at. A wrapped line can be made wider afterwards;
+        /// what was added then is not part of the text.</summary>
+        public int WrapAt;
+
+        /// <summary>How many cells of a wrapped line belong to the text, trailing blanks included.</summary>
+        public int WrapLength { get { return WrapAt > 0 && WrapAt <= Cells.Length ? WrapAt : Cells.Length; } }
 
         public Line(int cols, Cell fill)
         {
@@ -456,12 +462,13 @@ namespace PSTerm.Vt
                 if (from < 0) from = 0;
                 if (to > line.Cells.Length) to = line.Cells.Length;
 
-                // Trim trailing blanks on full-line spans so copied blocks are not padded.
+                // Trim trailing blanks on full-line spans so copied blocks are not padded. A line
+                // that wrapped keeps its blanks up to the margin: the text goes on below.
                 int limit = to;
                 if (!rectangular && abs != endAbs)
                 {
-                    int trimmed = line.TrimmedLength();
-                    if (trimmed < limit) limit = trimmed;
+                    int end = line.Wrapped ? line.WrapLength : line.TrimmedLength();
+                    if (end < limit) limit = end;
                 }
 
                 for (int c = from; c < limit; c++)
