@@ -206,5 +206,9 @@ The commands are in the ribbon and the Menu button. Serial ports need the `dialo
 
 ## Not yet
 
+- In the Windows build only so far: the find bar's match count and regular expressions, jumping between
+  commands, *Ctrl+click* on a web address, the serial line menu, the *Forwarding* page of the editor (forwards
+  set on Windows or in `~/.ssh/config` are used), copying a file to a device with SCP, line times and
+  *Tell me when*. Renaming a tab is missing too.
 - Developer ID signing and notarization. The Linux build is compiled by CI but has not been tried on a
   Linux desktop yet.

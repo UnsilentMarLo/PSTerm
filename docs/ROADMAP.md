@@ -107,7 +107,8 @@ switches have no optics.
 
 **Paced paste** - optionally feeds a pasted block to the device a few lines at a time (line by
 line, or blocks of 5, 10, 20 or 50), waiting for the prompt each time (Settings, "Paced paste":
-Off, Serial or All). Off by default: see the measurements below.
+Auto, Off, Serial or All). Auto, the default, paces a serial connection and a session at a switch
+or router prompt.
 
 ### Verified on the lab switches
 
@@ -131,8 +132,9 @@ configured over serial with management addresses, a DHCP server on the 3560-CX, 
 | The same paste, paced | 40 of 40, 24 s, no errors |
 
 On these switches a plain paste lost nothing, even when it began with a slow command, so
-paced paste costs two to three times the time and showed no benefit here. It is kept as an
-option for a console that does drop characters, and is off by default.
+paced paste costs two to three times the time and showed no benefit here. It was added for a
+console that does drop characters; the later default, *Auto*, uses it where log messages or a
+slow console would break a pasted block.
 
 One thing the pacer taught: after a configuration change IOS prints `%SYS-5-CONFIG_I`
 *after* the prompt and does not redraw the prompt, so a cursor sitting on that line is still

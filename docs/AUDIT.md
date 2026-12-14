@@ -162,7 +162,7 @@ to close the tab first, or PSTerm's exit question waits for an answer for ever.
 Built after the audit, each against real devices where there was one: **rollouts**, **file transfer**, **device
 presets** (with an ASA driver), **snippets that wait**, **accessibility** and a **display scaling test**
 (`tests\Run-DpiTests.ps1`). See the README and the ROADMAP. A **GitHub Actions workflow** runs the suites on both
-PowerShell editions; it has not run yet, because it was written but not pushed.
+PowerShell editions; it had not been pushed when this was written. It is on GitHub now and runs on every push.
 
 What building them found:
 
