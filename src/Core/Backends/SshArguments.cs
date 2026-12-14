@@ -178,6 +178,37 @@ namespace PSTerm.Backends
             return trimmed.Substring(0, end);
         }
 
+        /// <summary>
+        /// The arguments of scp for copying one local file to a device with the same connection settings:
+        /// the old SCP protocol (-O), which network devices speak, and no terminal, agent or forwardings.
+        /// </summary>
+        public static List<string> BuildScp(SshLaunchOptions options, string localPath, string remotePath)
+        {
+            if (string.IsNullOrEmpty(localPath)) throw new ArgumentException("No file to copy.");
+            if (string.IsNullOrEmpty(remotePath)) throw new ArgumentException("No destination on the device.");
+
+            List<string> ssh = Build(options);
+            List<string> args = new List<string>();
+            args.Add("-O");
+            for (int i = 0; i < ssh.Count && ssh[i] != "--"; i++)
+            {
+                switch (ssh[i])
+                {
+                    case "-t": case "-A": break;
+                    case "-L": case "-R": case "-D": i++; break;
+                    case "-p": args.Add("-P"); args.Add(ssh[++i]); break;
+                    case "-i": case "-J": case "-o": args.Add(ssh[i]); args.Add(ssh[++i]); break;
+                    default: args.Add(ssh[i]); break;
+                }
+            }
+            args.Add("--");
+            args.Add(localPath);
+            // An IPv6 address needs brackets, or scp takes its colons for the start of the path.
+            string host = options.Host.IndexOf(':') >= 0 && !options.Host.StartsWith("[", StringComparison.Ordinal) ? "[" + options.Host + "]" : options.Host;
+            args.Add((string.IsNullOrEmpty(options.User) ? "" : options.User + "@") + host + ":" + remotePath);
+            return args;
+        }
+
         private static void AddForwards(List<string> args, string flag, List<string> forwards, bool socks)
         {
             if (forwards == null) return;

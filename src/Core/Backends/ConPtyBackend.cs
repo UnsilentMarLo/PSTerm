@@ -288,6 +288,23 @@ namespace PSTerm.Backends
             return FindOnPath("sftp.exe");
         }
 
+        /// <summary>The command line that copies a file to a device with the scp next to ssh.exe.</summary>
+        public static string BuildScpCommandLine(SshLaunchOptions options, string localPath, string remotePath)
+        {
+            System.Collections.Generic.List<string> args = SshArguments.BuildScp(options, localPath, remotePath);
+
+            string ssh = FindSsh();
+            string scp = ssh == null ? null : Path.Combine(Path.GetDirectoryName(ssh), "scp.exe");
+            if (scp == null || !File.Exists(scp)) scp = FindOnPath("scp.exe");
+            if (scp == null)
+                throw new FileNotFoundException("scp.exe was not found. It comes with the Windows OpenSSH Client " +
+                    "(Settings > System > Optional features).");
+
+            StringBuilder sb = new StringBuilder(Quote(scp));
+            foreach (string arg in args) sb.Append(' ').Append(Quote(arg));
+            return sb.ToString();
+        }
+
         public static string FindOnPath(string exeName)
         {
             string path = Environment.GetEnvironmentVariable("PATH");

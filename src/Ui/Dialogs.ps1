@@ -1359,6 +1359,9 @@ function Show-PSTermCommandPalette {
     Add-Command 'Stop the running snippet' 'One that waits for the device' { Stop-PSTermSnippetRun -State $State }.GetNewClosure()
     Add-Command 'Send break'             'Serial only'                 { Invoke-PSTermSendBreak -State $State }.GetNewClosure()
     $serialTab = Get-PSTermActiveTab -State $State
+    if (-not (Test-PSTermDeviceCopyPossible -Tab $serialTab)) {
+        Add-Command 'Copy a file to the device with SCP...' 'Cisco IOS, over SSH' { Start-PSTermDeviceCopy -State $State }.GetNewClosure()
+    }
     if ($serialTab -and (Get-PSTermSerialBackend -Tab $serialTab)) {
         Add-Command 'Change the line speed...' 'This tab' { Read-PSTermSerialSpeed -State $State -Tab $serialTab }.GetNewClosure()
         Add-Command 'Switch DTR on or off'     'This tab' { Switch-PSTermSerialLine -State $State -Tab $serialTab -Line DTR }.GetNewClosure()

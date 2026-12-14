@@ -296,10 +296,11 @@ function Read-PSTermSerialSpeed {
     $backend = Get-PSTermSerialBackend -Tab $Tab
     if (-not $backend) { return }
     $answer = Show-PSTermInputDialog -State $State -Title 'Line speed' -Prompt 'Baud rate:' -Value ([string]$backend.Settings.BaudRate)
-    if ($null -eq $answer -or -not $answer.Trim()) { return }
+    if (-not $answer -or -not ([string]$answer.Value).Trim()) { return }
+    $typed = ([string]$answer.Value).Trim()
     $rate = 0
-    if (-not [int]::TryParse($answer.Trim(), [ref]$rate) -or $rate -le 0) {
-        Set-PSTermStatusMessage -State $State -Message "'$($answer.Trim())' is not a baud rate." -Level Warning
+    if (-not [int]::TryParse($typed, [ref]$rate) -or $rate -le 0) {
+        Set-PSTermStatusMessage -State $State -Message "'$typed' is not a baud rate." -Level Warning
         return
     }
     Set-PSTermSerialSpeed -State $State -Tab $Tab -BaudRate $rate

@@ -641,6 +641,13 @@ Test-Case 'serial: speed, DTR and RTS are kept for the next opening, RTS is the 
     $s.Handshake = [System.IO.Ports.Handshake]::RequestToSend
     Assert-True (-not $b.SetRts($true) -and -not $s.RtsEnable) 'RTS with flow control'
 }
+Test-Case 'scp gets the connection''s settings, the old protocol, and no terminal, agent or forwardings' {
+    $o = New-Object PSTerm.Backends.SshLaunchOptions
+    $o.Host = 'fe80::1'; $o.User = 'admin'; $o.Port = 2222; $o.ForwardAgent = $true; $o.ProxyJump = 'jump'; $o.IdentityFile = 'C:\k'
+    $o.LocalForwards.Add('1:h:2'); $o.ExtraOptions.Add('ServerAliveInterval=5')
+    $args = [PSTerm.Backends.SshArguments]::BuildScp($o, 'C:\images\x y.bin', 'flash:/x.bin') -join '|'
+    Assert-Equal '-O|-P|2222|-i|C:\k|-J|jump|-o|ServerAliveInterval=5|--|C:\images\x y.bin|admin@[fe80::1]:flash:/x.bin' $args
+}
 Test-Case 'ED 3 clears the scrollback' {
     $t = New-Term -Cols 10 -Rows 3 -Scrollback 50
     for ($i = 0; $i -lt 10; $i++) { Write-Term $t "l$i`r`n" }

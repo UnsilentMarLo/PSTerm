@@ -726,6 +726,69 @@ finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyCon
 . (Join-Path $PSScriptRoot 'Fixtures\HostKeyChangeTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\ModuleTests.ps1')
 
+Write-Host "`nCopying a file to a device" -ForegroundColor Yellow
+
+$copyFile = Join-Path ([System.IO.Path]::GetTempPath()) "pst-copy-$([Guid]::NewGuid().ToString('N')).bin"
+[System.IO.File]::WriteAllText($copyFile, 'abc')      # MD5 900150983cd24fb0d6963f7d28e17f72
+$copyName = Split-Path -Leaf $copyFile
+$copyProfile = New-PSTermProfile -Name 'sw'; $copyProfile.ssh.host = '10.0.0.2'; $copyProfile.ssh.localForwards = @('1:h:2')
+$copyLogin = [pscustomobject]@{ User = 'admin'; Password = 'pw'; HostName = ''; TrustHostKey = $false }
+
+function Invoke-TestCopy {
+    <# A device that answers from a table; what it was asked and what was uploaded are recorded. #>
+    param([hashtable]$Answers, [string]$Prompt = 'sw1#', [string]$Destination = 'flash:')
+    $seen = @{ Commands = (New-Object System.Collections.ArrayList); Uploads = (New-Object System.Collections.ArrayList) }
+    $open = {
+        # A closure takes the locals of where it is made, so the ones the method needs are made local here.
+        $seen = $seen; $Answers = $Answers
+        $s = [pscustomobject]@{ Prompt = $Prompt }
+        $s | Add-Member -MemberType ScriptMethod -Name Dispose -Value { }
+        $s | Add-Member -MemberType ScriptMethod -Name Invoke -Value {
+            param($command, $ms, $confirm, $yesno)
+            [void]$seen.Commands.Add($command)
+            $key = @($Answers.Keys | Where-Object { $command -like "$_*" })[0]
+            [pscustomobject]@{ Succeeded = $true; TimedOut = $false; Error = ''; Lines = @($(if ($key) { $Answers[$key] })) }
+        }.GetNewClosure()
+        $s
+    }.GetNewClosure()
+    $upload = { param($options, $path, $remote) [void]$seen.Uploads.Add("$($options.User)@$($options.Host) $remote") }.GetNewClosure()
+    $problem = ''; $result = $null
+    try { $result = Copy-PSTermDeviceFile -Profile $copyProfile -Login $copyLogin -Driver (Get-PSTermDriver -Name 'cisco-ios') -Path $copyFile -Destination $Destination -OpenSession $open -Upload $upload }
+    catch { $problem = $_.Exception.Message }
+    [pscustomobject]@{ Result = $result; Problem = $problem; Commands = @($seen.Commands); Uploads = @($seen.Uploads) }
+}
+$md5Line = 'verify /md5 (flash:/x) = 900150983cd24fb0d6963f7d28e17f72'
+$dirFree = @('Directory of flash:/', '    1  drw-        4096  Oct 14 2021 10:00:00 +00:00  .installer', '1000000 bytes total (5000 bytes free)')
+$scpOn = @('ip scp server enable')
+
+Test-Case 'a file is copied after the space and the SCP server are checked, then verified' {
+    $r = Invoke-TestCopy -Answers @{ 'dir' = $dirFree; 'show running-config' = $scpOn; 'verify /md5' = @('.....Done!', $md5Line) }
+    Assert-Equal '' $r.Problem
+    Assert-Equal "admin@10.0.0.2 flash:/$copyName" ($r.Uploads -join ',')
+    Assert-True ($r.Result.Copied -and $r.Result.Md5 -eq '900150983cd24fb0d6963f7d28e17f72') $r.Result.Message
+    Assert-Equal "dir flash:|show running-config | include ip scp server|verify /md5 flash:/$copyName" ($r.Commands -join '|')
+}
+Test-Case 'a file already there with the same size is only verified' {
+    $listing = $dirFree + "    2  -rw-           3   Dec 1 2026 10:00:00 +00:00  $copyName"
+    $r = Invoke-TestCopy -Answers @{ 'dir' = $listing; 'verify /md5' = @($md5Line) }
+    Assert-True (-not $r.Problem -and -not $r.Result.Copied -and $r.Uploads.Count -eq 0) "$($r.Problem) $($r.Uploads)"
+}
+Test-Case 'nothing is copied without room, without the SCP server, or from an unprivileged prompt' {
+    $r = Invoke-TestCopy -Answers @{ 'dir' = @('100 bytes total (2 bytes free)') }
+    Assert-True ($r.Problem -match 'Not enough space' -and $r.Uploads.Count -eq 0) $r.Problem
+    $r = Invoke-TestCopy -Answers @{ 'dir' = $dirFree; 'show running-config' = @() }
+    Assert-True ($r.Problem -match 'ip scp server enable' -and $r.Uploads.Count -eq 0) $r.Problem
+    $r = Invoke-TestCopy -Answers @{ 'dir' = $dirFree } -Prompt 'sw1>'
+    Assert-True ($r.Problem -match 'privileged' -and $r.Commands.Count -eq 0) $r.Problem
+}
+Test-Case 'a checksum that differs is reported, and a destination that is not one is refused' {
+    $r = Invoke-TestCopy -Answers @{ 'dir' = $dirFree; 'show running-config' = $scpOn; 'verify /md5' = @('verify /md5 (flash:/x) = 00000000000000000000000000000000') }
+    Assert-True ($r.Problem -match 'damaged') $r.Problem
+    $r = Invoke-TestCopy -Answers @{} -Destination 'flash: ; reload'
+    Assert-True ($r.Problem -match 'not a place' -and $r.Commands.Count -eq 0) $r.Problem
+}
+Remove-Item -LiteralPath $copyFile -Force
+
 Write-Host ""
 Write-Host ("-" * 60)
 $total = $script:Passed + $script:Failed

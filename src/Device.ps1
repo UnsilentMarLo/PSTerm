@@ -17,6 +17,7 @@ Set-StrictMode -Version Latest
 # Comparing two copies of a configuration (by block) is used by the backup below.
 . (Join-Path $PSScriptRoot 'ConfigDiff.ps1')
 . (Join-Path $PSScriptRoot 'ChangeCheck.ps1')
+. (Join-Path $PSScriptRoot 'DeviceCopy.ps1')
 
 function Get-PSTermDriver {
     <#
@@ -164,6 +165,28 @@ function Resolve-PSTermDeviceLogin {
     [pscustomobject]@{ User = $user; Password = $password; EnablePassword = $enablePassword; KeyPassphrase = $passphrase; TrustHostKey = (Test-PSTermHostKeyTrust -Store $Store -Profile $Profile); HostName = $hostName }
 }
 
+function Get-PSTermDeviceProfile {
+    <#
+    .SYNOPSIS
+        The profile as this login connects: the full host name, and the host key trusted when that was asked for.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Profile, [Parameter(Mandatory)]$Login, [switch]$AcceptHostKey)
+
+    if ($Login.PSObject.Properties['HostName'] -and $Login.HostName) {
+        $current = switch ($Profile.type) { 'SSH' { [string]$Profile.ssh.host } 'Telnet' { [string]$Profile.telnet.host } default { '' } }
+        if ($current -and $current -ne $Login.HostName) {
+            $Profile = Copy-PSTermObject -Value $Profile
+            if ($Profile.type -eq 'SSH') { $Profile.ssh.host = [string]$Login.HostName } else { $Profile.telnet.host = [string]$Login.HostName }
+        }
+    }
+    if ($Profile.type -eq 'SSH') {
+        if (-not [string]$Login.User) { throw "No user name is known for '$($Profile.name)'." }
+        if ($AcceptHostKey -or ($Login.PSObject.Properties['TrustHostKey'] -and $Login.TrustHostKey)) { $Profile = Copy-PSTermObject -Value $Profile; $Profile.ssh.autoAcceptHostKey = $true }
+    }
+    $Profile
+}
+
 function Open-PSTermDeviceSession {
     <#
     .SYNOPSIS
@@ -189,17 +212,7 @@ function Open-PSTermDeviceSession {
     )
 
     $user = [string]$Login.User
-    if ($Login.PSObject.Properties['HostName'] -and $Login.HostName) {
-        $current = switch ($Profile.type) { 'SSH' { [string]$Profile.ssh.host } 'Telnet' { [string]$Profile.telnet.host } default { '' } }
-        if ($current -and $current -ne $Login.HostName) {
-            $Profile = Copy-PSTermObject -Value $Profile
-            if ($Profile.type -eq 'SSH') { $Profile.ssh.host = [string]$Login.HostName } else { $Profile.telnet.host = [string]$Login.HostName }
-        }
-    }
-    if ($Profile.type -eq 'SSH') {
-        if (-not $user) { throw "No user name is known for '$($Profile.name)'." }
-        if ($AcceptHostKey -or ($Login.PSObject.Properties['TrustHostKey'] -and $Login.TrustHostKey)) { $Profile = Copy-PSTermObject -Value $Profile; $Profile.ssh.autoAcceptHostKey = $true }
-    }
+    $Profile = Get-PSTermDeviceProfile -Profile $Profile -Login $Login -AcceptHostKey:$AcceptHostKey
 
     # A wide virtual screen, so a long line is not broken by the pseudo-console.
     $backend = New-PSTermBackend -Profile $Profile -Cols 250 -Rows 60 -User $user -NoForwards

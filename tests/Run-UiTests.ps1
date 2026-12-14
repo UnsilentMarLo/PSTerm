@@ -1486,6 +1486,28 @@ try {
         Assert-Equal '8080:10.0.0.5:80,9090:10.0.0.6:90' ($read.ssh.localForwards -join ',')
         Assert-Equal '1080' ($read.ssh.dynamicForwards -join ',')
     }
+    Test-Case 'the serial speed can be typed, and a file copy runs in a thread of its own and says why it failed' {
+        $backend = New-Object PSTerm.Backends.SerialBackend((New-Object PSTerm.Backends.SerialSettings))
+        $tab = [pscustomobject]@{ Session = [pscustomobject]@{ Backend = $backend }; Closed = $false; BaudRate = 0 }
+        function Show-PSTermInputDialog { [pscustomobject]@{ Value = ' 57600 '; Checked = $false } }
+        Read-PSTermSerialSpeed -State $state -Tab $tab
+        Assert-Equal 57600 $backend.Settings.BaudRate
+
+        Assert-True ((Test-PSTermDeviceCopyPossible -Tab $null) -ne '') 'no tab'
+        $ssh = New-PSTermProfile -Name 'copy'; $ssh.ssh.host = '10.0.0.9'
+        Assert-Equal '' (Test-PSTermDeviceCopyPossible -Tab ([pscustomobject]@{ Profile = $ssh }))
+        $file = Join-Path ([System.IO.Path]::GetTempPath()) "pst ui $([Guid]::NewGuid().ToString('N')).bin"
+        [System.IO.File]::WriteAllText($file, 'x')
+        try {
+            $job = Start-PSTermDeviceCopyJob -Profile $ssh -Login ([pscustomobject]@{ User = 'a'; Password = 'b'; HostName = ''; TrustHostKey = $false }) `
+                -Driver (Get-PSTermDriver -Name 'cisco-ios' -Root $state.Root) -Path $file -Destination 'flash:'
+            $until = [DateTime]::Now.AddSeconds(30)
+            while (-not $job.Status.Done -and [DateTime]::Now -lt $until) { Pump 100 }
+            Close-PSTermDeviceCopyJob -Job $job
+            Assert-True ($job.Status.Done -and $job.Status.Error -match 'cannot take the file name') $job.Status.Error
+        }
+        finally { Remove-Item -LiteralPath $file -Force }
+    }
     Test-Case 'a narrow window moves the toolbar buttons that do not fit into a More menu instead of cutting them off' {
         $oldWidth = $form.Width
         try {

@@ -326,6 +326,17 @@ function Get-PSTermWorkerFunctions {
     }
 }
 
+function New-PSTermWorkerState {
+    <# The session state of a worker thread that talks to a device: the functions, and where the src folder is. #>
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($fn in (Get-PSTermWorkerFunctions)) {
+        $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fn.Name, $fn.ScriptBlock.ToString())))
+    }
+    # The functions are made again from their text, so they cannot find the src folder (the templates are there) by themselves.
+    $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry('PSTermSourceRoot', $PSScriptRoot, 'The src folder of PSTerm')))
+    $iss
+}
+
 function ConvertTo-PSTermPluginValue {
     param($Spec, $Value)
     switch ($Spec.Kind) {
@@ -409,12 +420,7 @@ function Start-PSTermPluginRun {
     $scriptText = [System.IO.File]::ReadAllText($Plugin.ScriptPath)
     $wantsTarget = [bool]($Plugin.Parameters | Where-Object { $_.Name -eq 'Target' })
 
-    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-    foreach ($fn in (Get-PSTermWorkerFunctions)) {
-        $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fn.Name, $fn.ScriptBlock.ToString())))
-    }
-    # The functions are made again from their text, so they cannot find the src folder (the templates are there) by themselves.
-    $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry('PSTermSourceRoot', $PSScriptRoot, 'The src folder of PSTerm')))
+    $iss = New-PSTermWorkerState
     $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Min($ThrottleLimit, [Math]::Max(1, @($Target).Count)), $iss, $Host)
     $pool.Open()
 
