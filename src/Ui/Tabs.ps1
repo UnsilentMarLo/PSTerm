@@ -300,6 +300,96 @@ function Get-PSTermActiveTab {
     $State.Tabs | Where-Object { $_.Item -eq $item } | Select-Object -First 1
 }
 
+function New-PSTermStartPage {
+    <#
+    .SYNOPSIS
+        What the empty terminal area offers while no tab is open: the ways to get a first session.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][double]$Scale)
+
+    $font = New-PSTermFont
+    $rowHeight = [int]($font.Height * 1.85)
+
+    $panel = New-Object PSTerm.Render.ThemedPanel
+    $panel.Dock = 'Fill'
+    $column = New-Object System.Windows.Forms.FlowLayoutPanel
+    $column.FlowDirection = 'TopDown'
+    $column.WrapContents = $false
+    $column.AutoSize = $true
+    $column.AutoSizeMode = 'GrowAndShrink'
+
+    $title = New-Object System.Windows.Forms.Label
+    $title.Text = 'No session open'
+    $title.Font = New-PSTermFont -Relative 1.5
+    $title.AutoSize = $true
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Text = 'Type where to connect in the bar above and press Enter, or double-click a connection in the list.'
+    $hint.Tag = 'muted'
+    $hint.AutoSize = $true
+    $hint.Margin = New-Object System.Windows.Forms.Padding(3, [int](4 * $Scale), 3, [int](14 * $Scale))
+
+    $rows = @(foreach ($i in 0, 1) {
+        $row = New-Object System.Windows.Forms.FlowLayoutPanel
+        $row.AutoSize = $true
+        $row.AutoSizeMode = 'GrowAndShrink'
+        $row.WrapContents = $true
+        $row.Margin = New-Object System.Windows.Forms.Padding(0)
+        $row
+    })
+    $add = {
+        param($row, [string]$text, [scriptblock]$action)
+        $button = New-Object System.Windows.Forms.Button
+        $button.Text = $text
+        $button.Height = $rowHeight
+        $button.Width = [System.Windows.Forms.TextRenderer]::MeasureText($text, $font).Width + [int](32 * $Scale)
+        $button.Margin = New-Object System.Windows.Forms.Padding(3, 3, [int](6 * $Scale), 3)
+        $button.Add_Click($action)
+        $row.Controls.Add($button)
+        $button
+    }.GetNewClosure()
+    [void](& $add $rows[0] 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure())
+    [void](& $add $rows[0] 'Scan the network...' { Show-PSTermNetworkScan -State $State }.GetNewClosure())
+    [void](& $add $rows[0] 'Import...' { param($sender, $e) Show-PSTermImportMenu -State $State -Location ($sender.PointToScreen((New-Object System.Drawing.Point(0, $sender.Height)))) }.GetNewClosure())
+
+    $column.Controls.AddRange(@($title, $hint, $rows[0], $rows[1]))
+    $panel.Controls.Add($column)
+
+    $centre = {
+        $hint.MaximumSize = New-Object System.Drawing.Size([Math]::Max(1, $panel.ClientSize.Width - [int](32 * $Scale)), 0)
+        $column.Location = New-Object System.Drawing.Point(
+            [Math]::Max([int](8 * $Scale), [int](($panel.ClientSize.Width - $column.Width) / 2)),
+            [Math]::Max([int](8 * $Scale), [int](($panel.ClientSize.Height - $column.Height) / 3)))
+    }.GetNewClosure()
+    $panel.Add_Resize($centre)
+    $column.Add_SizeChanged($centre)
+
+    [pscustomobject]@{ Panel = $panel; PortRow = $rows[1]; AddButton = $add; Ports = ''; Centre = $centre }
+}
+
+function Update-PSTermStartPage {
+    <# Shown while there is no tab; the serial ports plugged in right now each get a button. #>
+    param([Parameter(Mandatory)]$State)
+    if (-not $State.PSObject.Properties['StartPage'] -or -not $State.StartPage) { return }
+    $page = $State.StartPage
+    $empty = $State.TabStrip.Count -eq 0
+    if (-not $empty) { $page.Panel.Visible = $false; return }
+
+    $ports = @($State.DetectedPorts | Where-Object { $_ } | ForEach-Object { [string]$_.PortName })
+    $key = $ports -join ','
+    if ($key -cne $page.Ports) {
+        $page.Ports = $key
+        foreach ($old in @($page.PortRow.Controls)) { $page.PortRow.Controls.Remove($old); $old.Dispose() }
+        foreach ($port in $ports) {
+            $name = $port
+            $button = & $page.AddButton $page.PortRow "Open $name" { Open-PSTermDetectedPort -State $State -PortName $name }.GetNewClosure()
+            Set-PSTermFormTheme -Control $button -Theme $State.Theme
+        }
+    }
+    $page.Panel.Visible = $true
+    $page.Panel.BringToFront()
+    & $page.Centre
+}
+
 function Show-PSTermTabContent {
     <#
     .SYNOPSIS

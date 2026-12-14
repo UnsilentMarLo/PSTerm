@@ -666,17 +666,24 @@ function Set-PSTermMenuTips {
         $e.Item.Add_MouseLeave({ $ownerTip.Hide($ownerMenu) }.GetNewClosure())
     }.GetNewClosure())
 
-    # A greyed entry raises no events of its own: the menu is asked what the pointer is over.
+    # A greyed entry raises no events at all, so while the menu is open the pointer is looked up.
     $over = @{ Item = $null }
-    $Menu.Add_MouseMove({
-        param($sender, $e)
-        $item = $sender.GetItemAt($e.Location)
-        if ($item -and -not $item.Enabled -and $item.ToolTipText) {
-            if (-not [object]::ReferenceEquals($over.Item, $item)) { $over.Item = $item; $Tip.ShowAt($sender, $item.ToolTipText, [System.Drawing.Point]::Empty) }
-        }
-        elseif ($over.Item) { $over.Item = $null; $Tip.Hide($sender) }
-    }.GetNewClosure())
-    $Menu.Add_Closed({ param($sender, $e) $over.Item = $null; $Tip.Hide($sender) }.GetNewClosure())
+    $watch = New-Object System.Windows.Forms.Timer
+    $watch.Interval = 150
+    $watch.Add_Tick({ Update-PSTermGreyedTip -Menu $Menu -Tip $Tip -Over $over -Point ($Menu.PointToClient([System.Windows.Forms.Cursor]::Position)) }.GetNewClosure())
+    $Menu.Add_Opened({ $watch.Start() }.GetNewClosure())
+    $Menu.Add_Closed({ param($sender, $e) $watch.Stop(); $over.Item = $null; $Tip.Hide($sender) }.GetNewClosure())
+    $Menu.Add_Disposed({ $watch.Dispose() }.GetNewClosure())
+}
+
+function Update-PSTermGreyedTip {
+    <# Show the reason of the greyed entry under the pointer, once, and take it away when the pointer moves on. #>
+    param([Parameter(Mandatory)]$Menu, [Parameter(Mandatory)]$Tip, [Parameter(Mandatory)][hashtable]$Over, [Parameter(Mandatory)][System.Drawing.Point]$Point)
+    $item = $(if ($Menu.ClientRectangle.Contains($Point)) { $Menu.GetItemAt($Point) })
+    if ($item -and -not $item.Enabled -and $item.ToolTipText) {
+        if (-not [object]::ReferenceEquals($Over.Item, $item)) { $Over.Item = $item; $Tip.ShowAt($Menu, $item.ToolTipText, [System.Drawing.Point]::Empty) }
+    }
+    elseif ($Over.Item) { $Over.Item = $null; $Tip.Hide($Menu) }
 }
 
 function Set-PSTermSubMenu {

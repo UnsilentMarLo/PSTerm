@@ -398,6 +398,26 @@ try {
         $state.QuickBox.Focus() | Out-Null
     }
 
+    Test-Case 'a greyed menu entry says why when the pointer is over it' {
+        $seen = New-Object System.Collections.ArrayList
+        $tip = [pscustomobject]@{}
+        $tip | Add-Member -MemberType ScriptMethod -Name ShowAt -Value { param($owner, $text, $at) [void]$seen.Add([string]$text) }.GetNewClosure()
+        $tip | Add-Member -MemberType ScriptMethod -Name Hide -Value { param($owner) [void]$seen.Add('hidden') }.GetNewClosure()
+        $menu = New-Object System.Windows.Forms.ContextMenuStrip
+        $item = $menu.Items.Add('Send a file')
+        $item.ToolTipText = 'Serial or Telnet only.'
+        $item.Enabled = $false
+        $menu.Show((New-Object System.Drawing.Point(200, 200)))
+        Pump 150
+        $over = @{ Item = $null }
+        $on = New-Object System.Drawing.Point(($item.Bounds.X + 10), ($item.Bounds.Y + 4))
+        Update-PSTermGreyedTip -Menu $menu -Tip $tip -Over $over -Point $on
+        Update-PSTermGreyedTip -Menu $menu -Tip $tip -Over $over -Point $on
+        Update-PSTermGreyedTip -Menu $menu -Tip $tip -Over $over -Point (New-Object System.Drawing.Point(-20, -20))
+        $menu.Close(); $menu.Dispose()
+        Assert-Equal 'Serial or Telnet only.|hidden' (@($seen) -join '|')
+    }
+
     Test-Case 'closing a tab leaves the long list alone: not rebuilt, not scrolled' {
         $made = Add-LongList
         $p = Add-TestProfile 'local' ''

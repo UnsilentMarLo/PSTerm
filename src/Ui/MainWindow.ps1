@@ -71,6 +71,7 @@ function New-PSTermMainWindow {
         TreeFilter = ''
         SearchPause = $null
         StatusTab = $null
+        StartPage = $null
         # Connections waiting for a reverse-DNS answer.
         Lookups     = (New-Object System.Collections.Generic.List[psobject])
         MainTimer   = $null
@@ -395,6 +396,9 @@ function New-PSTermMainWindow {
     $tabHost.Controls.Add($tabRow)
     $tabHost.Controls.Add($paneHost)
     $paneHost.BringToFront()
+    $state.StartPage = New-PSTermStartPage -State $state -Scale $scale
+    $tabHost.Controls.Add($state.StartPage.Panel)
+    $state.StartPage.Panel.BringToFront()
     $split.Panel2.Controls.Add($tabHost)
 
     # --------------------------------------------------------- status bar ----
@@ -1008,6 +1012,8 @@ function Update-PSTermStatus {
         $State.StatusTab = $null
         $State.StatusLeft.Text = ''
     }
+
+    Update-PSTermStartPage -State $State
 
     # The toolbar enables what the current tab can do.
     if ($ribbon) {
