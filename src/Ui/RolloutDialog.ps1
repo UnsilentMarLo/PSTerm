@@ -102,9 +102,9 @@ function New-PSTermRolloutDialog {
     $left.Controls.Add($optionsHeader)
     $left.Controls.Add($loadRow)
     $left.Controls.Add($valuesBox)
-    $left.Controls.Add((& $header 'Values (a table with one line per device)'))
+    $left.Controls.Add((& $header 'Values, one line per device, for example:  Host,name  /  10.0.0.1,sw1'))
     $left.Controls.Add($templateBox)
-    $left.Controls.Add((& $header 'Template'))
+    $left.Controls.Add((& $header 'Template, for example:  hostname {{name}}'))
 
     # ---- right: output --------------------------------------------------------------------
     $right = New-Object System.Windows.Forms.Panel

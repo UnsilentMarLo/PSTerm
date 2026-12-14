@@ -700,7 +700,9 @@ function Set-PSTermTabConnected {
     $Tab.Item.State = [PSTerm.Render.TabState]::Connected
     $State.TabStrip.Invalidate()
     Update-PSTermStatus -State $State
-    Set-PSTermStatusMessage -State $State -Message "Connected: $(Get-PSTermProfileTarget -Profile $Tab.Profile)"
+    # A console says nothing until it is asked to, and at the wrong speed it says nonsense.
+    $hint = $(if ($Tab.Profile.type -eq 'Serial') { ' - press Enter if nothing appears; garbled text means the speed is wrong' } else { '' })
+    Set-PSTermStatusMessage -State $State -Message "Connected: $(Get-PSTermProfileTarget -Profile $Tab.Profile)$hint"
 }
 
 function Wait-PSTermLogin {

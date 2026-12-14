@@ -297,15 +297,16 @@ function Show-PSTermCredentialManager {
     #>
     param([Parameter(Mandatory)]$State)
 
-    $shell = New-PSTermDialogShell -State $State -Title 'Credentials' -Width 660 -Height 400 -OkText 'Close' -NoCancel
+    $shell = New-PSTermDialogShell -State $State -Title 'Credentials' -Width 720 -Height 400 -OkText 'Close' -NoCancel
     $scale = $shell.Scale
     $theme = $State.Theme
 
     $list = New-Object System.Windows.Forms.ListBox
     $list.Dock = 'Left'
-    $list.Width = [int](200 * $scale)
+    $list.Width = [int](260 * $scale)
     $list.BorderStyle = 'None'
     $list.IntegralHeight = $false
+    $list.HorizontalScrollbar = $false
     $shell.Tips.SetTip($list, 'Saved credentials. Pick one to change it.')
 
     $right = New-PSTermFieldGrid

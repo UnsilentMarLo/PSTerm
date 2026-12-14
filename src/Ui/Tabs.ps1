@@ -110,19 +110,21 @@ function Show-PSTermTerminalMenu {
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, [System.Drawing.Point]$Location)
 
     $menu = New-PSTermMenu -Theme $State.Theme
+    $keys = Import-PSTermSettings -Root $State.Root
     $add = {
-        param([string]$Text, [scriptblock]$Do, [bool]$Enabled = $true)
+        param([string]$Text, [scriptblock]$Do, [bool]$Enabled = $true, [string]$Key = '')
         $entry = $menu.Items.Add($Text)
         $entry.Enabled = $Enabled
+        if ($Key) { $entry.ShortcutKeyDisplayString = $Key }
         $entry.Add_Click($Do)
     }
-    & $add 'Copy' { $Terminal.CopySelection(); $Terminal.ClearSelection() }.GetNewClosure() $Terminal.HasSelection
-    & $add 'Paste' { $Terminal.PasteClipboard() }.GetNewClosure() ([System.Windows.Forms.Clipboard]::ContainsText())
+    & $add 'Copy' { $Terminal.CopySelection(); $Terminal.ClearSelection() }.GetNewClosure() $Terminal.HasSelection 'Ctrl+Shift+C'
+    & $add 'Paste' { $Terminal.PasteClipboard() }.GetNewClosure() ([System.Windows.Forms.Clipboard]::ContainsText()) 'Ctrl+Shift+V'
     & $add 'Copy and paste' { $text = $Terminal.GetSelectedText(); $Terminal.CopySelection(); $Terminal.ClearSelection(); if ($text) { $Terminal.PasteText($text) } }.GetNewClosure() $Terminal.HasSelection
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
     & $add 'Select all' { $Terminal.SelectAll() }.GetNewClosure()
-    & $add 'Find...' { Show-PSTermFind -State $State }.GetNewClosure()
-    & $add 'Clear scrollback' { $Terminal.ClearScrollback() }.GetNewClosure()
+    & $add 'Find...' { Show-PSTermFind -State $State }.GetNewClosure() $true (Get-PSTermKeyText -Settings $keys -Action find)
+    & $add 'Clear scrollback' { $Terminal.ClearScrollback() }.GetNewClosure() $true (Get-PSTermKeyText -Settings $keys -Action clearscrollback)
     $menu.Add_Closed({ $Terminal.Focus() | Out-Null }.GetNewClosure())
     $menu.Show($Location)
 }
@@ -633,7 +635,8 @@ function Show-PSTermTabContext {
     $tab = $State.Tabs | Where-Object { $_.Item -eq $item } | Select-Object -First 1
     if (-not $tab) { return }
 
-    [void](Add-PSTermMenuItem $menu 'Reconnect' { Restart-PSTermTab -State $State -Index $Index }.GetNewClosure() 'Close this session and connect again with the same settings.')
+    $keys = Import-PSTermSettings -Root $State.Root
+    (Add-PSTermMenuItem $menu 'Reconnect' { Restart-PSTermTab -State $State -Index $Index }.GetNewClosure() 'Close this session and connect again with the same settings.').ShortcutKeyDisplayString = Get-PSTermKeyText -Settings $keys -Action reconnect
     [void](Add-PSTermMenuItem $menu 'Duplicate tab' { [void](New-PSTermSessionTab -State $State -Profile $tab.Profile -Temporary:([bool]$tab.Temp)) }.GetNewClosure() 'Open another session to the same device.')
     [void](Add-PSTermMenuItem $menu 'Rename tab...' { Invoke-PSTermRenameTab -State $State -Tab $tab }.GetNewClosure() 'Change this tab''s title. The connection keeps its name.')
 
@@ -662,7 +665,7 @@ function Show-PSTermTabContext {
         if ($stored) { [void](Invoke-PSTermEditProfile -State $State -Profile $stored) }
     }.GetNewClosure() 'Change the saved settings. They apply the next time you connect.' (-not $tab.Temp))
     [void]$menu.Items.Add('-')
-    [void](Add-PSTermMenuItem $menu 'Close' { Close-PSTermTab -State $State -Index $Index }.GetNewClosure())
+    (Add-PSTermMenuItem $menu 'Close' { Close-PSTermTab -State $State -Index $Index }.GetNewClosure()).ShortcutKeyDisplayString = Get-PSTermKeyText -Settings $keys -Action closetab
     [void](Add-PSTermMenuItem $menu 'Close other tabs' {
         Close-PSTermTabs -State $State -Indexes @(0..($count - 1) | Where-Object { $_ -ne $Index })
     }.GetNewClosure() '' ($count -gt 1))
