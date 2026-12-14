@@ -446,6 +446,7 @@ function Get-PSTermKeyActions {
     @(
         @{ Name = 'palette'; Label = 'Command palette'; Default = 'Ctrl+Shift+P' }
         @{ Name = 'quickconnect'; Label = 'Go to the connect bar'; Default = 'Ctrl+Shift+T' }
+        @{ Name = 'search'; Label = 'Search the session list'; Default = 'Ctrl+Shift+S' }
         @{ Name = 'newconnection'; Label = 'New connection'; Default = '' }
         @{ Name = 'duplicate'; Label = 'Duplicate the tab'; Default = '' }
         @{ Name = 'reconnect'; Label = 'Reconnect'; Default = 'Ctrl+Shift+R' }

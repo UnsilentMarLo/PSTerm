@@ -381,6 +381,23 @@ try {
         $state.QuickBox.Focus() | Out-Null
     }
 
+    Test-Case 'the search box works from the keyboard: Down goes to the first hit, Esc clears, no hit says so' {
+        $made = Add-LongList
+        $state.SearchBox.Focus() | Out-Null
+        $state.SearchBox.Text = 'sw-07'
+        Assert-True (Invoke-PSTermSearchKey -State $state -Key ([System.Windows.Forms.Keys]::Down)) 'Down was not taken'
+        Assert-True ([string]$state.Tree.SelectedNode.Text).StartsWith('sw-07') "selected: $($state.Tree.SelectedNode.Text)"
+        $state.SearchBox.Text = 'there is no such switch'
+        Complete-PSTermSearch -State $state
+        Assert-Equal 1 $state.Tree.Nodes.Count
+        Assert-Equal 'none:' ([string]$state.Tree.Nodes[0].Tag)
+        $state.SearchBox.Focus() | Out-Null
+        Assert-True (Invoke-PSTermSearchKey -State $state -Key ([System.Windows.Forms.Keys]::Escape))
+        Assert-Equal '' $state.SearchBox.Text
+        Assert-True ($state.Tree.Nodes.Count -gt 1) 'the list did not come back'
+        $state.QuickBox.Focus() | Out-Null
+    }
+
     Test-Case 'closing a tab leaves the long list alone: not rebuilt, not scrolled' {
         $made = Add-LongList
         $p = Add-TestProfile 'local' ''

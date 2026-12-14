@@ -948,7 +948,34 @@ function Invoke-PSTermEditProfile {
                 return
             }
         }
-        if ([string]$typeBox.SelectedItem -ne 'SSH') { return }
+        # Nothing is saved that cannot work, and nothing typed is quietly replaced by a default.
+        $kind = [string]$typeBox.SelectedItem
+        $wrong = $null
+        $address = switch ($kind) { 'SSH' { $sshHost } 'Telnet' { $telnetHost } default { $null } }
+        $port = switch ($kind) { 'SSH' { $sshPort } 'Telnet' { $telnetPort } default { $null } }
+        [double]$points = 0
+        if ($isNew -and -not $FolderMode -and $address -and -not $address.Text.Trim()) {
+            $wrong = @(0, $address, "Enter the device's address or host name in Host.")
+        }
+        elseif ($port -and $port.Text.Trim() -and -not ($port.Text.Trim() -match '^\d{1,5}$' -and [int]$port.Text.Trim() -ge 1 -and [int]$port.Text.Trim() -le 65535)) {
+            $wrong = @(0, $port, 'Port: a number from 1 to 65535.')
+        }
+        elseif ($kind -eq 'Serial' -and $serialBaud.Text.Trim() -and $serialBaud.Text.Trim() -notmatch '^\d{2,7}$') {
+            $wrong = @(0, $serialBaud, 'Baud rate: a number, for example 9600.')
+        }
+        elseif ($termFontSize.Text.Trim() -and -not ([double]::TryParse(($termFontSize.Text.Trim() -replace ',', '.'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$points) -and $points -gt 4 -and $points -le 72)) {
+            $wrong = @(2, $termFontSize, 'Font size: points, from 5 to 72.')
+        }
+        if ($wrong) {
+            $e.Cancel = $true
+            $sender.DialogResult = [System.Windows.Forms.DialogResult]::None
+            $pageStrip.SelectedIndex = [int]$wrong[0]
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Connection' -Level Warning -Message $wrong[2])
+            $wrong[1].Focus() | Out-Null
+            return
+        }
+
+        if ($kind -ne 'SSH') { return }
         $problem = ''
         foreach ($pair in @(@('KexAlgorithms', $advKex), @('HostKeyAlgorithms', $advHostKey), @('PubkeyAcceptedAlgorithms', $advPubkey), @('Ciphers', $advCiphers), @('MACs', $advMacs))) {
             $text = $pair[1].Text.Trim()
@@ -1236,6 +1263,16 @@ function Show-PSTermCommandPalette {
     $keyOf = { param($action, $fallback) $text = Get-PSTermKeyText -Settings $keySettings -Action $action; $(if ($text) { $text } else { $fallback }) }
     Add-Command 'New connection...'      'Create a saved profile'      { Invoke-PSTermNewConnection -State $State }.GetNewClosure()
     Add-Command 'New folder...'          'Group connections'           { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure()
+    Add-Command 'Edit the connection of this tab...' 'Or of the one selected in the list' {
+        $t = Get-PSTermActiveTab -State $State
+        $saved = $(if ($t -and -not $t.Temp) { Get-PSTermProfileById -Store $State.Store -Id ([string]$t.Profile.id) })
+        if ($saved) { [void](Invoke-PSTermEditProfile -State $State -Profile $saved) } else { Invoke-PSTermEditSelected -State $State }
+    }.GetNewClosure()
+    Add-Command 'Duplicate tab'          (& $keyOf 'duplicate' 'A second session to the same device') { $t = Get-PSTermActiveTab -State $State; if ($t) { [void](New-PSTermSessionTab -State $State -Profile $t.Profile -Temporary:([bool]$t.Temp)) } }.GetNewClosure()
+    Add-Command 'Rename tab...'          'Only the title of this tab'    { $t = Get-PSTermActiveTab -State $State; if ($t) { Invoke-PSTermRenameTab -State $State -Tab $t } }.GetNewClosure()
+    Add-Command 'Broadcast...'           'Send lines to several tabs'    { Show-PSTermBroadcastDialog -State $State }.GetNewClosure()
+    Add-Command 'Snippets...'            'Saved commands'                { Show-PSTermSnippetMenu -State $State -Location ([System.Windows.Forms.Cursor]::Position) }.GetNewClosure()
+    Add-Command 'Rollout...'             'Change many devices step by step' { Show-PSTermRolloutDialog -State $State }.GetNewClosure()
     Add-Command 'Credentials...'         'Saved logins and enable passwords' { Show-PSTermCredentialManager -State $State }.GetNewClosure()
     Add-Command 'Plugins...'           'Health, inventory and topology of many devices' { Show-PSTermPluginDialog -State $State }.GetNewClosure()
     Add-Command 'Import from CSV...'     'e.g. a NetBox export'        { Invoke-PSTermImportCsv -State $State }.GetNewClosure()
@@ -1272,6 +1309,7 @@ function Show-PSTermCommandPalette {
     Add-Command 'Receive files (YMODEM)...'   'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Receive -Protocol ymodem }.GetNewClosure()
     Add-Command 'Compare backups'        'Two saved configurations'     { Show-PSTermBackupCompare -State $State }.GetNewClosure()
     Add-Command 'Import PuTTY sessions'  'From the registry'           { Invoke-PSTermImportPutty -State $State }.GetNewClosure()
+    Add-Command 'Import PuTTY .reg file...' 'Exported on another PC'    { Invoke-PSTermImportPutty -State $State -File }.GetNewClosure()
     Add-Command 'Import ssh_config hosts' 'From ~/.ssh/config'         { Invoke-PSTermImportSshConfig -State $State }.GetNewClosure()
     Add-Command 'Import SecureCRT sessions' 'Keeps the folders'           { Invoke-PSTermImportSecureCrt -State $State }.GetNewClosure()
     Add-Command 'Import MobaXterm sessions' 'From an export file'          { Invoke-PSTermImportMobaXterm -State $State }.GetNewClosure()
@@ -1282,6 +1320,7 @@ function Show-PSTermCommandPalette {
     Add-Command 'Create shortcuts'       'Desktop and Start menu'      { Show-PSTermShortcutDialog -State $State }.GetNewClosure()
     Add-Command 'Check for updates'      'Newer release of PSTerm'     { Invoke-PSTermUpdate -State $State }.GetNewClosure()
     Add-Command 'Open the PSTerm folder' 'Profiles, logs and settings' { Start-Process explorer.exe $State.Root }.GetNewClosure()
+    Add-Command 'About PSTerm'           'Version and licence'         { Show-PSTermAbout -State $State }.GetNewClosure()
 
     foreach ($profile in @($State.Store.profiles)) {
         $target = Get-PSTermProfileTarget -Profile $profile
@@ -1381,10 +1420,13 @@ function Show-PSTermCommandPalette {
     $refresh = {
         $text = $query.Text.Trim()
         $filtered.Clear()
+        # Every word must be there, in any order: "core sw" finds hq-core-sw01.
+        $words = @($text -split '\s+' | Where-Object { $_ })
         foreach ($command in $commands) {
-            if (-not $text -or (Test-PSTermTextContains $command.Title $text) -or (Test-PSTermTextContains $command.Hint $text)) {
-                $filtered.Add($command)
-            }
+            $all = "$($command.Title) $($command.Hint)"
+            $found = $true
+            foreach ($word in $words) { if (-not (Test-PSTermTextContains $all $word)) { $found = $false; break } }
+            if ($found) { $filtered.Add($command) }
         }
         $list.BeginUpdate()
         $list.Items.Clear()
@@ -1601,15 +1643,15 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'Plugins...' { Show-PSTermPluginDialog -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Compare backups...' { Show-PSTermBackupCompare -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
-    [void](Add-MenuItem 'Import from CSV...' { Invoke-PSTermImportCsv -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import PSTerm session file...' { Invoke-PSTermImportSessions -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import PuTTY sessions' { Invoke-PSTermImportPutty -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import ssh_config hosts' { Invoke-PSTermImportSshConfig -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import SecureCRT sessions...' { Invoke-PSTermImportSecureCrt -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import MobaXterm export...' { Invoke-PSTermImportMobaXterm -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import from NetBox...' { Invoke-PSTermImportNetBox -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import from LANCOM LMC...' { Invoke-PSTermImportLmc -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Scan the network for SSH...' { Show-PSTermNetworkScan -State $State }.GetNewClosure())
+    $import = $menu.Items.Add('Import')
+    $import.DropDown.Renderer = $menu.Renderer
+    $import.DropDown.BackColor = $State.Theme.Surface
+    $import.DropDown.ForeColor = $State.Theme.Text
+    foreach ($entry in @(Get-PSTermImportEntries)) {
+        $item = $import.DropDownItems.Add($entry[0])
+        $item.ToolTipText = $entry[2]
+        $item.Add_Click($entry[1].GetNewClosure())
+    }
     [void](Add-MenuItem 'Export all connections...' { Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'Settings...' { Show-PSTermSettings -State $State }.GetNewClosure())

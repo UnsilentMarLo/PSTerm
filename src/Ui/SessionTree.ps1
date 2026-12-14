@@ -77,6 +77,51 @@ function Update-PSTermPortMarks {
     }
 }
 
+function Find-PSTermFirstMatch {
+    <# The first connection or serial port in the list, or $null. #>
+    param($Nodes)
+    foreach ($node in $Nodes) {
+        $tag = [string]$node.Tag
+        if ($tag.StartsWith('p:') -or $tag.StartsWith('com:')) { return $node }
+        $inner = Find-PSTermFirstMatch -Nodes $node.Nodes
+        if ($inner) { return $inner }
+    }
+}
+
+function Invoke-PSTermSearchKey {
+    <#
+    .SYNOPSIS
+        Enter opens the first hit, Down goes into the list, Esc clears and then leaves the box.
+    .OUTPUTS
+        $true when the key was one of these.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][System.Windows.Forms.Keys]$Key)
+
+    if ($Key -eq [System.Windows.Forms.Keys]::Escape) {
+        if ($State.SearchBox.Text) {
+            $State.SearchBox.Text = ''
+            Complete-PSTermSearch -State $State
+        }
+        else {
+            $tab = Get-PSTermActiveTab -State $State
+            if ($tab -and $tab.Control) { $tab.Control.Focus() | Out-Null } else { $State.QuickBox.Focus() | Out-Null }
+        }
+        return $true
+    }
+    if ($Key -notin @([System.Windows.Forms.Keys]::Enter, [System.Windows.Forms.Keys]::Down)) { return $false }
+
+    Complete-PSTermSearch -State $State
+    $node = Find-PSTermFirstMatch -Nodes $State.Tree.Nodes
+    if (-not $node) { return $true }
+    $State.Tree.SelectedNode = $node
+    $node.EnsureVisible()
+    if ($Key -eq [System.Windows.Forms.Keys]::Down) { $State.Tree.Focus() | Out-Null; return $true }
+    $info = Get-PSTermNodeInfo -Node $node
+    if ($info.Kind -eq 'p') { Connect-PSTermProfileById -State $State -Id $info.Value }
+    else { Open-PSTermDetectedPort -State $State -PortName $info.Value }
+    $true
+}
+
 function Complete-PSTermSearch {
     <# Build the list for what is in the search box now, if the pause after typing has not yet. #>
     param([Parameter(Mandatory)]$State)
@@ -218,6 +263,12 @@ function Update-PSTermTree {
             }
         }
         & $addLevel $tree.Nodes ''
+
+        # An empty panel reads as "broken"; say that the search found nothing.
+        if ($pattern -and $tree.Nodes.Count -eq 0) {
+            $node = $tree.Nodes.Add('Nothing matches. Esc clears the search.')
+            $node.Tag = 'none:'
+        }
 
         # Open everything the operator has not folded.
         $expand = {

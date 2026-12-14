@@ -189,6 +189,19 @@ function Complete-PSTermTab {
         return
     }
 
+    # A refused login and a connection that was never made look like any other end unless it is said.
+    $level = 'Info'
+    if ($Tab.Profile.type -eq 'SSH' -and $neverConnected -and -not $Tab.AuthFailed -and
+        (Get-PSTermTabScreenText -Control $Tab.Control -Lines 15) -match $script:PSTermAuthFailedPattern) { $Tab.AuthFailed = $true }
+    if ($Tab.AuthFailed) {
+        $note = 'The device refused the login: check the user name and password.'
+        $level = 'Danger'
+    }
+    elseif ($neverConnected) {
+        $note = $(if ($Reason) { "Could not connect: $Reason" } else { 'Could not connect. The lines above say why.' })
+        $level = 'Danger'
+    }
+
     $uptime = $(if ($Tab.ConnectedAt) { ([DateTime]::UtcNow - $Tab.ConnectedAt).TotalSeconds } else { 0 })
     $decision = Get-PSTermReconnectDecision -Profile $Tab.Profile -Attempt $Tab.ReconnectAttempt -UptimeSeconds $uptime -NeverConnected $neverConnected `
         -ExitCode $ExitCode -AuthFailed $Tab.AuthFailed -LastCommand $Tab.LastCommand
@@ -204,7 +217,8 @@ function Complete-PSTermTab {
 
     $State.TabStrip.Invalidate()
     Update-PSTermStatus -State $State
-    Set-PSTermStatusMessage -State $State -Message $note
+    if ([object]::ReferenceEquals((Get-PSTermActiveTab -State $State), $Tab)) { Set-PSTermStatusMessage -State $State -Message $note -Level $level -Tab $Tab }
+    else { Set-PSTermStatusMessage -State $State -Message "$($Tab.Item.Title): $note" -Level $level }
     Update-PSTermPortMarks -State $State
 
     if ($decision.Reconnect) { Start-PSTermAutoReconnect -State $State -Tab $Tab -Attempt $decision.Attempt -DelaySeconds $decision.DelaySeconds }

@@ -70,6 +70,7 @@ function New-PSTermMainWindow {
         TreeBuilding = $false
         TreeFilter = ''
         SearchPause = $null
+        StatusTab = $null
         # Connections waiting for a reverse-DNS answer.
         Lookups     = (New-Object System.Collections.Generic.List[psobject])
         MainTimer   = $null
@@ -293,7 +294,7 @@ function New-PSTermMainWindow {
     $searchGap.Dock = 'Right'; $searchGap.Width = [int](6 * $scale)
     $searchHost.Controls.Add($searchGap)
     $searchHost.Controls.Add($sidebarButton)
-    $tips.SetTip($searchBox, 'Filter the list by name, address or folder.')
+    $tips.SetTip($searchBox, 'Filter the list by name, address or folder (Ctrl+Shift+S). Enter opens the first hit, Down goes into the list, Esc clears.')
 
     # ThemedTreeView: TreeView paints its selection bar, expander glyphs and
     # scroll bars with the system visual style and ignores BackColor.
@@ -503,6 +504,12 @@ function New-PSTermMainWindow {
         $state.SearchPause.Stop()
         # A short list is rebuilt fast enough to follow every letter.
         if (@($state.Store.profiles).Count -le 150) { Update-PSTermTree -State $state } else { $state.SearchPause.Start() }
+    }.GetNewClosure())
+
+    $searchBox.Add_KeyDown({
+        param($sender, $e)
+        if ($e.Control -or $e.Alt -or $e.Shift) { return }
+        if (Invoke-PSTermSearchKey -State $state -Key $e.KeyCode) { $e.SuppressKeyPress = $true; $e.Handled = $true }
     }.GetNewClosure())
 
     $treeHost.Add_Resize({ Update-PSTermTreeScroll -State $state }.GetNewClosure())
@@ -825,11 +832,9 @@ function Invoke-PSTermRibbonAction {
     }
 }
 
-function Show-PSTermImportMenu {
-    param([Parameter(Mandatory)]$State, [System.Drawing.Point]$Location)
-
-    $menu = New-PSTermMenu -Theme $State.Theme
-    $items = @(
+function Get-PSTermImportEntries {
+    <# The ways to bring connections in: label, what to do (with $State in scope) and tooltip. #>
+    @(
         @('Scan the network for SSH...', { Show-PSTermNetworkScan -State $State }, 'Find SSH servers in an address range and add the ones you pick.'),
         @('From CSV file...', { Invoke-PSTermImportCsv -State $State }, 'Create connections from a spreadsheet export, for example a NetBox IP address list.'),
         @('From PSTerm session file...', { Invoke-PSTermImportSessions -State $State }, 'Load a .psterm file exported from PSTerm.'),
@@ -841,7 +846,13 @@ function Show-PSTermImportMenu {
         @('From NetBox...', { Invoke-PSTermImportNetBox -State $State }, 'Read the devices of a NetBox server through its API, with a folder per site or role.'),
         @('From LANCOM LMC...', { Invoke-PSTermImportLmc -State $State }, 'Read the devices of LANCOM Management Cloud projects, with a folder per project and site. Run it again to bring them up to date.')
     )
-    foreach ($entry in $items) {
+}
+
+function Show-PSTermImportMenu {
+    param([Parameter(Mandatory)]$State, [System.Drawing.Point]$Location)
+
+    $menu = New-PSTermMenu -Theme $State.Theme
+    foreach ($entry in @(Get-PSTermImportEntries)) {
         $item = $menu.Items.Add($entry[0])
         $item.ToolTipText = $entry[2]
         $item.Add_Click($entry[1].GetNewClosure())
@@ -852,12 +863,15 @@ function Show-PSTermImportMenu {
 function Show-PSTermExportMenu {
     param([Parameter(Mandatory)]$State, [System.Drawing.Point]$Location)
 
+    $info = Get-PSTermNodeInfo -Node $State.Tree.SelectedNode
+    # With nothing picked in the list there is only one thing to export: no menu with one entry.
+    if (-not ($info -and $info.Kind -in @('f', 'p'))) { Invoke-PSTermExportSessions -State $State -Scope All; return }
+
     $menu = New-PSTermMenu -Theme $State.Theme
     $all = $menu.Items.Add('All connections...')
     $all.ToolTipText = 'Save every connection and folder to a .psterm file.'
     $all.Add_Click({ Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure())
 
-    $info = Get-PSTermNodeInfo -Node $State.Tree.SelectedNode
     if ($info -and $info.Kind -eq 'f') {
         $path = $info.Value
         $item = $menu.Items.Add("Folder '$path'...")
@@ -935,9 +949,12 @@ function Set-PSTermStatusMessage {
     param(
         [Parameter(Mandatory)]$State,
         [string]$Message,
-        [ValidateSet('Info', 'Warning', 'Danger')][string]$Level = 'Info'
+        [ValidateSet('Info', 'Warning', 'Danger')][string]$Level = 'Info',
+        # A message about one tab goes away when another tab is looked at.
+        $Tab = $null
     )
 
+    if ($State.PSObject.Properties['StatusTab']) { $State.StatusTab = $Tab }
     $State.StatusLeft.Text = $Message
     $State.StatusLeft.ForeColor = switch ($Level) {
         'Warning' { $State.Theme.Warning }
@@ -951,6 +968,11 @@ function Update-PSTermStatus {
 
     $tab = Get-PSTermActiveTab -State $State
     $ribbon = $State.Ribbon
+
+    if ($State.PSObject.Properties['StatusTab'] -and $State.StatusTab -and -not [object]::ReferenceEquals($State.StatusTab, $tab)) {
+        $State.StatusTab = $null
+        $State.StatusLeft.Text = ''
+    }
 
     # The toolbar enables what the current tab can do.
     if ($ribbon) {
@@ -1049,6 +1071,7 @@ function Invoke-PSTermKeyAction {
     switch ($Action) {
         'palette' { Show-PSTermCommandPalette -State $State }
         'quickconnect' { $State.QuickBox.Focus() | Out-Null; $State.QuickBox.SelectAll() }
+        'search' { Set-PSTermSidebar -State $State -Visible $true; $State.SearchBox.Focus() | Out-Null; $State.SearchBox.SelectAll() }
         'newconnection' { Invoke-PSTermNewConnection -State $State }
         'duplicate' { if ($tab) { [void](New-PSTermSessionTab -State $State -Profile $tab.Profile -Temporary:([bool]$tab.Temp)) } }
         'reconnect' { Restart-PSTermTab -State $State }

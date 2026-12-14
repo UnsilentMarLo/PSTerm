@@ -453,6 +453,7 @@ the above are present.
 | `Ctrl+Shift+R` | Reconnect tab |
 | `Ctrl+Shift+L` | Clear scrollback |
 | `Ctrl+Shift+F` | Find in scrollback |
+| `Ctrl+Shift+S` | Search the session list (`Enter` opens the first hit, `Down` goes into the list, `Esc` clears) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+Shift+1`…`9` | Go to tab |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy and paste |

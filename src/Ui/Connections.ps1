@@ -9,6 +9,9 @@
 
 Set-StrictMode -Version Latest
 
+# What a device or ssh says when it refuses a login.
+$script:PSTermAuthFailedPattern = '(permission denied|authentication failed|access denied|login invalid|login incorrect|bad passwords|too many authentication failures|no more authentication methods)'
+
 function Invoke-PSTermQuickConnect {
     param([Parameter(Mandatory)]$State)
 
@@ -205,7 +208,8 @@ function New-PSTermSessionTab {
 
     $terminal.Add_TitleChanged({
         param($sender, $e)
-        if (-not $e.Text) { return }
+        # Windows titles a console with the path of the program in it (ssh.exe): that says nothing.
+        if (-not $e.Text -or $e.Text -match '[\\/][^\\/]+\.exe\s*$') { return }
         # The tab keeps the profile name: it is what the operator chose and it
         # fits. The host's own title goes where there is room for it.
         $tab.RemoteTitle = $e.Text
@@ -498,8 +502,14 @@ function Complete-PSTermConnection {
         $Tab.Closed = $true
         $item.State = [PSTerm.Render.TabState]::Failed
         $State.TabStrip.Invalidate()
-        $message = $_.Exception.Message
-        $terminal.Feed("`r`n  Could not connect.`r`n`r`n  $message`r`n")
+        # The message itself, not PowerShell's "Exception calling Connect with 0 argument(s)" around it.
+        $message = $_.Exception.GetBaseException().Message
+        $advice = 'Press Ctrl+Shift+R to try again, or Ctrl+Shift+W to close the tab.'
+        if ($Tab.Profile.type -eq 'Serial') {
+            $ports = @([System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object)
+            $advice = "Serial ports on this PC now: $(if ($ports.Count) { $ports -join ', ' } else { 'none' }). Another program may have the port open.`r`n  $advice"
+        }
+        $terminal.Feed("`r`n  Could not connect.`r`n`r`n  $message`r`n`r`n  $advice`r`n")
         Set-PSTermStatusMessage -State $State -Message $message -Level Danger
     }
 
@@ -633,7 +643,7 @@ function Add-PSTermAutomation {
     # What a device says when it refuses a login. Seen once, it ends automatic reconnection for good:
     # a password that was refused is not typed again and again.
     if ($profile.type -in @('SSH', 'Telnet') -and $profile.autoReconnect) {
-        $Session.AddRule('auth-failed', '(permission denied|authentication failed|access denied|login invalid|login incorrect|bad passwords|too many authentication failures|no more authentication methods)', $null, 0, $false, $true, 0, $null, $true)
+        $Session.AddRule('auth-failed', $script:PSTermAuthFailedPattern, $null, 0, $false, $true, 0, $null, $true)
     }
 
     # Telnet has no way to hand over a user name, so it is typed at the prompt for it.
