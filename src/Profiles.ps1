@@ -84,6 +84,9 @@ function New-PSTermProfile {
             keepAliveSeconds      = 30
             remoteCommand         = ''
             extraOptions          = @()
+            localForwards         = @()
+            remoteForwards        = @()
+            dynamicForwards       = @()
         }
 
         telnet = [pscustomobject]@{
@@ -1013,6 +1016,16 @@ function ConvertFrom-PSTermSshConfig {
 
         if ($key -eq 'match') { $block = @(); $seen = @{}; continue }
         if ($block.Count -eq 0) { continue }
+
+        # Forwardings add up instead: every line counts.
+        if ($key -in 'localforward', 'remoteforward', 'dynamicforward') {
+            $list = @{ localforward = 'localForwards'; remoteforward = 'remoteForwards'; dynamicforward = 'dynamicForwards' }[$key]
+            $spec = ''
+            if ($null -eq [PSTerm.Backends.SshArguments]::CheckForward($value.Replace('"', ''), ($key -eq 'dynamicforward'), [ref]$spec)) {
+                foreach ($p in $block) { if (@($p.ssh.$list) -notcontains $spec) { $p.ssh.$list = @(@($p.ssh.$list) + $spec) } }
+            }
+            continue
+        }
 
         # ssh uses the first value it finds for a keyword.
         if ($seen.ContainsKey($key)) { continue }

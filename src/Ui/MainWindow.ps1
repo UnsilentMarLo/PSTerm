@@ -65,6 +65,7 @@ function New-PSTermMainWindow {
         Status      = $null
         StatusLeft  = $null
         StatusRight = $null
+        SerialLines = ''
         Palette     = $null
         Tips        = $null
         # Folders the operator has folded; kept across rebuilds of the tree.
@@ -942,6 +943,7 @@ function Start-PSTermBackgroundWork {
         Update-PSTermDetectedPorts -State $State
         Update-PSTermLookups -State $State
         Update-PSTermTabActivity -State $State
+        Update-PSTermSerialStatus -State $State
         Update-PSTermFromDisk -State $State
     }.GetNewClosure())
     $timer.Start()
@@ -1049,7 +1051,12 @@ function Update-PSTermStatus {
     $parts.Add([string]$tab.Profile.type)
     $parts.Add([string]$tab.Profile.terminal.encoding)
     if ($tab.Logger) { $parts.Add('logging') }
-    if ($tab.Logger) { $parts.Add('logging') }
+    $serial = Get-PSTermSerialBackend -Tab $tab
+    if ($serial) {
+        $parts.Add("$($serial.Settings.BaudRate) baud")
+        $lines = Get-PSTermSerialLineText -Backend $serial
+        if ($lines) { $parts.Add($lines) }
+    }
     $parts.Add($(if ($tab.Closed) { 'disconnected' } else { 'connected' }))
 
     $State.StatusRight.Text = ($parts -join '   |   ')

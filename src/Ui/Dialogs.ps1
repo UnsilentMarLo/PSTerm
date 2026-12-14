@@ -642,6 +642,32 @@ function Invoke-PSTermEditProfile {
     $advNotSsh.ForeColor = $theme.TextMuted
     $advNotSsh.MaximumSize = New-Object System.Drawing.Size([int](500 * $scale), 0)
 
+    # ---- port forwarding ----------------------------------------------------
+    $fwdGrid = New-PSTermFieldGrid
+    $fwdBoxes = @{}
+    foreach ($entry in @(
+            @('localForwards', 'Local ports', 'A port on this PC that leads to something the device can reach, one per line: port:host:port. 8443:10.0.0.5:443 makes https://localhost:8443 open the page of 10.0.0.5.'),
+            @('remoteForwards', 'Remote ports', 'A port on the device that leads back to something this PC can reach, one per line: port:host:port. The SSH server has to allow it.'),
+            @('dynamicForwards', 'SOCKS proxy', 'A port on this PC that works as a SOCKS proxy through the device, for example 1080. Set it in the browser to reach the network behind the device.'))) {
+        $box = New-Object System.Windows.Forms.TextBox
+        $box.Multiline = $true
+        $box.ScrollBars = 'None'
+        $box.AcceptsReturn = $true
+        $box.WordWrap = $false
+        $box.Height = [int]($(if ($entry[0] -eq 'dynamicForwards') { 40 } else { 90 }) * $scale)
+        $box.Text = (@($(if ($Profile.ssh.PSObject.Properties[$entry[0]]) { $Profile.ssh.($entry[0]) }) | Where-Object { $_ }) -join "`r`n")
+        [void](Add-PSTermField $fwdGrid $entry[1] $box $theme -Tip $entry[2])
+        $box.AccessibleName = $entry[1]
+        $fwdBoxes[$entry[0]] = $box
+    }
+    $fwdHint = New-PSTermLabel -Text ("The forwardings are open while the connection's tab is connected. Plugins and rollouts do not open them.`r`n`r`n" +
+        "Without an address in front, a port is reachable from this PC only. If a port is already in use, ssh says so in the terminal and the session works without it.") -Theme $theme
+    $fwdHint.ForeColor = $theme.TextMuted
+    $fwdHint.MaximumSize = New-Object System.Drawing.Size([int](500 * $scale), 0)
+    $fwdNotSsh = New-PSTermLabel -Text 'Port forwarding is part of SSH. Set the type to SSH on the Connection page to use it.' -Theme $theme
+    $fwdNotSsh.ForeColor = $theme.TextMuted
+    $fwdNotSsh.MaximumSize = New-Object System.Drawing.Size([int](500 * $scale), 0)
+
     # ---- terminal ------------------------------------------------------
     $termGrid = New-PSTermFieldGrid
     $termEncoding = Add-PSTermField $termGrid 'Encoding' (New-PSTermComboField -Items @('Utf8','Latin1','Ascii','Oem') -Value ([string]$Profile.terminal.encoding)) $theme -Tip 'How bytes from the device become text. Utf8 suits nearly everything; use Latin1 or Oem for older equipment that draws boxes.'
@@ -762,6 +788,7 @@ function Invoke-PSTermEditProfile {
     $dialogPages = @(
         @{ Title = 'Connection'; Page = (New-PSTermDialogPage @($marksHint, $general, $sshGrid, $telnetGrid, $serialGrid, $shellGrid)) }
         @{ Title = 'SSH advanced'; Page = (New-PSTermDialogPage @($advNotSsh, $advGrid, $advHint)) }
+        @{ Title = 'Forwarding';   Page = (New-PSTermDialogPage @($fwdNotSsh, $fwdGrid, $fwdHint)) }
         @{ Title = 'Terminal';   Page = (New-PSTermDialogPage @($termGrid, $backspaceHint)) }
         @{ Title = 'Logging';    Page = (New-PSTermDialogPage @($logGrid, $logHint)) }
         @{ Title = 'Automation'; Page = (New-PSTermDialogPage @($autoGrid, $autoHint, $enableGrid)) }
@@ -842,6 +869,9 @@ function Invoke-PSTermEditProfile {
         $advGrid.Visible    = ($selected -eq 'SSH')
         $advHint.Visible    = ($selected -eq 'SSH')
         $advNotSsh.Visible  = ($selected -ne 'SSH')
+        $fwdGrid.Visible    = ($selected -eq 'SSH')
+        $fwdHint.Visible    = ($selected -eq 'SSH')
+        $fwdNotSsh.Visible  = ($selected -ne 'SSH')
     }.GetNewClosure()
     $typeBox.Add_SelectedIndexChanged($updateVisibility)
     & $updateVisibility
@@ -991,6 +1021,20 @@ function Invoke-PSTermEditProfile {
             $sender.DialogResult = [System.Windows.Forms.DialogResult]::None
             $pageStrip.SelectedIndex = 1
             [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'SSH advanced' -Level Warning -Message $problem)
+            return
+        }
+        foreach ($name in 'localForwards', 'remoteForwards', 'dynamicForwards') {
+            foreach ($line in @($fwdBoxes[$name].Text -split "`r?`n" | Where-Object { $_.Trim() })) {
+                $spec = ''
+                $why = [PSTerm.Backends.SshArguments]::CheckForward($line, ($name -eq 'dynamicForwards'), [ref]$spec)
+                if ($why -and -not $problem) { $problem = "$($fwdBoxes[$name].AccessibleName): $why" }
+            }
+        }
+        if ($problem) {
+            $e.Cancel = $true
+            $sender.DialogResult = [System.Windows.Forms.DialogResult]::None
+            $pageStrip.SelectedIndex = 2
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Forwarding' -Level Warning -Message $problem)
         }
     }.GetNewClosure())
 
@@ -1058,6 +1102,11 @@ function Invoke-PSTermEditProfile {
     $Profile.ssh.compression = $sshCompress.Checked
     $Profile.ssh.allowLegacyAlgorithms = $sshLegacy.Checked
     $Profile.ssh.remoteCommand = $advCommand.Text.Trim()
+    foreach ($name in 'localForwards', 'remoteForwards', 'dynamicForwards') {
+        $lines = @($fwdBoxes[$name].Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($Profile.ssh.PSObject.Properties[$name]) { $Profile.ssh.$name = $lines }
+        else { $Profile.ssh | Add-Member -NotePropertyName $name -NotePropertyValue $lines }
+    }
     $Profile.ssh.extraOptions = @(Join-PSTermSshOptions -Other @($advOther.Text -split "`r?`n") -Algorithms @{
         KexAlgorithms = $advKex.Text; HostKeyAlgorithms = $advHostKey.Text; PubkeyAcceptedAlgorithms = $advPubkey.Text; Ciphers = $advCiphers.Text; MACs = $advMacs.Text })
 
@@ -1309,6 +1358,12 @@ function Show-PSTermCommandPalette {
     Add-Command 'Reset terminal'         'Clear the screen and modes'  { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.ResetTerminal() } }.GetNewClosure()
     Add-Command 'Stop the running snippet' 'One that waits for the device' { Stop-PSTermSnippetRun -State $State }.GetNewClosure()
     Add-Command 'Send break'             'Serial only'                 { Invoke-PSTermSendBreak -State $State }.GetNewClosure()
+    $serialTab = Get-PSTermActiveTab -State $State
+    if ($serialTab -and (Get-PSTermSerialBackend -Tab $serialTab)) {
+        Add-Command 'Change the line speed...' 'This tab' { Read-PSTermSerialSpeed -State $State -Tab $serialTab }.GetNewClosure()
+        Add-Command 'Switch DTR on or off'     'This tab' { Switch-PSTermSerialLine -State $State -Tab $serialTab -Line DTR }.GetNewClosure()
+        Add-Command 'Switch RTS on or off'     'This tab' { Switch-PSTermSerialLine -State $State -Tab $serialTab -Line RTS }.GetNewClosure()
+    }
     Add-Command 'Send a file (XMODEM-1K)...'  'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Send -Protocol xmodem-1k }.GetNewClosure()
     Add-Command 'Send a file (YMODEM)...'     'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Send -Protocol ymodem }.GetNewClosure()
     Add-Command 'Receive a file (XMODEM)...'  'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Receive -Protocol xmodem }.GetNewClosure()

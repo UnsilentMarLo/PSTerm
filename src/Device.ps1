@@ -202,7 +202,7 @@ function Open-PSTermDeviceSession {
     }
 
     # A wide virtual screen, so a long line is not broken by the pseudo-console.
-    $backend = New-PSTermBackend -Profile $Profile -Cols 250 -Rows 60 -User $user
+    $backend = New-PSTermBackend -Profile $Profile -Cols 250 -Rows 60 -User $user -NoForwards
     $encoding = if ($Profile.type -eq 'Serial') { [PSTerm.Vt.TerminalEncoding]::Latin1 } else { [PSTerm.Vt.TerminalEncoding]::Utf8 }
     $session = $null
     try {

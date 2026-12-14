@@ -10,6 +10,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 
 namespace PSTerm.Backends
 {
@@ -28,6 +29,10 @@ namespace PSTerm.Backends
         public bool Compression;
         public bool AllowLegacyAlgorithms;
         public int KeepAliveSeconds;
+        /// <summary>-L and -R: [bind:]port:host:hostport. -D: [bind:]port.</summary>
+        public System.Collections.Generic.List<string> LocalForwards = new System.Collections.Generic.List<string>();
+        public System.Collections.Generic.List<string> RemoteForwards = new System.Collections.Generic.List<string>();
+        public System.Collections.Generic.List<string> DynamicForwards = new System.Collections.Generic.List<string>();
         public System.Collections.Generic.List<string> ExtraOptions =
             new System.Collections.Generic.List<string>();
     }
@@ -95,6 +100,10 @@ namespace PSTerm.Backends
 
             if (options.ForwardAgent)
                 args.Add("-A");
+
+            AddForwards(args, "-L", options.LocalForwards, false);
+            AddForwards(args, "-R", options.RemoteForwards, false);
+            AddForwards(args, "-D", options.DynamicForwards, true);
 
             if (options.Compression)
                 args.Add("-C");
@@ -167,6 +176,44 @@ namespace PSTerm.Backends
             if (end == 0 || (end < trimmed.Length && trimmed[end] != '=' && trimmed[end] != ' ' && trimmed[end] != '\t'))
                 throw new ArgumentException("The SSH option '" + trimmed + "' is not in the form Keyword=value.");
             return trimmed.Substring(0, end);
+        }
+
+        private static void AddForwards(List<string> args, string flag, List<string> forwards, bool socks)
+        {
+            if (forwards == null) return;
+            foreach (string text in forwards)
+            {
+                if (string.IsNullOrEmpty(text) || text.Trim().Length == 0) continue;
+                string spec;
+                string problem = CheckForward(text, socks, out spec);
+                if (problem != null) throw new ArgumentException(problem);
+                args.Add(flag);
+                args.Add(spec);
+            }
+        }
+
+        private const string ForwardBind = @"(?:(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._\-]+|\*)?:)?";
+        private static readonly Regex PortForward = new Regex("^" + ForwardBind + @"(?<from>[0-9]{1,5}):(?:\[[0-9A-Fa-f:.%A-Za-z]+\]|[A-Za-z0-9._\-]+):(?<to>[0-9]{1,5})\z", RegexOptions.CultureInvariant);
+        private static readonly Regex SocksForward = new Regex("^" + ForwardBind + @"(?<from>[0-9]{1,5})\z", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Whether a forward can be used: null, or why not. <paramref name="spec"/> is the form ssh takes;
+        /// "8080 10.0.0.5:80", as ssh_config writes it, is taken as well.
+        /// </summary>
+        public static string CheckForward(string text, bool socks, out string spec)
+        {
+            spec = Regex.Replace((text ?? "").Trim(), "[ \t]+", ":");
+            Match m = (socks ? SocksForward : PortForward).Match(spec);
+            if (m.Success && IsPort(m.Groups["from"].Value) && (socks || IsPort(m.Groups["to"].Value))) return null;
+            return "'" + (text ?? "").Trim() + "' is not a port forwarding. " + (socks
+                ? "Give a port, for example 1080."
+                : "Give it as port:host:port, for example 8443:10.0.0.5:443.");
+        }
+
+        private static bool IsPort(string digits)
+        {
+            int port = int.Parse(digits, System.Globalization.CultureInfo.InvariantCulture);
+            return port >= 1 && port <= 65535;
         }
 
         private static void AddOption(List<string> args, string option)

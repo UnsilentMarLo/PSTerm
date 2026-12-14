@@ -348,20 +348,53 @@ namespace PSTerm.Backends
             ThreadPool.QueueUserWorkItem(delegate { SendBreak(milliseconds); });
         }
 
-        public void SetSignal(bool dtr, bool rts)
+        /// <summary>Change the speed of the open line. False when the driver does not take it.</summary>
+        public bool SetBaudRate(int baudRate)
+        {
+            if (baudRate <= 0) return false;
+            SerialPort port = _port;
+            if (_portOpen && port != null)
+            {
+                try { port.BaudRate = baudRate; }
+                catch (ArgumentException) { return false; }
+                catch (InvalidOperationException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+                catch (IOException) { return false; }
+            }
+            // Also what a replugged adapter is opened with.
+            _settings.BaudRate = baudRate;
+            return true;
+        }
+
+        /// <summary>Raise or drop DTR.</summary>
+        public bool SetDtr(bool on)
         {
             SerialPort port = _port;
-            if (!_portOpen || port == null) return;
-            try
+            if (_portOpen && port != null)
             {
-                port.DtrEnable = dtr;
-                port.RtsEnable = rts;
-                _settings.DtrEnable = dtr;
-                _settings.RtsEnable = rts;
+                try { port.DtrEnable = on; }
+                catch (InvalidOperationException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+                catch (IOException) { return false; }
             }
-            catch (InvalidOperationException) { }
-            catch (UnauthorizedAccessException) { }
-            catch (IOException) { }
+            _settings.DtrEnable = on;
+            return true;
+        }
+
+        /// <summary>Raise or drop RTS. False with RTS/CTS flow control, where the driver runs the line.</summary>
+        public bool SetRts(bool on)
+        {
+            if (_settings.Handshake == Handshake.RequestToSend || _settings.Handshake == Handshake.RequestToSendXOnXOff) return false;
+            SerialPort port = _port;
+            if (_portOpen && port != null)
+            {
+                try { port.RtsEnable = on; }
+                catch (InvalidOperationException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+                catch (IOException) { return false; }
+            }
+            _settings.RtsEnable = on;
+            return true;
         }
 
         /// <summary>Current modem status lines, for a status bar.</summary>

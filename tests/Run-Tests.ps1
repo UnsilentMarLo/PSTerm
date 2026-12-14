@@ -614,6 +614,33 @@ Test-Case 'repeat, relative moves, wide symbols, combining accents and the colou
     Write-Term $t "$e]11;?$([char]7)"
     Assert-Equal "$e]11;rgb:1e1e/2a2a/3b3b$e\" ($seen -join '')
 }
+Test-Case 'port forwarding: the forms ssh takes are passed on, anything else is refused' {
+    $o = New-Object PSTerm.Backends.SshLaunchOptions
+    $o.Host = 'sw1'
+    $o.LocalForwards.Add('8443:10.0.0.5:443'); $o.LocalForwards.Add(' 127.0.0.1:8080   [fe80::1]:80 ')
+    $o.RemoteForwards.Add('*:2222:localhost:22'); $o.DynamicForwards.Add('1080')
+    $line = [PSTerm.Backends.SshArguments]::Build($o) -join ' '
+    Assert-True ($line -match '-L 8443:10\.0\.0\.5:443 -L 127\.0\.0\.1:8080:\[fe80::1\]:80 -R \*:2222:localhost:22 -D 1080 ') $line
+    foreach ($bad in '8443', '0:host:80', '80:host:70000', '-oProxyCommand=x:1:2', "80:host:80`n-X", 'a:b:c', '80:ho st:80') {
+        $spec = ''
+        Assert-True ($null -ne [PSTerm.Backends.SshArguments]::CheckForward($bad, $false, [ref]$spec)) "'$bad' was taken"
+    }
+    $o.DynamicForwards.Add('proxy')
+    $threw = $false
+    try { [void][PSTerm.Backends.SshArguments]::Build($o) } catch { $threw = $true }
+    Assert-True $threw 'a broken forwarding was passed on'
+}
+Test-Case 'serial: speed, DTR and RTS are kept for the next opening, RTS is the driver''s with flow control' {
+    $s = New-Object PSTerm.Backends.SerialSettings
+    $s.PortName = 'COM250'
+    $b = New-Object PSTerm.Backends.SerialBackend($s)
+    Assert-True ($b.SetBaudRate(115200) -and $s.BaudRate -eq 115200) 'speed'
+    Assert-True (-not $b.SetBaudRate(0)) 'speed 0'
+    Assert-True ($b.SetDtr($false) -and -not $s.DtrEnable) 'DTR'
+    Assert-True ($b.SetRts($false) -and -not $s.RtsEnable) 'RTS'
+    $s.Handshake = [System.IO.Ports.Handshake]::RequestToSend
+    Assert-True (-not $b.SetRts($true) -and -not $s.RtsEnable) 'RTS with flow control'
+}
 Test-Case 'ED 3 clears the scrollback' {
     $t = New-Term -Cols 10 -Rows 3 -Scrollback 50
     for ($i = 0; $i -lt 10; $i++) { Write-Term $t "l$i`r`n" }

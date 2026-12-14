@@ -142,6 +142,8 @@ function New-PSTermSessionTab {
         Probe       = $null
         # "First available port": the tab holds a copy of the connection with the port it took.
         AutoPort    = $false
+        # A line speed chosen on the tab; 0 takes the connection's.
+        BaudRate    = 0
         WaitingForPort = $false
         Backend     = $null
         # How often the "no matching algorithm" help was said yes to for this tab: the device can lack a key exchange,
@@ -423,6 +425,7 @@ function Complete-PSTermConnection {
     try {
         $backend = New-PSTermBackend -Profile (Get-PSTermConnectProfile -Store $State.Store -Profile $Profile -Settings (Import-PSTermSettings -Root $State.Root)) -Cols $terminal.Cols -Rows $terminal.Rows -User $Tab.User
         if ($Tab.AutoPort) { $backend.Settings.FollowNewPort = $true }
+        if ($Tab.BaudRate -and $backend -is [PSTerm.Backends.SerialBackend]) { $backend.Settings.BaudRate = [int]$Tab.BaudRate }
         $Tab.Backend = $backend
 
         $encoding = ConvertTo-PSTermEnum ([PSTerm.Vt.TerminalEncoding]) $Profile.terminal.encoding ([PSTerm.Vt.TerminalEncoding]::Utf8)

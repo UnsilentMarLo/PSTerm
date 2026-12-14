@@ -252,6 +252,101 @@ function Invoke-PSTermBell {
 }
 
 # =============================================================================
+# Serial line
+# =============================================================================
+
+function Get-PSTermSerialBackend {
+    param($Tab)
+    if ($Tab -and $Tab.Session -and -not $Tab.Closed -and $Tab.Session.Backend -is [PSTerm.Backends.SerialBackend]) { $Tab.Session.Backend }
+}
+
+function Get-PSTermSerialLineText {
+    <# "CTS on  DSR on  CD off": what the other end holds. Empty while the port is not there. #>
+    param([Parameter(Mandatory)]$Backend)
+    $cts = $false; $dsr = $false; $cd = $false
+    if (-not $Backend.TryGetSignals([ref]$cts, [ref]$dsr, [ref]$cd)) { return '' }
+    $on = @{ $true = 'on'; $false = 'off' }
+    "CTS $($on[[bool]$cts])  DSR $($on[[bool]$dsr])  CD $($on[[bool]$cd])"
+}
+
+function Update-PSTermSerialStatus {
+    <# The lines change without anything happening in the terminal: redraw the status when they do. #>
+    param([Parameter(Mandatory)]$State)
+    $backend = Get-PSTermSerialBackend -Tab (Get-PSTermActiveTab -State $State)
+    $text = $(if ($backend) { Get-PSTermSerialLineText -Backend $backend } else { '' })
+    if ($text -ne $State.SerialLines) { $State.SerialLines = $text; Update-PSTermStatus -State $State }
+}
+
+function Set-PSTermSerialSpeed {
+    <# For this tab until it is closed; the saved connection keeps its own speed. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)][int]$BaudRate)
+    $backend = Get-PSTermSerialBackend -Tab $Tab
+    if (-not $backend) { return }
+    if (-not $backend.SetBaudRate($BaudRate)) {
+        Set-PSTermStatusMessage -State $State -Message "$($backend.Settings.PortName) does not take $BaudRate baud." -Level Warning
+        return
+    }
+    $Tab.BaudRate = $BaudRate
+    Update-PSTermStatus -State $State
+    Set-PSTermStatusMessage -State $State -Message "$($backend.Settings.PortName) is now at $BaudRate baud (this tab; the saved connection is unchanged)."
+}
+
+function Read-PSTermSerialSpeed {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+    $backend = Get-PSTermSerialBackend -Tab $Tab
+    if (-not $backend) { return }
+    $answer = Show-PSTermInputDialog -State $State -Title 'Line speed' -Prompt 'Baud rate:' -Value ([string]$backend.Settings.BaudRate)
+    if ($null -eq $answer -or -not $answer.Trim()) { return }
+    $rate = 0
+    if (-not [int]::TryParse($answer.Trim(), [ref]$rate) -or $rate -le 0) {
+        Set-PSTermStatusMessage -State $State -Message "'$($answer.Trim())' is not a baud rate." -Level Warning
+        return
+    }
+    Set-PSTermSerialSpeed -State $State -Tab $Tab -BaudRate $rate
+}
+
+function Switch-PSTermSerialLine {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)][ValidateSet('DTR', 'RTS')][string]$Line)
+    $backend = Get-PSTermSerialBackend -Tab $Tab
+    if (-not $backend) { return }
+    $on = -not $(if ($Line -eq 'DTR') { $backend.Settings.DtrEnable } else { $backend.Settings.RtsEnable })
+    $done = $(if ($Line -eq 'DTR') { $backend.SetDtr($on) } else { $backend.SetRts($on) })
+    if ($done) { Set-PSTermStatusMessage -State $State -Message "$Line is now $(if ($on) { 'on' } else { 'off' })." }
+    else { Set-PSTermStatusMessage -State $State -Message "$Line cannot be changed here$(if ($Line -eq 'RTS') { ': flow control uses it' })." -Level Warning }
+}
+
+function Add-PSTermSerialSubmenu {
+    <# "Serial line" in a tab's menus, when the tab is an open serial session. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)]$Menu)
+    $backend = Get-PSTermSerialBackend -Tab $Tab
+    if (-not $backend) { return }
+
+    $parent = $Menu.Items.Add('Serial line')
+    $parent.DropDown.Renderer = $Menu.Renderer
+    $parent.DropDown.BackColor = $State.Theme.Surface
+    $parent.DropDown.ForeColor = $State.Theme.Text
+    foreach ($rate in 9600, 19200, 38400, 57600, 115200) {
+        $r = $rate
+        $entry = $parent.DropDownItems.Add("$r baud")
+        $entry.Checked = ($backend.Settings.BaudRate -eq $r)
+        $entry.Add_Click({ Set-PSTermSerialSpeed -State $State -Tab $Tab -BaudRate $r }.GetNewClosure())
+    }
+    $other = $parent.DropDownItems.Add('Other speed...')
+    $other.Add_Click({ Read-PSTermSerialSpeed -State $State -Tab $Tab }.GetNewClosure())
+    [void]$parent.DropDownItems.Add('-')
+    $dtr = $parent.DropDownItems.Add('DTR')
+    $dtr.Checked = [bool]$backend.Settings.DtrEnable
+    $dtr.Add_Click({ Switch-PSTermSerialLine -State $State -Tab $Tab -Line DTR }.GetNewClosure())
+    $rts = $parent.DropDownItems.Add('RTS')
+    $rts.Checked = [bool]$backend.Settings.RtsEnable
+    $rts.Enabled = ([string]$backend.Settings.Handshake -notlike 'RequestToSend*')
+    $rts.Add_Click({ Switch-PSTermSerialLine -State $State -Tab $Tab -Line RTS }.GetNewClosure())
+    [void]$parent.DropDownItems.Add('-')
+    $break = $parent.DropDownItems.Add('Send break')
+    $break.Add_Click({ $backend.SendBreakAsync(300); Set-PSTermStatusMessage -State $State -Message 'Break sent.' }.GetNewClosure())
+}
+
+# =============================================================================
 # Commands in the scrollback
 # =============================================================================
 
@@ -316,6 +411,7 @@ function Show-PSTermTerminalMenu {
         }
         [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
         foreach ($entry in (Get-PSTermLogEntries -State $State -Tab $shown)) { & $add $entry.Text $entry.Action $entry.Enabled }
+        Add-PSTermSerialSubmenu -State $State -Tab $shown -Menu $menu
     }
     $menu.Add_Closed({ $Terminal.Focus() | Out-Null }.GetNewClosure())
     $menu.Show($Location)
@@ -849,6 +945,8 @@ function Show-PSTermTabContext {
         $entry.Checked = ([string]$tab.Profile.mark -eq $colourName)
         $entry.Add_Click({ Set-PSTermTabMark -State $State -Tab $tab -Name $colourName }.GetNewClosure())
     }
+
+    Add-PSTermSerialSubmenu -State $State -Tab $tab -Menu $menu
 
     [void]$menu.Items.Add('-')
     [void](Add-PSTermMenuItem $menu 'Clear scrollback' { $tab.Control.ClearScrollback() }.GetNewClosure())

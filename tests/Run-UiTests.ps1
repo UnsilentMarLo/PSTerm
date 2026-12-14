@@ -1457,6 +1457,35 @@ try {
         }
         finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
     }
+    Test-Case 'the serial line menu changes speed and lines of a serial tab, and is not there for another one' {
+        $backend = New-Object PSTerm.Backends.SerialBackend((New-Object PSTerm.Backends.SerialSettings))
+        $tab = [pscustomobject]@{ Session = [pscustomobject]@{ Backend = $backend }; Closed = $false; BaudRate = 0 }
+        $menu = New-PSTermMenu -Theme $state.Theme
+        Add-PSTermSerialSubmenu -State $state -Tab $tab -Menu $menu
+        Assert-Equal 'Serial line' $menu.Items[0].Text
+        $items = @($menu.Items[0].DropDownItems)
+        Assert-True (@($items | Where-Object { $_.Text -eq '9600 baud' })[0].Checked) 'the current speed is not ticked'
+        @($items | Where-Object { $_.Text -eq '115200 baud' })[0].PerformClick()
+        Assert-Equal 115200 $backend.Settings.BaudRate
+        Assert-Equal 115200 $tab.BaudRate
+        @($items | Where-Object { $_.Text -eq 'DTR' })[0].PerformClick()
+        Assert-True (-not $backend.Settings.DtrEnable) 'DTR stayed on'
+        $other = New-Object System.Windows.Forms.ContextMenuStrip
+        Add-PSTermSerialSubmenu -State $state -Tab ([pscustomobject]@{ Session = $null; Closed = $false }) -Menu $other
+        Assert-Equal 0 $other.Items.Count
+        $menu.Dispose(); $other.Dispose()
+    }
+    Test-Case 'port forwarding is saved from its page of the connection editor' {
+        $prof = New-PSTermProfile -Name 'fwd'; $prof.ssh.host = '10.0.0.9'
+        $prof.ssh.localForwards = @('8443:10.0.0.5:443'); $prof.ssh.dynamicForwards = @('1080')
+        [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
+        $options = New-PSTermSshOptions -Profile (Get-PSTermProfileById -Store $state.Store -Id $prof.id)
+        Assert-Equal '8443:10.0.0.5:443' ($options.LocalForwards -join ',')
+        Assert-Equal '1080' ($options.DynamicForwards -join ',')
+        $read = @(ConvertFrom-PSTermSshConfig -Lines @('Host jump1', '  HostName 10.1.1.1', '  LocalForward 8080 10.0.0.5:80', '  LocalForward 9090 10.0.0.6:90', '  DynamicForward 1080'))[0]
+        Assert-Equal '8080:10.0.0.5:80,9090:10.0.0.6:90' ($read.ssh.localForwards -join ',')
+        Assert-Equal '1080' ($read.ssh.dynamicForwards -join ',')
+    }
     Test-Case 'a narrow window moves the toolbar buttons that do not fit into a More menu instead of cutting them off' {
         $oldWidth = $form.Width
         try {
