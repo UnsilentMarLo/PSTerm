@@ -12,7 +12,8 @@ function New-PSTermBackend {
         A connection to the device in the profile, made by the Mac app's own code (SSH, Telnet, serial).
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Profile, [int]$Cols = 80, [int]$Rows = 24, [string]$User = '')
+    # -NoForwards is what plugins and rollouts pass (the shared Connect.ps1 has it). The Mac app opens no port forwards, so it changes nothing here.
+    param([Parameter(Mandatory)]$Profile, [int]$Cols = 80, [int]$Rows = 24, [string]$User = '', [switch]$NoForwards)
 
     $node = [System.Text.Json.Nodes.JsonNode]::Parse(($Profile | ConvertTo-Json -Depth 20 -Compress))
     $p = [PSTerm.Desktop.Profiles.Profile]::new($node)
