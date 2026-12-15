@@ -399,6 +399,42 @@ function Get-PSTermHostKeyTrustFolder {
     ''
 }
 
+function Get-PSTermLoggingFolder {
+    <#
+    .SYNOPSIS
+        The nearest folder at or above a path whose settings have logging on, or ''.
+    #>
+    param([Parameter(Mandatory)]$Store, [AllowNull()][AllowEmptyString()][string]$Path)
+
+    $current = Join-PSTermFolderPath -Segments (Split-PSTermFolderPath -Path $Path)
+    while ($current) {
+        $record = Get-PSTermFolderRecord -Store $Store -Path $current
+        if ($record -and $record.defaults -and $record.defaults.logging -and $record.defaults.logging.enabled) { return [string]$record.path }
+        $current = Get-PSTermParentFolder -Path $current
+    }
+    ''
+}
+
+function Get-PSTermLoggingProfile {
+    <#
+    .SYNOPSIS
+        The profile to log with: the connection itself, or a copy that logs the way its folder does.
+    .DESCRIPTION
+        Logging set on a folder holds for every connection in it and in its subfolders, also the ones
+        that were there before it was switched on. A connection that logs itself keeps its own settings;
+        one that has "use the folder's logging" switched off is left out. The copy is never saved.
+    #>
+    param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile)
+
+    if ($Profile.logging.enabled) { return $Profile }
+    if ($Profile.logging.PSObject.Properties['useFolder'] -and -not $Profile.logging.useFolder) { return $Profile }
+    $folder = Get-PSTermLoggingFolder -Store $Store -Path ([string]$Profile.folder)
+    if (-not $folder) { return $Profile }
+    $copy = Copy-PSTermObject -Value $Profile
+    $copy.logging = Copy-PSTermObject -Value (Get-PSTermFolderRecord -Store $Store -Path $folder).defaults.logging
+    $copy
+}
+
 function Test-PSTermHostKeyTrust {
     <# True when a connection accepts a new host key without asking: by its own setting or a folder's. #>
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Profile)

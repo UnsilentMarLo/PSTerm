@@ -140,6 +140,31 @@ public static class FolderSettings
         return "";
     }
 
+    /// <summary>The nearest folder at or above a path whose settings have logging on, or "".</summary>
+    public static string LoggingFolder(ProfileStore store, string? path)
+    {
+        foreach (var record in Chain(store, path))
+            if (record["defaults"] is JsonObject d && d["logging"] is JsonObject log && Profile.Bool(log, "enabled", false))
+                return Profile.Str(record, "path");
+        return "";
+    }
+
+    /// <summary>
+    /// The connection to log with: the connection itself, or a copy (never saved) that logs the way its folder
+    /// does. A connection that logs itself keeps its own settings; one with "log like the folder" off is left out.
+    /// </summary>
+    public static Profile LoggingProfile(ProfileStore? store, Profile profile)
+    {
+        var own = profile.Section("logging");
+        if (store == null || Profile.Bool(own, "enabled", false) || !Profile.Bool(own, "useFolder", true)) return profile;
+        string folder = LoggingFolder(store, profile.Folder);
+        if (folder.Length == 0) return profile;
+        var record = Chain(store, profile.Folder).First(r => Profile.Str(r, "path") == folder);
+        var copy = new Profile((JsonObject)profile.Node.DeepClone());
+        copy.Node["logging"] = ((JsonObject)((JsonObject)record["defaults"]!)["logging"]!).DeepClone();
+        return copy;
+    }
+
     /// <summary>True when a connection accepts a new host key without asking: by its own setting or a folder's.</summary>
     public static bool TrustsNewHostKeys(ProfileStore? store, Profile profile)
         => Profile.Bool(profile.Section("ssh"), "autoAcceptHostKey", false)

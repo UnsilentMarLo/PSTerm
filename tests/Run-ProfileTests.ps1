@@ -725,6 +725,42 @@ Test-Case 'trusting new host keys follows the folder: connections already there 
     Assert-True ([object]::ReferenceEquals($p, (Get-PSTermConnectProfile -Store $store -Profile $p))) 'copied for nothing'
 }
 
+Test-Case 'logging set on a folder reaches the connections in it and in subfolders, unless one logs itself or opts out' {
+    $store = New-TestStore
+    # Made by hand or imported before the folder had any settings, and one from before "useFolder" existed.
+    $p = New-PSTermProfile -Name 'sw1'; $p.folder = 'Cloud/Site/Floor'; $p.ssh.host = '192.0.2.1'
+    $old = New-PSTermProfile -Name 'sw3'; $old.folder = 'Cloud'
+    $old.logging.PSObject.Properties.Remove('useFolder')
+    $elsewhere = New-PSTermProfile -Name 'sw2'; $elsewhere.folder = 'Other'
+    Assert-True ([object]::ReferenceEquals($p, (Get-PSTermLoggingProfile -Store $store -Profile $p))) 'copied for nothing'
+    $rec = Add-PSTermFolder -Store $store -Path 'Cloud'
+    $rec.defaults = New-PSTermProfile
+    $rec.defaults.logging.enabled = $true; $rec.defaults.logging.pathTemplate = 'Logs\cloud-{name}.log'; $rec.defaults.logging.format = 'Timestamped'
+    # A subfolder with settings of its own that leave logging off does not take it away.
+    $sub = Add-PSTermFolder -Store $store -Path 'Cloud/Site'
+    $sub.defaults = New-PSTermProfile
+    Assert-Equal 'Cloud' (Get-PSTermLoggingFolder -Store $store -Path 'Cloud/Site/Floor')
+    $used = Get-PSTermLoggingProfile -Store $store -Profile $p
+    Assert-True ([bool]$used.logging.enabled) 'logging on the folder did not reach the connection'
+    Assert-Equal 'Logs\cloud-{name}.log' $used.logging.pathTemplate
+    Assert-Equal 'Timestamped' $used.logging.format
+    Assert-Equal 'sw1' $used.name
+    Assert-True (-not $p.logging.enabled) 'the saved connection was changed'
+    Assert-True ([bool](Get-PSTermLoggingProfile -Store $store -Profile $old).logging.enabled) 'a connection from before the option did not follow'
+    Assert-True (-not (Get-PSTermLoggingProfile -Store $store -Profile $elsewhere).logging.enabled) 'logging leaked to another folder'
+    # A logger really is built from it.
+    $logger = New-PSTermLogger -Profile $used -Root $sandbox
+    Assert-True ($null -ne $logger) 'no logger from the folder settings'
+    $logger.Dispose()
+    # Its own logging wins; opting out leaves it out.
+    $own = New-PSTermProfile -Name 'own'; $own.folder = 'Cloud'; $own.logging.enabled = $true; $own.logging.pathTemplate = 'Logs\mine.log'
+    Assert-Equal 'Logs\mine.log' (Get-PSTermLoggingProfile -Store $store -Profile $own).logging.pathTemplate
+    $out = New-PSTermProfile -Name 'out'; $out.folder = 'Cloud'; $out.logging.useFolder = $false
+    Assert-True (-not (Get-PSTermLoggingProfile -Store $store -Profile $out).logging.enabled) 'opting out did not hold'
+    $rec.defaults.logging.enabled = $false
+    Assert-True (-not (Get-PSTermLoggingProfile -Store $store -Profile $p).logging.enabled) 'still logging after it was switched off'
+}
+
 Test-Case 'the session list sorts naturally, by address or by hand, keeps to each side of a separator, and saves it' {
     $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
     $add = { param($name, $hostName, $folder = '')

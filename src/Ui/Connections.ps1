@@ -442,8 +442,8 @@ function Complete-PSTermConnection {
 
         $loggerFailure = ''
         # {user} in the log file name is whoever actually logs in.
-        $logProfile = $Profile
-        if ($Tab.User -and $Tab.User -ne [string]$Profile.ssh.user) { $logProfile = Copy-PSTermObject -Value $Profile; $logProfile.ssh.user = $Tab.User }
+        $logProfile = Get-PSTermLoggingProfile -Store $State.Store -Profile $Profile
+        if ($Tab.User -and $Tab.User -ne [string]$Profile.ssh.user) { $logProfile = Copy-PSTermObject -Value $logProfile; $logProfile.ssh.user = $Tab.User }
         if ($Tab.ManualLog) { $logProfile = Get-PSTermLogProfile -Profile $logProfile -Path $Tab.ManualLog }
         $logger = New-PSTermLogger -Profile $logProfile -Root $State.Root -Failure ([ref]$loggerFailure)
         if ($logger) {
