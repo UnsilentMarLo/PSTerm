@@ -544,6 +544,126 @@ Test-Case 'history is capped at the configured limit' {
     Assert-True ($t.Screen.HistoryCount -le 5) "history was $($t.Screen.HistoryCount)"
 }
 
+Test-Case 'search: wrapped lines are one line, a widened one adds no blanks, and copying keeps the blank at the margin' {
+    $t = New-Term -Cols 10 -Rows 4 -Scrollback 50
+    Write-Term $t "abcdefghi second`r`nWORD word`r`n"
+    $t.Resize(30, 4)
+    $e = ''
+    $hits = [PSTerm.Vt.ScrollbackSearch]::FindAll($t.Screen, 'i second', $false, $false, [ref]$e)
+    Assert-Equal 1 $hits.Count 'the match over the margin'
+    Assert-Equal 'abcdefghi second' ($t.Screen.GetText(0, 0, 1, 30, $false).TrimEnd()) 'copied text'
+    Assert-Equal 2 ([PSTerm.Vt.ScrollbackSearch]::FindAll($t.Screen, 'word', $false, $false, [ref]$e).Count)
+    Assert-Equal 1 ([PSTerm.Vt.ScrollbackSearch]::FindAll($t.Screen, 'word', $true, $false, [ref]$e).Count)
+    Assert-Equal 2 ([PSTerm.Vt.ScrollbackSearch]::FindAll($t.Screen, 'w[o0]rd', $false, $true, [ref]$e).Count)
+    Assert-Equal 0 ([PSTerm.Vt.ScrollbackSearch]::FindAll($t.Screen, 'w[', $false, $true, [ref]$e).Count)
+    Assert-True ($e.Length -gt 0) 'a broken pattern gives no reason'
+}
+Test-Case 'commands: found from the lines Enter was pressed on, pasted ones too, and kept in place by a resize' {
+    $t = New-Term -Cols 40 -Rows 5 -Scrollback 100
+    $at = [datetime]'2026-12-14 10:00:00'
+    Write-Term $t "banner # not a command`r`nsw1>enable"
+    $t.NoteCommandSent($at)
+    Write-Term $t "`r`nPassword: "
+    $t.NoteCommandSent($at.AddSeconds(2))
+    Write-Term $t "`r`nsw1#show clock"
+    $t.NoteCommandSent($at.AddSeconds(5))
+    Write-Term $t "`r`n10:00:05 UTC`r`nsw1#show users`r`nnobody # at all`r`nsw1#`r`n%LINK-3-UPDOWN: Gi0/1`r`nsw1(config)#no shutdown`r`nsw1(config)#"
+    $find = { $t.Marks.Find($t.Screen, $t.Screen.ScrolledLines - $t.Screen.HistoryCount) }
+    $c = @(& $find)
+    Assert-Equal 'enable|show clock|show users|no shutdown' (($c | ForEach-Object { $_.Command }) -join '|')
+    Assert-Equal '10:00:05 UTC' $t.Screen.GetText($c[1].OutputAbs, 0, $c[1].EndAbs - 1, 40, $false).Trim()
+    Assert-Equal $at.AddSeconds(5) $c[2].When 'a pasted command takes the time of the Enter before it'
+    Assert-Equal 'nobody # at all' $t.Screen.GetText($c[2].OutputAbs, 0, $c[2].EndAbs - 1, 40, $false).Trim() 'a bare prompt ends the output'
+    $t.Resize(40, 12); $t.Resize(30, 3)
+    $c = @(& $find)
+    Assert-Equal 4 $c.Count 'after a resize'
+    Assert-Equal $at $c[0].When
+}
+Test-Case 'the cursor stays on its line when the window is made shorter and taller again' {
+    $t = New-Term -Cols 40 -Rows 24 -Scrollback 100
+    Write-Term $t ((1..20 | ForEach-Object { "line $_" }) -join "`r`n")
+    foreach ($rows in 10, 30, 8, 24) {
+        $t.Resize(40, $rows)
+        Assert-Equal 'line 20' $t.Screen.GetLineText($t.Screen.HistoryCount + $t.CursorY) "at $rows rows"
+    }
+}
+Test-Case 'a full-screen program that ends after a resize leaves the cursor where it was' {
+    $t = New-Term -Cols 40 -Rows 24 -Scrollback 100
+    Write-Term $t ((1..20 | ForEach-Object { "line $_" }) -join "`r`n")
+    Write-Term $t "$([char]27)[?1049h"
+    $t.Resize(40, 10)
+    Write-Term $t "$([char]27)[?1049l"
+    Assert-Equal 'line 20' $t.Screen.GetLineText($t.Screen.HistoryCount + $t.CursorY)
+}
+Test-Case 'repeat, relative moves, wide symbols, combining accents and the colour reports' {
+    $e = [char]27
+    $t = New-Term -Cols 20 -Rows 5 -Scrollback 10
+    Write-Term $t "-$e[9b|$e[2a.$e[e_"
+    Assert-Equal '----------|  .' $t.Screen.GetLineText(0)
+    Assert-Equal '              _' $t.Screen.GetLineText(1)
+    $t = New-Term -Cols 20 -Rows 5 -Scrollback 10
+    Write-Term $t "$([char]0x2705)a$([char]0x274C)b$([char]0x26A0)c"
+    Assert-Equal 8 $t.CursorX 'check mark and cross take two cells, the plain warning sign one'
+    $t = New-Term -Cols 4 -Rows 5 -Scrollback 10
+    Write-Term $t "abce$([char]0x0301)"
+    Assert-Equal "abc$([char]0x00E9)" $t.Screen.GetLineText(0) 'the accent on the last column'
+    $t = New-Term -Cols 20 -Rows 5 -Scrollback 10
+    $t.BackgroundRgb = 0x1E2A3B
+    $seen = New-Object System.Collections.Generic.List[string]
+    $t.add_Respond([Action[string]] { param($s) $seen.Add($s) }.GetNewClosure())
+    Write-Term $t "$e]11;?$([char]7)"
+    Assert-Equal "$e]11;rgb:1e1e/2a2a/3b3b$e\" ($seen -join '')
+}
+Test-Case 'port forwarding: the forms ssh takes are passed on, anything else is refused' {
+    $o = New-Object PSTerm.Backends.SshLaunchOptions
+    $o.Host = 'sw1'
+    $o.LocalForwards.Add('8443:10.0.0.5:443'); $o.LocalForwards.Add(' 127.0.0.1:8080   [fe80::1]:80 ')
+    $o.RemoteForwards.Add('*:2222:localhost:22'); $o.DynamicForwards.Add('1080')
+    $line = [PSTerm.Backends.SshArguments]::Build($o) -join ' '
+    Assert-True ($line -match '-L 8443:10\.0\.0\.5:443 -L 127\.0\.0\.1:8080:\[fe80::1\]:80 -R \*:2222:localhost:22 -D 1080 ') $line
+    foreach ($bad in '8443', '0:host:80', '80:host:70000', '-oProxyCommand=x:1:2', "80:host:80`n-X", 'a:b:c', '80:ho st:80') {
+        $spec = ''
+        Assert-True ($null -ne [PSTerm.Backends.SshArguments]::CheckForward($bad, $false, [ref]$spec)) "'$bad' was taken"
+    }
+    $o.DynamicForwards.Add('proxy')
+    $threw = $false
+    try { [void][PSTerm.Backends.SshArguments]::Build($o) } catch { $threw = $true }
+    Assert-True $threw 'a broken forwarding was passed on'
+}
+Test-Case 'serial: speed, DTR and RTS are kept for the next opening, RTS is the driver''s with flow control' {
+    $s = New-Object PSTerm.Backends.SerialSettings
+    $s.PortName = 'COM250'
+    $b = New-Object PSTerm.Backends.SerialBackend($s)
+    Assert-True ($b.SetBaudRate(115200) -and $s.BaudRate -eq 115200) 'speed'
+    Assert-True (-not $b.SetBaudRate(0)) 'speed 0'
+    Assert-True ($b.SetDtr($false) -and -not $s.DtrEnable) 'DTR'
+    Assert-True ($b.SetRts($false) -and -not $s.RtsEnable) 'RTS'
+    $s.Handshake = [System.IO.Ports.Handshake]::RequestToSend
+    Assert-True (-not $b.SetRts($true) -and -not $s.RtsEnable) 'RTS with flow control'
+}
+Test-Case 'scp gets the connection''s settings, the old protocol, and no terminal, agent or forwardings' {
+    $o = New-Object PSTerm.Backends.SshLaunchOptions
+    $o.Host = 'fe80::1'; $o.User = 'admin'; $o.Port = 2222; $o.ForwardAgent = $true; $o.ProxyJump = 'jump'; $o.IdentityFile = 'C:\k'
+    $o.LocalForwards.Add('1:h:2'); $o.ExtraOptions.Add('ServerAliveInterval=5')
+    $args = [PSTerm.Backends.SshArguments]::BuildScp($o, 'C:\images\x y.bin', 'flash:/x.bin') -join '|'
+    Assert-Equal '-O|-P|2222|-i|C:\k|-J|jump|-o|ServerAliveInterval=5|--|C:\images\x y.bin|admin@[fe80::1]:flash:/x.bin' $args
+}
+Test-Case 'a line knows when text was first put on it, and forgets when it is erased' {
+    $t = New-Term -Cols 20 -Rows 4 -Scrollback 10
+    $before = [DateTime]::Now.Ticks
+    Write-Term $t "one`r`n`r`ntwo"
+    $first = $t.Screen.GetAbsolute(0).Time
+    Assert-True ($first -ge $before -and $first -le [DateTime]::Now.Ticks) 'no time'
+    Assert-Equal 0 $t.Screen.GetAbsolute(1).Time 'an empty line'
+    Write-Term $t "$([char]27)[H$([char]27)[2K"
+    Assert-Equal 0 $t.Screen.GetAbsolute(0).Time 'erased'
+}
+Test-Case 'a noncharacter followed by a combining mark does not end the session' {
+    $t = New-Term -Cols 20 -Rows 4 -Scrollback 10
+    Write-Term $t ('a' + [char]0xFFFF + [char]0x0301 + 'b' + [char]0xFFFE + [char]0x0301 + 'c')
+    Assert-True ($t.Screen.GetLineText(0).EndsWith('c')) $t.Screen.GetLineText(0)
+}
+
 Test-Case 'ED 3 clears the scrollback' {
     $t = New-Term -Cols 10 -Rows 3 -Scrollback 50
     for ($i = 0; $i -lt 10; $i++) { Write-Term $t "l$i`r`n" }
@@ -555,12 +675,48 @@ Test-Case 'ED 3 clears the scrollback' {
 
 Write-Host "`nResize" -ForegroundColor Yellow
 
-Test-Case 'narrowing truncates without losing other rows' {
-    $t = New-Term -Cols 20 -Rows 4
-    Write-Term $t "abcdefghij`r`nklmno"
+Test-Case 'the log of a Latin-1 or code page session keeps its umlauts' {
+    foreach ($case in @(@('Latin1', 28591), @('Oem', 437), @('Utf8', 65001))) {
+        $path = Join-Path ([IO.Path]::GetTempPath()) ('psterm-enc-' + [guid]::NewGuid().ToString('N') + '.log')
+        try {
+            $options = New-Object PSTerm.Io.SessionLoggerOptions
+            $options.PathTemplate = $path
+            $logger = New-Object PSTerm.Io.SessionLogger($options, $null)
+            $logger.DeviceEncoding = [PSTerm.Vt.TerminalEncoding]$case[0]
+            $text = 'description B' + [char]0xFC + 'ro M' + [char]0xFC + 'nchen'
+            $bytes = [Text.Encoding]::GetEncoding([int]$case[1]).GetBytes($text + "`r`n")
+            $logger.WriteFromHost($bytes, 0, $bytes.Length)
+            $logger.Close()
+            Assert-Equal $text ([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8).Trim([char]0xFEFF, "`r", "`n")) "as $($case[0])"
+        }
+        finally { Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue }
+    }
+}
+
+Test-Case 'narrowing hides the end of long lines and widening shows it again' {
+    $t = New-Term -Cols 20 -Rows 4 -Scrollback 50
+    Write-Term $t "abcdefghij`r`nklmno`r`n"
+    for ($i = 0; $i -lt 8; $i++) { Write-Term $t "0123456789ABCDEF $i`r`n" }
+    $first = $t.Screen.GetLineText(0)
     $t.Resize(5, 4)
-    Assert-Equal 'abcde' (Get-Row $t 0)
-    Assert-Equal 'klmno' (Get-Row $t 1)
+    $t.Resize(30, 4)
+    Assert-Equal $first ($t.Screen.GetLineText(0)) 'a line in the scrollback'
+    Assert-Equal 'abcdefghij' ($t.Screen.GetLineText(0))
+    Assert-Equal '0123456789ABCDEF 7' ($t.Screen.GetLineText($t.Screen.HistoryCount + 2)) 'a row still on the screen'
+}
+
+Test-Case 'a row written to while the window is narrow keeps nothing of what was hidden' {
+    $t = New-Term -Cols 20 -Rows 3 -Scrollback 10
+    Write-Term $t "abcdefghij"
+    $t.Resize(5, 3)
+    Write-Term $t "$ESC[1;1H$ESC[2Kxy"
+    $t.Resize(20, 3)
+    Assert-Equal 'xy' (Get-Row $t 0)
+    Write-Term $t "$ESC[1;1Habcdefghij"
+    $t.Resize(5, 3)
+    Write-Term $t "$ESC[1;1HZ"
+    $t.Resize(20, 3)
+    Assert-Equal 'Zbcde' (Get-Row $t 0)
 }
 
 Test-Case 'growing the height pulls lines back out of history' {

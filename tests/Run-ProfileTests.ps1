@@ -1401,6 +1401,14 @@ Test-Case 'a paste with a reload, an erase or a shutdown of a management interfa
     Assert-True ((Get-PSTermPasteWarning -Text $risky) -match 'line 5: reload') 'the warning does not name the line'
     Assert-Equal 0 @(Find-PSTermRiskyLine -Text '').Count
 }
+Test-Case 'a paste with curly quotes, a long dash or an invisible space is said so, ordinary text with umlauts is not' {
+    Assert-Equal '' (Get-PSTermPasteWarning -Text "description B$([char]0x00FC)ro`r`nno shutdown")
+    $text = "show run`r`ndescription $([char]0x201C)uplink$([char]0x201D)`r`nping 10.0.0.1$([char]0x200B)`r`nshow ip int $([char]0x2013) brief"
+    $odd = @(Find-PSTermOddCharacter -Text $text)
+    Assert-Equal '2,3,4' (($odd | ForEach-Object { $_.LineNumber }) -join ',')
+    $warning = Get-PSTermPasteWarning -Text ($text + "`r`nreload")
+    Assert-True ($warning -match 'line 5: reload' -and $warning -match 'line 2: curly quotes' -and $warning -match 'line 3: an invisible character') $warning
+}
 
 Test-Case 'snippet variables are found once, in order, and replaced as plain text' {
     $text = "hostname {{hostname}}`ninterface Vlan1`n ip address {{ address }} {{mask}}`n description {{hostname}} uplink"
@@ -1465,21 +1473,47 @@ Test-Case 'automatic reconnection: off by default, and never after a refused log
     Assert-True (-not (Get-PSTermReconnectDecision -Profile $serial -UptimeSeconds 600).Reconnect) 'a serial connection was handled here (it reconnects by itself)'
 }
 
-Test-Case 'automatic reconnection gives up after five tries, waits longer, and starts again after a session that lasted' {
+Test-Case 'automatic reconnection waits longer each time, outlasts a reload, gives up, and starts again after a session that lasted' {
     $p = New-PSTermProfile -Type Telnet; $p.autoReconnect = $true
-    $delays = @(); $attempt = 0
-    for ($i = 0; $i -lt 5; $i++) {
+    $first = Get-PSTermReconnectDecision -Profile $p -Attempt 0 -UptimeSeconds 2 -NeverConnected $true
+    Assert-True (-not $first.Reconnect) 'the first failure of a first connection should stop'
+    $delays = @(); $attempt = 1
+    while ($true) {
         $d = Get-PSTermReconnectDecision -Profile $p -Attempt $attempt -UptimeSeconds 2 -NeverConnected $true -ExitCode $null
-        if ($i -eq 0) { Assert-True (-not $d.Reconnect) 'the first failure of a first connection should stop' ; $attempt = 1; continue }
-        Assert-True $d.Reconnect "attempt $($i + 1) was refused: $($d.Why)"
+        if (-not $d.Reconnect) { break }
         $delays += $d.DelaySeconds; $attempt = $d.Attempt
     }
     Assert-True ($delays[-1] -gt $delays[0]) "the delay did not grow: $($delays -join ',')"
-    $stop = Get-PSTermReconnectDecision -Profile $p -Attempt 5 -UptimeSeconds 2 -NeverConnected $true
-    Assert-True (-not $stop.Reconnect) 'went on past five attempts'
-    Assert-True ($stop.Why -match '5 attempts') $stop.Why
-    $again = Get-PSTermReconnectDecision -Profile $p -Attempt 5 -UptimeSeconds 300 -NeverConnected $false
+    Assert-True ((($delays | Measure-Object -Sum).Sum) -ge 450) "a reloading switch is given only $(($delays | Measure-Object -Sum).Sum) s"
+    Assert-Equal 12 $attempt
+    Assert-True ($d.Why -match '12 attempts') $d.Why
+    $again = Get-PSTermReconnectDecision -Profile $p -Attempt 12 -UptimeSeconds 300 -NeverConnected $false
     Assert-True ($again.Reconnect -and $again.Attempt -eq 1) 'a session that lasted a while did not reset the count'
+}
+
+Test-Case 'a connection written by hand without an id gets one, which is saved' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ('psterm-noid-' + [guid]::NewGuid().ToString('N'))
+    try {
+        [void](New-Item -ItemType Directory -Path (Join-Path $dir 'Profiles'))
+        $file = Join-Path $dir 'Profiles\profiles.json'
+        [IO.File]::WriteAllText($file, '{"version":2,"profiles":[{"name":"a","type":"SSH","id":"0123"},{"name":"b","type":"SSH"},{"name":"c","type":"Telnet","id":""}]}')
+        $first = Import-PSTermProfiles -Root $dir
+        $ids = @($first.profiles | ForEach-Object { [string]$_.id })
+        Assert-Equal '0123' $ids[0] 'the id that was there changed'
+        Assert-True ($ids[1] -and $ids[2]) 'no id was given'
+        $again = Import-PSTermProfiles -Root $dir
+        Assert-Equal ($ids -join ',') (@($again.profiles | ForEach-Object { [string]$_.id }) -join ',') 'the ids were not saved'
+    }
+    finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+Test-Case 'a CSV folder column keeps its levels; a slash in a model name does not make one' {
+    $store = [pscustomobject]@{ version = 2; folders = @(); pinned = @(); credentials = @(); profiles = @() }
+    $rows = @([pscustomobject]@{ ip = '10.0.0.1'; folder = 'Headquarters/Core'; model = 'C9300-24P/48P' })
+    $a = @(ConvertFrom-PSTermCsvRows -Store $store -Rows $rows -Mapping @{ Host = 'ip' } -GroupBy 'folder' -BaseFolder 'Imported')
+    Assert-Equal 'Imported/Headquarters/Core' $a[0].folder
+    $b = @(ConvertFrom-PSTermCsvRows -Store $store -Rows $rows -Mapping @{ Host = 'ip' } -GroupBy 'model')
+    Assert-Equal 'C9300-24P-48P' $b[0].folder
 }
 
 Test-Case 'the line being typed is followed through backspace and cancel, and arrow keys are ignored' {

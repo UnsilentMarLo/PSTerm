@@ -35,6 +35,7 @@ function Update-PSTermDetectedPorts {
     $State.PortsReady = $true
 
     Update-PSTermTree -State $State
+    Update-PSTermStartPage -State $State
     Resume-PSTermWaitingTabs -State $State
 }
 

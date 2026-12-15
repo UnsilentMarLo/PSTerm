@@ -100,6 +100,7 @@ public sealed class TerminalView : Control, ITerminalSink
 
         _term.Respond += s => { if (Reply != null) Reply(s); else Input?.Invoke(s); };
         _term.Bell += () => Dispatcher.UIThread.Post(() => BellRang?.Invoke());
+        TellColours();
         _lastScrolledLines = _term.Screen.ScrolledLines;
     }
 
@@ -151,7 +152,15 @@ public sealed class TerminalView : Control, ITerminalSink
     public int Columns { get { lock (_sync) return _term.Cols; } }
     public int Rows { get { lock (_sync) return _term.Rows; } }
     public double FontSize => _fontSize;
-    public TerminalPalette Palette { get => _palette; set { _palette = value ?? new TerminalPalette(); _brushes.Clear(); InvalidateVisual(); } }
+    public TerminalPalette Palette { get => _palette; set { _palette = value ?? new TerminalPalette(); _brushes.Clear(); TellColours(); InvalidateVisual(); } }
+
+    // A program that asks for the colours decides by them whether to draw for a dark or a light screen.
+    private void TellColours()
+    {
+        if (_term == null) return;
+        _term.ForegroundRgb = _palette.Foreground.ToArgb() & 0xFFFFFF;
+        _term.BackgroundRgb = _palette.Background.ToArgb() & 0xFFFFFF;
+    }
 
     // =====================================================================
     // Output: called on the session's reader thread
@@ -574,86 +583,49 @@ public sealed class TerminalView : Control, ITerminalSink
     }
 
     // =====================================================================
-    // Find in the scrollback (TerminalControl.FindInScrollback on Windows; here the match is also
+    // Find in the scrollback (TerminalControl.SearchStep on Windows; here the match is
     // selected, so it can be seen and copied)
     // =====================================================================
-
-    /// <summary>A line's text with the column each character starts at (wide characters take two).</summary>
-    private static (string Text, int[] Cols) LineText(Line line)
-    {
-        int n = line.TrimmedLength();
-        var sb = new System.Text.StringBuilder(n);
-        var cols = new List<int>(n + 1);
-        for (int c = 0; c < n; c++)
-        {
-            Cell cell = line.Cells[c];
-            if ((cell.Flags & CellFlags.WideTrail) != 0) continue;
-            sb.Append(cell.Ch == '\0' ? ' ' : cell.Ch);
-            cols.Add(c);
-        }
-        cols.Add(n);
-        return (sb.ToString(), cols.ToArray());
-    }
 
     /// <summary>
     /// The next match before (<paramref name="older"/>) or after the position given, going round the
     /// scrollback once. Start with <paramref name="fromAbs"/> = TotalLines to search back from the newest
-    /// line. Returns the line, the first column and the column after the match, or null.
+    /// line. A line that wrapped is searched with its continuation. Returns the match, which one it is
+    /// counted from the oldest, and how many there are; Count is 0 when there is none, and Error then
+    /// says why when the pattern could not be used.
     /// </summary>
-    public (int Abs, int Col, int EndCol)? FindText(string needle, int fromAbs, int fromCol, bool older, bool matchCase)
+    public (TextMatch Match, int Position, int Count, string? Error) FindText(string needle, int fromAbs, int fromCol, bool older, bool matchCase, bool regex)
     {
-        if (string.IsNullOrEmpty(needle)) return null;
-        var cmp = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         lock (_sync)
         {
-            var screen = _term.Screen;
-            int total = screen.TotalLines;
-            if (total == 0) return null;
-            int abs = Math.Clamp(fromAbs, -1, total);
-            int col = fromCol;
-            for (int n = 0; n <= total + 1; n++)
+            var hits = ScrollbackSearch.FindAll(_term.Screen, needle, matchCase, regex, out string? error);
+            if (hits.Count == 0) return (default, 0, 0, error);
+            int index = older ? hits.Count - 1 : 0;
+            for (int n = 0; n < hits.Count; n++)
             {
-                if (abs >= 0 && abs < total)
-                {
-                    var (text, cols) = LineText(screen.GetAbsolute(abs));
-                    int at = -1;
-                    if (older)
-                    {
-                        for (int i = text.Length - needle.Length; i >= 0; i--)
-                            if (cols[i] < col && string.Compare(text, i, needle, 0, needle.Length, cmp) == 0) { at = i; break; }
-                    }
-                    else
-                    {
-                        for (int i = 0; i + needle.Length <= text.Length; i++)
-                            if (cols[i] > col && string.Compare(text, i, needle, 0, needle.Length, cmp) == 0) { at = i; break; }
-                    }
-                    if (at >= 0) return (abs, cols[at], cols[at + needle.Length]);
-                }
-                // On to the next line, round the ends.
-                abs += older ? -1 : 1;
-                if (abs < 0) abs = total - 1;
-                else if (abs >= total) abs = 0;
-                col = older ? int.MaxValue : -1;
+                int i = older ? hits.Count - 1 - n : n;
+                int order = hits[i].StartAbs != fromAbs ? hits[i].StartAbs.CompareTo(fromAbs) : hits[i].StartCol.CompareTo(fromCol);
+                if (older ? order < 0 : order > 0) { index = i; break; }
             }
+            return (hits[index], index + 1, hits.Count, error);
         }
-        return null;
     }
 
-    /// <summary>Select a stretch of a line and scroll it into the middle of the view.</summary>
-    public void ShowMatch(int abs, int col, int endCol)
+    /// <summary>Select a match and scroll it into the middle of the view.</summary>
+    public void ShowMatch(TextMatch match)
     {
         lock (_sync)
         {
             _rectangular = false;
-            SelStartAbs = abs; _selStartCol = col;
-            SelEndAbs = abs; _selEndCol = endCol;
+            SelStartAbs = match.StartAbs; _selStartCol = match.StartCol;
+            SelEndAbs = match.EndAbs; _selEndCol = match.EndCol;
             _hasSelection = true;
             int history = _term.IsAlternateScreen ? 0 : _term.Screen.HistoryCount;
             int rows = _term.Rows;
             int top = history - Math.Min(_scrollOffset, history);
             // Only scroll when the match is not on screen already.
-            if (abs < top || abs >= top + rows)
-                _scrollOffset = Math.Clamp(history - abs + rows / 2, 0, history);
+            if (match.StartAbs < top || match.StartAbs >= top + rows)
+                _scrollOffset = Math.Clamp(history - match.StartAbs + rows / 2, 0, history);
         }
         InvalidateVisual();
     }
@@ -905,7 +877,7 @@ public sealed class TerminalView : Control, ITerminalSink
             int button = lines > 0 ? 64 : 65;
             for (int i = 0; i < Math.Min(Math.Abs(lines), 5); i++) ReportMouse(button, true, e.GetPosition(this), e.KeyModifiers);
         }
-        else if (alt)
+        else if (alt && _term.AlternateScroll)
         {
             // A full-screen program (less, vi, a pager) gets arrow keys, as in Terminal.app.
             TermKey key = lines > 0 ? TermKey.Up : TermKey.Down;

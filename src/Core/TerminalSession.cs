@@ -145,7 +145,13 @@ namespace PSTerm
         public SessionLogger Logger
         {
             get { return _logger; }
-            set { _logger = value; }
+            set
+            {
+                if (value != null) value.DeviceEncoding = _decoder.Kind;
+                _logger = value;
+                // One attached to a running session needs the height as much as one given before Connect.
+                TellLoggerTheScreenHeight(_term.Rows);
+            }
         }
 
         public void Connect()
@@ -186,6 +192,16 @@ namespace PSTerm
             if (charCount > 0)
             {
                 _sink.Feed(chars, 0, charCount);
+
+                StringBuilder capture = _paceCapture;
+                if (capture != null)
+                {
+                    lock (capture)
+                    {
+                        if (capture.Length > 65536) capture.Remove(0, capture.Length - 32768);
+                        capture.Append(chars, 0, charCount);
+                    }
+                }
 
                 ExpectEngine expect = _expect;
                 if (expect != null) expect.Feed(chars, 0, charCount);
@@ -234,6 +250,16 @@ namespace PSTerm
 
         private int _pacing;
         private volatile bool _cancelPacing;
+        private volatile StringBuilder _paceCapture;   // what the device says while a paste is fed to it
+
+        private sealed class PendingPaste
+        {
+            public List<string> Lines;
+            public bool LastLineEnds;
+            public int Block;
+        }
+        // Pastes made while one is still going out, oldest first. Guarded by _pacingGate, as _pacing is.
+        private readonly Queue<PendingPaste> _waiting = new Queue<PendingPaste>();
 
         /// <summary>True while a pasted block is being fed to the device line by line.</summary>
         public bool IsPacing { get { return Volatile.Read(ref _pacing) != 0; } }
@@ -270,33 +296,81 @@ namespace PSTerm
             // A file transfer owns the line; nothing typed or pasted may reach it.
             if (_transferLink != null) return;
 
+            PendingPaste paste = new PendingPaste();
+            paste.Lines = lines;
+            paste.LastLineEnds = endsWithBreak;
+            paste.Block = blockLines;
+
+            bool queued = false;
+            lock (_pacingGate)
+            {
+                if (IsPacing)
+                {
+                    // A paste is already running: this one, of one line or many, waits its turn behind it.
+                    _waiting.Enqueue(paste);
+                    queued = true;
+                }
+                else if (lines.Count > 1)
+                {
+                    _cancelPacing = false;
+                    Interlocked.Exchange(ref _pacing, 1);
+                }
+            }
+            if (queued) { RaisePacing("This paste goes out after the one being sent."); return; }
             if (lines.Count <= 1)
             {
                 Send(text);
                 return;
             }
-
-            if (Interlocked.Exchange(ref _pacing, 1) != 0)
-            {
-                // A paste is already running: this one waits its turn behind it.
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    while (IsPacing && !_hasClosed) Thread.Sleep(100);
-                    SendPaced(text, blockLines);
-                });
-                return;
-            }
-
-            _cancelPacing = false;
-            ThreadPool.QueueUserWorkItem(delegate { RunPaced(lines, endsWithBreak, blockLines); });
+            ThreadPool.QueueUserWorkItem(delegate { RunPaced(paste); });
         }
 
-        private void RunPaced(List<string> lines, bool lastLineEnds, int block)
+        private void RunPaced(PendingPaste paste)
         {
+            bool textEntry = false, waited = false;
+            while (paste != null)
+            {
+                bool clean;
+                string outcome = SendOnePaste(paste, waited, ref textEntry, out clean);
+                PendingPaste next = null;
+                int dropped = 0;
+                lock (_pacingGate)
+                {
+                    if (clean && !_cancelPacing && !_hasClosed && _waiting.Count > 0) next = _waiting.Dequeue();
+                    else
+                    {
+                        // What was meant to follow would land in a password prompt, a question or the
+                        // wrong configuration mode. It is not sent, and said so.
+                        foreach (PendingPaste left in _waiting) dropped += left.Lines.Count;
+                        _waiting.Clear();
+                    }
+                    if (next == null) Interlocked.Exchange(ref _pacing, 0);
+                }
+                if (dropped > 0) outcome += " The paste waiting behind it (" + dropped.ToString() + (dropped == 1 ? " line) was not sent." : " lines) was not sent.");
+                RaisePacing(outcome);
+                paste = next;
+                waited = true;
+            }
+        }
+
+        // One paste, line by line. Clean: every line went out and the device took them.
+        private string SendOnePaste(PendingPaste paste, bool waited, ref bool textEntry, out bool clean)
+        {
+            List<string> lines = paste.Lines;
+            bool lastLineEnds = paste.LastLineEnds;
+            int block = paste.Block;
+            clean = false;
             int sent = 0;
-            string outcome = "Pasted " + lines.Count.ToString() + " lines.";
+            bool refused = false;
+            string outcome = null;
+            StringBuilder capture = new StringBuilder();
             try
             {
+                if (waited && !textEntry && !PlainAnswer.IsMatch(lines[0]))
+                {
+                    string open = QuestionAtCursor();
+                    if (open != null) return "The paste that was waiting (" + lines.Count.ToString() + " lines) was not sent: the device asks \"" + Shorten(open) + "\".";
+                }
                 for (int i = 0; i < lines.Count; i += block)
                 {
                     if (_cancelPacing) { outcome = "Paste stopped after " + sent.ToString() + " of " + lines.Count.ToString() + " lines."; break; }
@@ -312,25 +386,71 @@ namespace PSTerm
                         if (!lastOfAll || lastLineEnds) chunk.Append("\r");
                     }
 
+                    lock (capture) capture.Length = 0;
+                    _paceCapture = capture;
                     int seq = Volatile.Read(ref _dataChunks);
                     Send(chunk.ToString());
                     sent = end;
 
-                    if (!last || lastLineEnds) WaitForDevice(seq);
-                    if (!last) RaisePacing("Pasting: " + sent.ToString() + " of " + lines.Count.ToString() + " lines...");
+                    if (!last || lastLineEnds) WaitForDevice(seq, textEntry);
+                    string said;
+                    lock (capture) said = capture.ToString();
+                    string progress = sent.ToString() + " of " + lines.Count.ToString();
+
+                    // A refused line changes what the lines after it would apply to (an "interface" that
+                    // was not accepted leaves them in the interface before). The echo of a pasted line
+                    // that itself holds a % is not taken for one.
+                    if (chunk.ToString().IndexOf('%') < 0 && RefusedLine.IsMatch(said))
+                    {
+                        refused = true;
+                        if (!last) { outcome = "Paste stopped after " + progress + " lines: the device refused a command. Check it, then paste the rest."; break; }
+                    }
+
+                    // While a banner or a certificate is being typed in, nothing at the cursor is a question.
+                    if (TextEntryStart.IsMatch(said)) textEntry = true;
+                    if (textEntry && AtCommandPrompt()) textEntry = false;
+
+                    // A question would take the next line as its answer. Only a line that can only be
+                    // an answer (empty, yes, no, a number) is sent into it.
+                    if (!last && !textEntry)
+                    {
+                        string question = QuestionAtCursor();
+                        if (question != null && !PlainAnswer.IsMatch(lines[end]))
+                        {
+                            outcome = "Paste stopped after " + progress + " lines: the device asks \"" + Shorten(question) + "\". Answer it, then paste the rest.";
+                            break;
+                        }
+                    }
+                    if (!last) RaisePacing("Pasting: " + progress + " lines...");
+                }
+                if (outcome == null)
+                {
+                    outcome = "Pasted " + lines.Count.ToString() + (lines.Count == 1 ? " line" : " lines") + (refused ? "; the device refused a command." : ".");
+                    clean = !refused;
                 }
             }
             catch (Exception ex) { outcome = "The paste failed: " + ex.Message; }
-            finally { Interlocked.Exchange(ref _pacing, 0); }
-            RaisePacing(outcome);
+            finally { _paceCapture = null; }
+            return outcome;
         }
+
+        private static readonly Regex RefusedLine = new Regex(@"% (Invalid input|Incomplete command|Ambiguous command|Invalid command)", RegexOptions.None, TimeSpan.FromSeconds(1));
+        private static readonly Regex TextEntryStart = new Regex(@"Enter TEXT message|End with the character|End with a blank line|quit.? on a line by itself", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        private static readonly Regex PlainAnswer = new Regex(@"^\s*(|y|yes|n|no|\d{1,5})\s*$", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+
+        private static string Shorten(string text)
+        {
+            text = text.Trim();
+            return text.Length > 70 ? "..." + text.Substring(text.Length - 67) : text;
+        }
+
         /// <summary>
         /// Wait for the device to answer the line just sent: some output, then quiet, then
-        /// a cursor line that looks like a prompt. A command that takes a while to finish
-        /// (generating a key) shows nothing at the cursor until it does, so it is waited
-        /// for, up to a limit, rather than answered by the next line piling in.
+        /// a cursor line that looks like a prompt or a question. A command that takes a while
+        /// to finish (generating a key) shows nothing at the cursor until it does, so it is
+        /// waited for, up to a limit, rather than answered by the next line piling in.
         /// </summary>
-        private void WaitForDevice(int seq)
+        private void WaitForDevice(int seq, bool textEntry)
         {
             int start = Environment.TickCount;
 
@@ -344,13 +464,93 @@ namespace PSTerm
             while (unchecked(Environment.TickCount - start) < 45000)
             {
                 if (_cancelPacing || _hasClosed) return;
-                if (IdleMilliseconds >= 200 && CursorLineLooksLikePrompt()) return;
+                if (IdleMilliseconds >= 200 && IsAtPrompt()) return;
+                // Banner and certificate text has no prompt after each line.
+                if (textEntry && IdleMilliseconds >= 300) return;
                 // A device that has said nothing for a while and whose last real line is a prompt is
                 // waiting, even if a message of a kind we do not recognise was printed after it.
                 if (IdleMilliseconds >= 2500 && LastRealLineLooksLikePrompt()) return;
+                // It has only just asked to be given text.
+                if (IdleMilliseconds >= 1000 && _paceCapture != null && SaidTextEntry()) return;
                 Thread.Sleep(20);
             }
         }
+
+        private bool SaidTextEntry()
+        {
+            StringBuilder capture = _paceCapture;
+            if (capture == null) return false;
+            string said;
+            lock (capture) said = capture.ToString();
+            return TextEntryStart.IsMatch(said);
+        }
+
+        // =====================================================================
+        // What the line at the cursor is
+        // =====================================================================
+
+        private static readonly Regex CommandPrompt = new Regex(
+            @"^(\[[^\]]*\]\s*)?[^\s]{0,80}\s?[>#$%]$" +                                  // Router#, sw(config-if)#, <HUAWEI>, [admin@tik] >, $
+            @"|^[\w.\-]+@[\w.\-]+[ :].{0,120}[>#$%]$" +                                  // user@host ~ %, user@host:~/my dir$
+            @"|^(PS )?[A-Za-z]:\\.*>$" +                                                 // cmd and PowerShell
+            @"|^\[(?!confirm\b|yes\b|no\b|y/n\b)~?[A-Za-z][\w.\-/]*\]$",                 // a Huawei system view
+            RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        private static readonly Regex Ruler = new Regex(@"^[#*=\-]{2,}$|\d%$", RegexOptions.None, TimeSpan.FromSeconds(1));
+        private static readonly Regex Asks = new Regex(@"[?:]$|(\[confirm\]|\(y/n\)|\[y/n\]|\[yes/no\]|\(yes/no(/\[fingerprint\])?\))$|\s\[[^\]]*\]$", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        private static readonly Regex PressKey = new Regex(@"press (return|enter|any key)( to (continue|get started|activate|log ?in|begin|connect)\b|[\s.!:]*$)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+
+        /// <summary>True for a line that waits for a command: a device's or a shell's prompt, never a login or a question.</summary>
+        public static bool IsCommandPromptLine(string line)
+        {
+            if (line == null) return false;
+            string t = line.Trim();
+            if (t.Length == 0 || t.Length > 160) return false;
+            try { return !Ruler.IsMatch(t) && CommandPrompt.IsMatch(t); }
+            catch (RegexMatchTimeoutException) { return false; }
+        }
+
+        /// <summary>True for a line that asks for something: a login, a password, a yes or no, a file name.</summary>
+        public static bool IsQuestionLine(string line)
+        {
+            if (line == null) return false;
+            string t = line.Trim();
+            if (t.Length == 0 || IsCommandPromptLine(t)) return false;
+            try { return Asks.IsMatch(t); }
+            catch (RegexMatchTimeoutException) { return false; }
+        }
+
+        /// <summary>True when the device or shell is waiting for a command, so that a saved line may be typed.</summary>
+        public bool AtCommandPrompt() { return IsCommandPromptLine(PromptCandidate()); }
+
+        /// <summary>What the device is asking at the cursor, or null when it asks nothing.</summary>
+        public string QuestionAtCursor()
+        {
+            string line = PromptCandidate();
+            return IsQuestionLine(line) ? line : null;
+        }
+
+        /// <summary>True when the screen asks for a key to be pressed to go on ("Press RETURN to get started").</summary>
+        public bool AsksForReturn()
+        {
+            string line = LastRealLine();
+            try { return line != null && PressKey.IsMatch(line); }
+            catch (RegexMatchTimeoutException) { return false; }
+        }
+
+        /// <summary>
+        /// Whether an SSH session has got past its login. ssh is running from the first moment, so
+        /// that says nothing: a command prompt does, and so does a session that has lived half a
+        /// minute, has said something and is not waiting for an answer.
+        /// </summary>
+        public bool LooksLoggedIn(int aliveMs)
+        {
+            if (_hasClosed || IdleMilliseconds < 300) return false;
+            if (AtCommandPrompt()) return true;
+            return aliveMs >= 30000 && !ScreenIsEmpty() && QuestionAtCursor() == null;
+        }
+
+        /// <summary>True while nothing at all has appeared on the screen.</summary>
+        public bool ScreenIsEmpty() { return LastRealLine() == null; }
 
         private static readonly Regex NoiseLine = new Regex(new DeviceDriver().NoisePattern, RegexOptions.None, TimeSpan.FromSeconds(1));
 
@@ -366,6 +566,13 @@ namespace PSTerm
         /// on such a line counts if the last real line above it looks like a prompt.
         /// </summary>
         public bool IsAtPrompt()
+        {
+            string line = PromptCandidate();
+            return line != null && EndsLikePrompt(line);
+        }
+
+        /// <summary>The line the device waits on: the cursor's, or the one above its own log messages. Null while it works.</summary>
+        private string PromptCandidate()
         {
             lock (_sink.SyncRoot)
             {
@@ -386,15 +593,15 @@ namespace PSTerm
                         continue;
                     }
                     if (IsMessageRow(screen, row, false)) { sawMessage = true; continue; }
-                    if (blankCursor && !sawMessage) return false;
-                    return EndsLikePrompt(line);
+                    if (blankCursor && !sawMessage) return null;
+                    return line;
                 }
-                return false;
+                return null;
             }
         }
 
-        /// <summary>The newest line that is neither empty nor a message beginning with %, and whether it ends like a prompt.</summary>
-        private bool LastRealLineLooksLikePrompt()
+        /// <summary>The newest line that is neither empty nor a message beginning with %, or null.</summary>
+        private string LastRealLine()
         {
             lock (_sink.SyncRoot)
             {
@@ -407,10 +614,17 @@ namespace PSTerm
                     string line = screen.GetLineText(row).TrimEnd();
                     if (line.Length == 0) continue;
                     if (IsMessageRow(screen, row, true)) continue;
-                    return EndsLikePrompt(line);
+                    return line;
                 }
-                return false;
+                return null;
             }
+        }
+
+        /// <summary>Whether that line ends like a prompt.</summary>
+        private bool LastRealLineLooksLikePrompt()
+        {
+            string line = LastRealLine();
+            return line != null && EndsLikePrompt(line);
         }
 
         private static readonly Regex NetworkPrompt = new Regex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(\((config[^)]*|cfg[^)]*)\))?[#>]$", RegexOptions.None, TimeSpan.FromSeconds(1));
@@ -461,8 +675,6 @@ namespace PSTerm
             // > # ] : ? ) $
             return c == (char)62 || c == (char)35 || c == (char)93 || c == (char)58 || c == (char)63 || c == (char)41 || c == (char)36;
         }
-
-        private bool CursorLineLooksLikePrompt() { return IsAtPrompt(); }
 
         private void RaisePacing(string message)
         {
@@ -548,6 +760,8 @@ namespace PSTerm
 
             SessionLogger logger = _logger;
             if (logger != null) logger.WriteFromUser(data, offset, count);
+
+            if (Array.IndexOf(data, (byte)13, offset, count) >= 0) _term.NoteCommandSent(DateTime.Now);
 
             _backend.Write(data, offset, count);
         }

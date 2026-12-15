@@ -133,7 +133,7 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
   (or trusted for good for the connection); a key that changed is shown with the old and new
   fingerprints and can be forgotten. When ssh cannot agree an algorithm with an old device, PSTerm
   offers to allow exactly what the device offers, for that connection.
-- Reconnecting by itself (per connection) after a connection drops: after 10 seconds, up to five times,
+- Reconnecting by itself (per connection) after a connection drops: after 10 seconds, then less often for about ten minutes,
   not after a refused login or logging out. Enter connects again by hand.
 - Session logging with the Windows log templates; a serial connection on *First available port*.
 - Option types characters by default (needed for `@ [ ] { } |` on German and French keyboards);
@@ -151,9 +151,9 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
 - A connection's own font and size (in points, as on Windows; Consolas 10.5 from a PC count as the
   default), and a fixed terminal width per connection, folder or in Settings: a width wider than the
   window scrolls sideways with Shift + wheel or a sideways swipe.
-- *Plugins* (ribbon, or *Shell > Plugins...*): the ten plugins of the Windows build (interface and device
-  health, optics, inventory, neighbours and topology, config backup and drift, compliance, find an
-  endpoint, run commands) and your own from a `Plugins` folder in the PSTerm folder, which are approved
+- *Plugins* (ribbon, or *Shell > Plugins...*): the eleven plugins of the Windows build (interface and device
+  health, optics, inventory, neighbours and topology, config backup and drift, change check,
+  compliance, find an endpoint, run commands) and your own from a `Plugins` folder in the PSTerm folder, which are approved
   once before they run. Pick devices, fill in the plugin's form, run; the table sorts by any column,
   copies to a spreadsheet and saves as CSV; the topology is drawn and saves as SVG or PNG; each run
   writes a log. Logins come from the connections or from a saved credential, passwords from the Keychain.
@@ -206,5 +206,9 @@ The commands are in the ribbon and the Menu button. Serial ports need the `dialo
 
 ## Not yet
 
+- In the Windows build only so far: the find bar's match count and regular expressions, jumping between
+  commands, *Ctrl+click* on a web address, the serial line menu, the *Forwarding* page of the editor (forwards
+  set on Windows or in `~/.ssh/config` are used), copying a file to a device with SCP, line times and
+  *Tell me when*. Renaming a tab is missing too.
 - Developer ID signing and notarization. The Linux build is compiled by CI but has not been tried on a
   Linux desktop yet.

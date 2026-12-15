@@ -297,15 +297,16 @@ function Show-PSTermCredentialManager {
     #>
     param([Parameter(Mandatory)]$State)
 
-    $shell = New-PSTermDialogShell -State $State -Title 'Credentials' -Width 660 -Height 400 -OkText 'Close' -NoCancel
+    $shell = New-PSTermDialogShell -State $State -Title 'Credentials' -Width 720 -Height 400 -OkText 'Close' -NoCancel
     $scale = $shell.Scale
     $theme = $State.Theme
 
     $list = New-Object System.Windows.Forms.ListBox
     $list.Dock = 'Left'
-    $list.Width = [int](200 * $scale)
+    $list.Width = [int](260 * $scale)
     $list.BorderStyle = 'None'
     $list.IntegralHeight = $false
+    $list.HorizontalScrollbar = $false
     $shell.Tips.SetTip($list, 'Saved credentials. Pick one to change it.')
 
     $right = New-PSTermFieldGrid
@@ -352,6 +353,8 @@ function Show-PSTermCredentialManager {
     $shell.Tips.SetTip($new, 'Clear the fields to enter a new credential.')
     $shell.Tips.SetTip($save, 'Save this credential (add it, or update the selected one).')
     $shell.Tips.SetTip($delete, 'Delete the selected credential and its stored password.')
+    $delete.Enabled = $false
+    $list.Add_SelectedIndexChanged({ $delete.Enabled = ($list.SelectedIndex -ge 0) }.GetNewClosure())
 
     $shell.Body.Controls.Add($buttons)
     $shell.Body.Controls.Add($usage)
@@ -422,13 +425,14 @@ function Show-PSTermCredentialManager {
         $question = "Delete '$($c.name)' and its stored password?"
         $where = & $usageText (Get-PSTermCredentialUse -Store $State.Store -Id $edit.Id)
         if ($where) { $question += "`n`nUsed by $where. They keep their user name, but will ask for the password." }
-        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete credential' -Buttons YesNo -Level Warning -Message $question
+        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete credential' -Buttons YesNo -YesText 'Delete' -NoText 'Keep' -Level Warning -Message $question
         if ($answer -ne 'Yes') { return }
         Remove-PSTermCredential -Store $State.Store -Root $State.Root -Id $edit.Id
         $edit.Id = ''
         $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''; $usage.Text = ''
         [PSTerm.Render.NativeTheme]::SetCueBanner($secretBox, '')
         & $refresh
+        $delete.Enabled = $false
     }.GetNewClosure())
 
     [void](Show-PSTermDialogShell -Shell $shell -State $State)
@@ -608,7 +612,7 @@ function Invoke-PSTermSnippet {
     if ($answer -ne 'Yes') { return }
 
     $text = ($lines -join "`r") + "`r"
-    if ($lines.Count -gt 1 -and (Test-PSTermPacePaste -State $State -Tab $tab -Text $text)) {
+    if ($tab.Session.IsPacing -or ($lines.Count -gt 1 -and (Test-PSTermPacePaste -State $State -Tab $tab -Text $text))) {
         $block = [Math]::Max(1, [int](Import-PSTermSettings -Root $State.Root).pacePasteLines)
         $tab.Session.SendPaced($text, $block)
     }
@@ -666,6 +670,7 @@ function Show-PSTermSnippetManager {
     $shell.Tips.SetTip($new, 'Clear the fields to enter a new snippet.')
     $shell.Tips.SetTip($save, 'Save this snippet (add it, or update the selected one).')
     $shell.Tips.SetTip($delete, 'Delete the selected snippet.')
+    $delete.Enabled = $false
 
     $shell.Body.Controls.Add($buttons)
     $shell.Body.Controls.Add($hint)
@@ -687,6 +692,7 @@ function Show-PSTermSnippetManager {
         $items = @($model.Items)
         if ($index -lt 0 -or $index -ge $items.Count) { return }
         $model.Id = [string]$items[$index].id
+        $delete.Enabled = $true
         $nameBox.Text = [string]$items[$index].name
         $textBox.Text = ([string]$items[$index].text) -replace "`r?`n", "`r`n"
     }.GetNewClosure())
@@ -694,6 +700,7 @@ function Show-PSTermSnippetManager {
     $new.Add_Click({
         $list.ClearSelected()
         $model.Id = ''
+        $delete.Enabled = $false
         $nameBox.Text = ''; $textBox.Text = ''
         $nameBox.Focus() | Out-Null
     }.GetNewClosure())
@@ -726,7 +733,7 @@ function Show-PSTermSnippetManager {
 
     $delete.Add_Click({
         if (-not $model.Id) { return }
-        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete snippet' -Buttons YesNo -Level Warning -Message "Delete '$($nameBox.Text)'?"
+        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete snippet' -Buttons YesNo -YesText 'Delete' -NoText 'Keep' -Level Warning -Message "Delete '$($nameBox.Text)'?"
         if ($answer -ne 'Yes') { return }
         $items = @(@($model.Items) | Where-Object { [string]$_.id -ne $model.Id })
         try { $items = @(Save-PSTermSnippets -Root $State.Root -Snippet $items -Base @($model.Base)) }
@@ -737,6 +744,7 @@ function Show-PSTermSnippetManager {
         $model.Items = $items
         $model.Base = @($items)
         $model.Id = ''
+        $delete.Enabled = $false
         $nameBox.Text = ''; $textBox.Text = ''
         & $refresh
     }.GetNewClosure())
@@ -815,7 +823,7 @@ function Show-PSTermBroadcastDialog {
 
     $inputRow = New-Object System.Windows.Forms.TableLayoutPanel
     $inputRow.Dock = 'Top'; $inputRow.ColumnCount = 2; $inputRow.RowCount = 1
-    $inputRow.Height = $shell.RowHeight + [int](14 * $scale)
+    $inputRow.Height = $shell.RowHeight + [int](8 * $scale)
     $inputRow.Padding = New-Object System.Windows.Forms.Padding(0, [int](8 * $scale), 0, 0)
     [void]$inputRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
     [void]$inputRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', [int](110 * $scale))))
@@ -823,6 +831,10 @@ function Show-PSTermBroadcastDialog {
     $lineBox = New-PSTermComboField -Items @($history) -Value '' -Editable
     $lineBox.Dock = 'Fill'
     $send = New-Object System.Windows.Forms.Button; $send.Text = 'Send'; $send.Dock = 'Fill'
+    # The box and its button are one row of one height.
+    $lineBox.ItemHeight = $shell.RowHeight - 6
+    $lineBox.Margin = New-Object System.Windows.Forms.Padding(0, 0, [int](6 * $scale), 0)
+    $send.Margin = New-Object System.Windows.Forms.Padding(0)
     $inputRow.Controls.Add($lineBox, 0, 0); $inputRow.Controls.Add($send, 1, 0)
     $shell.Tips.SetTip($lineBox, 'One line, typed into every ticked tab followed by Enter. Earlier lines are in the list.')
     $shell.Tips.SetTip($send, 'Send the line to the ticked tabs (Enter).')
@@ -1873,6 +1885,8 @@ function Show-PSTermSettings {
         -Tip 'Copy the selection, or paste: as in Windows Terminal - with text selected a right click copies it, without, it pastes. Copy the selection and paste it in: as in PuTTY or SecureCRT, the selected text is typed straight into the terminal. Paste: always paste. Show a menu: Copy, Paste, Select all, Find and more.'
     $copySelect = Add-PSTermField $terminal '' (New-PSTermCheckField 'Copy text as soon as it is selected' ([bool]$settings.copyOnSelect)) $theme -Tips $shell.Tips `
         -Tip 'Puts the selected text on the clipboard when you let go of the mouse button, without Ctrl+C.'
+    $lineTimes = Add-PSTermField $terminal '' (New-PSTermCheckField 'Show when each line arrived' ([bool]$settings.showLineTimes)) $theme -Tips $shell.Tips `
+        -Tip 'The time at the right end of a line, where the line leaves room, once for each second of output.'
     $widthChoices = @('Fit the window', '80', '132', '160', '200', '250')
     $columns = Add-PSTermField $terminal 'Width (columns)' (New-PSTermComboField -Items $widthChoices -Value $(if ((ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) -gt 0) { [string](ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) } else { 'Fit the window' }) -Editable) $theme -Tips $shell.Tips `
         -Tip 'How many columns the device is told the terminal has, for connections and folders that set none. Fit the window: as many as fit, changing with the window. A number (20 to 500) keeps long lines from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways.'
@@ -2109,6 +2123,7 @@ function Show-PSTermSettings {
     if (@($chosen.SnippetKeys).Count -and -not (Test-Path -LiteralPath (Get-PSTermSnippetPath -Root $State.Root))) { Save-PSTermSnippets -Root $State.Root -Snippet $snippetList }
     $settings.rightClick = $chosen.RightClick
     $settings.copyOnSelect = $copySelect.Checked
+    $settings.showLineTimes = $lineTimes.Checked
     $settings.terminalColumns = $chosen.Columns
     if (-not $reopen.Checked) { $settings.lastSessions = @() }
     if (-not $updates.Checked) { Show-PSTermUpdateNotice -State $State }
@@ -2146,9 +2161,7 @@ function Add-PSTermProfileMenu {
     $current = @($list | Where-Object { $_.Current })[0]
     $item = $Menu.Items.Add($(if ($current -and $current.Folder) { "Profile: $($current.Name)" } else { 'Profile' }))
     $item.ToolTipText = 'Switch to another set of connections, saved credentials, settings and snippets: a profile folder, on this PC or on a share.'
-    $item.DropDown.Renderer = $Menu.Renderer
-    $item.DropDown.BackColor = $State.Theme.Surface
-    $item.DropDown.ForeColor = $State.Theme.Text
+    Set-PSTermSubMenu -Menu $Menu -Item $item -Theme $State.Theme
     foreach ($entry in $list) {
         $one = $entry
         $choice = $item.DropDownItems.Add($(if ($one.Folder) { [string]$one.Name } else { 'Default (Profiles beside PSTerm)' }))

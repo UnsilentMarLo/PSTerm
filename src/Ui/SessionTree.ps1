@@ -77,6 +77,61 @@ function Update-PSTermPortMarks {
     }
 }
 
+function Find-PSTermFirstMatch {
+    <# The first connection or serial port in the list, or $null. #>
+    param($Nodes)
+    foreach ($node in $Nodes) {
+        $tag = [string]$node.Tag
+        if ($tag.StartsWith('p:') -or $tag.StartsWith('com:')) { return $node }
+        $inner = Find-PSTermFirstMatch -Nodes $node.Nodes
+        if ($inner) { return $inner }
+    }
+}
+
+function Invoke-PSTermSearchKey {
+    <#
+    .SYNOPSIS
+        Enter opens the first hit, Down goes into the list, Esc clears and then leaves the box.
+    .OUTPUTS
+        $true when the key was one of these.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][System.Windows.Forms.Keys]$Key)
+
+    if ($Key -eq [System.Windows.Forms.Keys]::Escape) {
+        if ($State.SearchBox.Text) {
+            $State.SearchBox.Text = ''
+            Complete-PSTermSearch -State $State
+        }
+        else {
+            $tab = Get-PSTermActiveTab -State $State
+            if ($tab -and $tab.Control) { $tab.Control.Focus() | Out-Null } else { $State.QuickBox.Focus() | Out-Null }
+        }
+        return $true
+    }
+    if ($Key -notin @([System.Windows.Forms.Keys]::Enter, [System.Windows.Forms.Keys]::Down)) { return $false }
+
+    # With nothing typed there is no hit: Enter must not log in to whatever is listed first.
+    if ($Key -eq [System.Windows.Forms.Keys]::Enter -and -not $State.SearchBox.Text.Trim()) { return $true }
+    Complete-PSTermSearch -State $State
+    $node = Find-PSTermFirstMatch -Nodes $State.Tree.Nodes
+    if (-not $node) { return $true }
+    $State.Tree.SelectedNode = $node
+    $node.EnsureVisible()
+    if ($Key -eq [System.Windows.Forms.Keys]::Down) { $State.Tree.Focus() | Out-Null; return $true }
+    $info = Get-PSTermNodeInfo -Node $node
+    if ($info.Kind -eq 'p') { Connect-PSTermProfileById -State $State -Id $info.Value }
+    else { Open-PSTermDetectedPort -State $State -PortName $info.Value }
+    $true
+}
+
+function Complete-PSTermSearch {
+    <# Build the list for what is in the search box now, if the pause after typing has not yet. #>
+    param([Parameter(Mandatory)]$State)
+    if (-not $State.SearchPause -or -not $State.SearchPause.Enabled) { return }
+    $State.SearchPause.Stop()
+    Update-PSTermTree -State $State
+}
+
 function Update-PSTermTree {
     <#
     .SYNOPSIS
@@ -106,9 +161,10 @@ function Update-PSTermTree {
             # -like treats [ ] * ? as wildcards, and a lone [ is an invalid pattern
             # that throws. Searching for "[lab" must mean those characters.
             $pattern = '*' + [System.Management.Automation.WildcardPattern]::Escape($filter) + '*'
-            $profiles = @($profiles | Where-Object {
-                $target = Get-PSTermProfileTarget -Profile $_
-                ($_.name -like $pattern) -or ($target -like $pattern) -or ($_.folder -like $pattern)
+            # A plain loop, and the address only when the name and folder do not match: this runs for
+            # every connection at every search.
+            $profiles = @(foreach ($p in $profiles) {
+                if ($p.name -like $pattern -or $p.folder -like $pattern -or (Get-PSTermProfileTarget -Profile $p) -like $pattern) { $p }
             })
         }
 
@@ -120,7 +176,7 @@ function Update-PSTermTree {
             $node = $collection.Add($text)
             $node.Tag = "p:$($profile.id)"
             $node.ToolTipText = "$($profile.type): $target"
-            $cloud = Get-PSTermCloudSummary -Profile $profile
+            $cloud = $(if ($profile.PSObject.Properties['cloud']) { Get-PSTermCloudSummary -Profile $profile })
             if ($cloud) {
                 $node.ToolTipText += "`n$cloud"
                 $tree.RowTips[[string]$node.Tag] = [string]$node.ToolTipText
@@ -129,10 +185,9 @@ function Update-PSTermTree {
         }
 
         # Pinned connections come first.
-        $pinned = @(@($State.Store.pinned) | ForEach-Object {
-            $id = $_
-            $profiles | Where-Object { $_.id -eq $id }
-        } | Where-Object { $_ })
+        $byId = @{}
+        if ($tree.PinnedIds.Count -gt 0) { foreach ($p in $profiles) { if ($tree.PinnedIds.Contains([string]$p.id)) { $byId[[string]$p.id] = $p } } }
+        $pinned = @(foreach ($id in @($State.Store.pinned)) { if ($byId.ContainsKey([string]$id)) { $byId[[string]$id] } })
         if ($pinned.Count -gt 0) {
             $section = $tree.Nodes.Add('Pinned')
             $section.Tag = 'pin:'
@@ -210,6 +265,12 @@ function Update-PSTermTree {
             }
         }
         & $addLevel $tree.Nodes ''
+
+        # An empty panel reads as "broken"; say that the search found nothing.
+        if ($pattern -and $tree.Nodes.Count -eq 0) {
+            $node = $tree.Nodes.Add('Nothing matches. Esc clears the search.')
+            $node.Tag = 'none:'
+        }
 
         # Open everything the operator has not folded.
         $expand = {
@@ -671,7 +732,7 @@ function Show-PSTermTreeContext {
 
             [void](Add-PSTermMenuItem $menu 'Connect' { Connect-PSTermProfileById -State $State -Id $id }.GetNewClosure() 'Open this connection in a new tab.')
             if ($profile.type -in @('SSH', 'Telnet')) { Add-PSTermConnectAsMenu -Menu $menu -State $State -Profile $profile }
-            [void](Add-PSTermMenuItem $menu 'Edit...' { Invoke-PSTermEditSelected -State $State -ProfileId $id }.GetNewClosure() 'Change this connection''s settings.')
+            (Add-PSTermMenuItem $menu 'Edit...' { Invoke-PSTermEditSelected -State $State -ProfileId $id }.GetNewClosure() 'Change this connection''s settings.').ShortcutKeyDisplayString = 'F2'
             [void](Add-PSTermMenuItem $menu 'Duplicate' { Invoke-PSTermDuplicateProfile -State $State -Id $id }.GetNewClosure() 'Make a copy of this connection (without its password).')
             if ($profile.type -in @('SSH', 'Telnet')) {
                 $one = $profile
@@ -699,7 +760,7 @@ function Show-PSTermTreeContext {
 
             [void]$menu.Items.Add('-')
             [void](Add-PSTermMenuItem $menu 'Export...' { Invoke-PSTermExportSessions -State $State -Scope Profile -Target $id }.GetNewClosure() 'Save this connection to a file you can share. The password is not included.')
-            [void](Add-PSTermMenuItem $menu 'Delete' { Invoke-PSTermDeleteProfile -State $State -Id $id }.GetNewClosure() 'Delete this connection and its saved password.')
+            (Add-PSTermMenuItem $menu 'Delete' { Invoke-PSTermDeleteProfile -State $State -Id $id }.GetNewClosure() 'Delete this connection and its saved password.').ShortcutKeyDisplayString = 'Del'
         }
         'f' {
             $path = $info.Value
@@ -837,13 +898,13 @@ function Invoke-PSTermDeleteFolder {
     $inside = @(@($State.Store.profiles) | Where-Object { $_.folder -eq $Path -or (Test-PSTermPathBelow -Path ([string]$_.folder) -Parent $Path) })
     $contents = $false
     if ($inside.Count -gt 0) {
-        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Delete folder' -Buttons YesNo -Level Warning `
-            -Message "'$Path' holds $($inside.Count) connection(s).`r`n`r`nYes: delete the folder AND its connections.`r`nNo: leave everything as it is."
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Delete folder' -Buttons YesNo -YesText 'Delete all' -NoText 'Keep' -Level Warning `
+            -Message "'$Path' holds $($inside.Count) connection(s).`r`n`r`nDelete the folder AND its connections?"
         if ($answer -ne 'Yes') { return }
         $contents = $true
     }
     else {
-        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Delete folder' -Buttons YesNo -Level Warning -Message "Delete the empty folder '$Path'?"
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Delete folder' -Buttons YesNo -YesText 'Delete' -NoText 'Keep' -Level Warning -Message "Delete the empty folder '$Path'?"
         if ($answer -ne 'Yes') { return }
     }
 

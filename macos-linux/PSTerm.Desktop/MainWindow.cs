@@ -206,6 +206,7 @@ public sealed class MainWindow : Window
     private readonly Border _findBar = new() { IsVisible = false };
     private readonly TextBox _findBox = new() { PlaceholderText = "Find in scrollback", Classes = { "chrome" } };
     private readonly CheckBox _findCase = new() { Content = "Match case", VerticalAlignment = VerticalAlignment.Center };
+    private readonly CheckBox _findRegex = new() { Content = "Regex", VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _findResult = new() { VerticalAlignment = VerticalAlignment.Center, MinWidth = 120 };
     private TerminalTab? _findTab;
     private int _findAbs, _findCol;
@@ -480,6 +481,8 @@ public sealed class MainWindow : Window
         close.Click += (_, _) => HideFind();
         _findBox.TextChanged += (_, _) => { _findTab = null; FindNext(true); };
         _findCase.IsCheckedChanged += (_, _) => { _findTab = null; FindNext(true); };
+        _findRegex.IsCheckedChanged += (_, _) => { _findTab = null; FindNext(true); };
+        ToolTip.SetTip(_findRegex, "The text is a regular expression.");
         _findBox.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter) { e.Handled = true; FindNext(!e.KeyModifiers.HasFlag(KeyModifiers.Shift)); }
@@ -490,6 +493,7 @@ public sealed class MainWindow : Window
         panel.Children.Add(older);
         panel.Children.Add(newer);
         panel.Children.Add(_findCase);
+        panel.Children.Add(_findRegex);
         panel.Children.Add(_findResult);
         var dock = new DockPanel();
         DockPanel.SetDock(close, Dock.Right);
@@ -530,19 +534,20 @@ public sealed class MainWindow : Window
             _findAbs = older ? tab.View.TotalLines : -1;
             _findCol = older ? int.MaxValue : -1;
         }
-        var hit = tab.View.FindText(needle, _findAbs, _findCol, older, _findCase.IsChecked == true);
+        var hit = tab.View.FindText(needle, _findAbs, _findCol, older, _findCase.IsChecked == true, _findRegex.IsChecked == true);
         var t = ChromeTheme.Current;
-        if (hit is { } h)
+        if (hit.Count > 0)
         {
-            _findAbs = h.Abs;
-            _findCol = h.Col;
-            tab.View.ShowMatch(h.Abs, h.Col, h.EndCol);
-            _findResult.Text = "Line " + (h.Abs + 1) + " of " + tab.View.TotalLines;
+            _findAbs = hit.Match.StartAbs;
+            _findCol = hit.Match.StartCol;
+            tab.View.ShowMatch(hit.Match);
+            _findResult.Text = hit.Position + " of " + hit.Count;
             _findResult.Foreground = new SolidColorBrush(t.TextMuted);
         }
         else
         {
-            _findResult.Text = "No match.";
+            tab.View.ClearSelection();
+            _findResult.Text = hit.Error ?? "No match.";
             _findResult.Foreground = new SolidColorBrush(t.Warning);
         }
     }

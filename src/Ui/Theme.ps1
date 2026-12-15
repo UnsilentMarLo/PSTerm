@@ -386,6 +386,7 @@ function Set-PSTermFormTheme {
             $Control.FlatAppearance.MouseOverBackColor = $Theme.FieldHover
             $Control.FlatAppearance.MouseDownBackColor = $Theme.Selection
             $Control.UseVisualStyleBackColor = $false
+            [PSTerm.Render.DisabledButtons]::Attach($Control, (New-PSTermControlTheme -Theme $Theme))
         }
         ($Control -is [System.Windows.Forms.CheckBox]) {
             $Control.BackColor = [System.Drawing.Color]::Transparent
@@ -637,23 +638,64 @@ function New-PSTermMenu {
 
     # The system draws a menu item's tooltip itself, in white. Show the application's own
     # tip instead, beside the pointer like every other tip.
-    $menu.ShowItemToolTips = $false
     $tip = New-Object PSTerm.Render.ThemedToolTip
     $tip.Apply((New-PSTermControlTheme -Theme $Theme))
-    $menu.Add_ItemAdded({
+    Set-PSTermMenuTips -Menu $menu -Tip $tip
+    $menu.Add_Disposed({ $tip.Dispose() }.GetNewClosure())
+    $menu
+}
+
+function Set-PSTermMenuTips {
+    <#
+    .SYNOPSIS
+        Theme-coloured tips for the entries of a menu or submenu, also for greyed ones: that is where
+        an entry says why it cannot be used.
+    #>
+    param([Parameter(Mandatory)]$Menu, [Parameter(Mandatory)]$Tip)
+
+    $Menu.ShowItemToolTips = $false
+    $Menu.Add_ItemAdded({
         param($sender, $e)
         # Local copies: a closure made here keeps this scope's variables, not the enclosing one's.
         $ownerMenu = $sender
-        $ownerTip = $tip
+        $ownerTip = $Tip
         $e.Item.Add_MouseEnter({
             param($item, $args2)
             if ($item.Enabled -and $item.ToolTipText) { $ownerTip.ShowAt($ownerMenu, $item.ToolTipText, [System.Drawing.Point]::Empty) }
         }.GetNewClosure())
         $e.Item.Add_MouseLeave({ $ownerTip.Hide($ownerMenu) }.GetNewClosure())
     }.GetNewClosure())
-    $menu.Add_Closed({ $tip.Hide($menu) }.GetNewClosure())
-    $menu.Add_Disposed({ $tip.Dispose() }.GetNewClosure())
-    $menu
+
+    # A greyed entry raises no events at all, so while the menu is open the pointer is looked up.
+    $over = @{ Item = $null }
+    $watch = New-Object System.Windows.Forms.Timer
+    $watch.Interval = 150
+    $watch.Add_Tick({ Update-PSTermGreyedTip -Menu $Menu -Tip $Tip -Over $over -Point ($Menu.PointToClient([System.Windows.Forms.Cursor]::Position)) }.GetNewClosure())
+    $Menu.Add_Opened({ $watch.Start() }.GetNewClosure())
+    $Menu.Add_Closed({ param($sender, $e) $watch.Stop(); $over.Item = $null; $Tip.Hide($sender) }.GetNewClosure())
+    $Menu.Add_Disposed({ $watch.Dispose() }.GetNewClosure())
+}
+
+function Update-PSTermGreyedTip {
+    <# Show the reason of the greyed entry under the pointer, once, and take it away when the pointer moves on. #>
+    param([Parameter(Mandatory)]$Menu, [Parameter(Mandatory)]$Tip, [Parameter(Mandatory)][hashtable]$Over, [Parameter(Mandatory)][System.Drawing.Point]$Point)
+    $item = $(if ($Menu.ClientRectangle.Contains($Point)) { $Menu.GetItemAt($Point) })
+    if ($item -and -not $item.Enabled -and $item.ToolTipText) {
+        if (-not [object]::ReferenceEquals($Over.Item, $item)) { $Over.Item = $item; $Tip.ShowAt($Menu, $item.ToolTipText, [System.Drawing.Point]::Empty) }
+    }
+    elseif ($Over.Item) { $Over.Item = $null; $Tip.Hide($Menu) }
+}
+
+function Set-PSTermSubMenu {
+    <# A submenu of a themed menu: the same colours and tips. Call before adding its entries. #>
+    param([Parameter(Mandatory)]$Menu, [Parameter(Mandatory)]$Item, [Parameter(Mandatory)]$Theme)
+    $Item.DropDown.Renderer = $Menu.Renderer
+    $Item.DropDown.BackColor = $Theme.Surface
+    $Item.DropDown.ForeColor = $Theme.Text
+    $tip = New-Object PSTerm.Render.ThemedToolTip
+    $tip.Apply((New-PSTermControlTheme -Theme $Theme))
+    Set-PSTermMenuTips -Menu $Item.DropDown -Tip $tip
+    $Menu.Add_Disposed({ $tip.Dispose() }.GetNewClosure())
 }
 
 function Show-PSTermMessage {
@@ -674,7 +716,10 @@ function Show-PSTermMessage {
         [Parameter(Mandatory)][string]$Message,
         [ValidateSet('OK', 'YesNo')][string]$Buttons = 'OK',
         [ValidateSet('Info', 'Warning', 'Danger')][string]$Level = 'Info',
-        [switch]$Monospace
+        [switch]$Monospace,
+        # What the two buttons of a YesNo question say; the answer is still 'Yes' or 'No'.
+        [string]$YesText = 'Yes',
+        [string]$NoText = 'No'
     )
 
     $scale = [PSTerm.Render.NativeTheme]::GetScale([PSTerm.Render.NativeTheme]::GetUiFont())
@@ -764,12 +809,12 @@ function Show-PSTermMessage {
 
     if ($Buttons -eq 'YesNo') {
         $no = New-Object System.Windows.Forms.Button
-        $no.Text = 'No'; $no.DialogResult = 'No'
-        $no.Width = [int](96 * $scale); $no.Height = $rowHeight
+        $no.Text = $NoText; $no.DialogResult = 'No'
+        $no.Width = [Math]::Max([int](96 * $scale), [System.Windows.Forms.TextRenderer]::MeasureText($NoText, $dialog.Font).Width + [int](28 * $scale)); $no.Height = $rowHeight
 
         $yes = New-Object System.Windows.Forms.Button
-        $yes.Text = 'Yes'; $yes.DialogResult = 'Yes'
-        $yes.Width = [int](96 * $scale); $yes.Height = $rowHeight
+        $yes.Text = $YesText; $yes.DialogResult = 'Yes'
+        $yes.Width = [Math]::Max([int](96 * $scale), [System.Windows.Forms.TextRenderer]::MeasureText($YesText, $dialog.Font).Width + [int](28 * $scale)); $yes.Height = $rowHeight
 
         $flow.Controls.AddRange(@($no, $yes))
         $dialog.AcceptButton = $yes

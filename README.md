@@ -69,7 +69,7 @@ put on a share or a USB stick.
 | | |
 |---|---|
 | **SSH** | Runs the OpenSSH client that ships with Windows inside a pseudo-console. Public key and agent authentication, certificates, `ProxyJump` bastions, `~/.ssh/config`, and every cipher OpenSSH supports. Legacy key exchange and ciphers for older equipment are a per-profile switch. When ssh finds nothing in common with a device ("no matching key exchange method / host key type / cipher / MAC found"), PSTerm shows what the device offers and which of those this ssh can still speak, and on your yes adds exactly those (and nothing else) to that connection and tries again. |
-| **Serial** | Any baud rate, data bits, parity, stop bits and flow control. DTR/RTS control, break signal, modem status lines, and automatic recovery when a USB console adapter is unplugged and put back. |
+| **Serial** | Any baud rate, data bits, parity, stop bits and flow control. The status bar shows the speed and the CTS, DSR and CD lines; *Serial line* in the terminal or tab menu changes the speed or switches DTR and RTS without reconnecting. Break signal, and automatic recovery when a USB console adapter is unplugged and put back. |
 | **Telnet** | Proper RFC 854/856/857/858/1073/1091 negotiation: SGA, ECHO, binary mode, terminal type and window size. |
 | **Local** | `cmd`, PowerShell, WSL or any console program in a tab. |
 
@@ -82,8 +82,21 @@ put on a share or a USB stick.
   join exactly at any font size or display scaling.
 - 16, 256 and 24-bit colour; bold, faint, italic, underline, inverse, strike.
 - UTF-8, Latin-1, ASCII or the OEM code page, decoded across read boundaries.
-- Scrollback with search, block and rectangular selection, copy-on-select,
-  bracketed paste, mouse reporting.
+- Scrollback that is wrapped again when the window gets narrower or wider, block and rectangular
+  selection, copy-on-select, bracketed paste, mouse reporting. Selected text is marked wherever
+  else it is on screen.
+- **Find** (`Ctrl+Shift+F`): a bar over the terminal that searches as you type, counts the matches,
+  and can match case or take a regular expression. A match that runs over a wrapped line is found too.
+- **Command by command**: `Ctrl+Shift+Up` and `Down` jump from one typed command to the next,
+  and the terminal's right-click menu copies one command's output and says when it was entered.
+  Devices cannot mark their prompts, so PSTerm recognises them from the lines Enter was pressed on.
+- **Keeping output**: *Save scrollback...*, *Start logging...* and *Open log file* in the terminal
+  and tab menus work on a tab that is already open. *Show line times* puts the arrival time at the
+  right end of lines that leave room.
+- **Tell me when** (tab menu): a tab says once, with a sound and a flashing taskbar button, when it
+  has gone quiet for 10 seconds or has printed a text you name.
+- `Ctrl`+click opens a web address on screen (`http` and `https` only). The bell marks the tab
+  and flashes the taskbar.
 - One key map with the switches equipment actually disagrees about exposed as
   settings — including **Backspace sends BS or DEL**, the fix for the classic
   "my backspace prints `^H` on this box".
@@ -223,9 +236,11 @@ put on a share or a USB stick.
   ciphers, MACs), other `ssh_config` options one per line, and a remote command, for one connection or a whole
   folder. Options that run a program on this PC (`ProxyCommand` and the like) are refused, and so is a list
   ssh would not understand. The page also shows which `ssh.exe` is in use and its version.
+- **Port forwarding** (connection editor, *Forwarding*): local, remote and dynamic (SOCKS)
+  forwards, one per line. Those from `~/.ssh/config` come along when it is imported.
 - **Reconnect automatically** (SSH and Telnet, per connection): when the connection
   drops - a reload, a flapping link - it is opened again in the same tab after 10 s,
-  up to five times, with the scrollback kept. It never tries again after the device
+  and then less often for about ten minutes (long enough for a switch to reload), with the scrollback kept. It never tries again after the device
   refused the login (that is how an account gets locked), after you typed `exit` or
   `logout`, after a normal end, or when the very first connection failed.
 - **Snippets** (toolbar): named blocks of commands with `{{variables}}` that you are
@@ -283,7 +298,7 @@ paste in the middle of a line. Other sessions (a Linux shell) get the paste at o
 
 *Plugins...* in the menu opens a window that runs a small script against many devices at
 once and shows what comes back as a table you can sort and save as CSV. Pick a plugin, fill in
-its form, pick devices (a click on a folder name picks all listed under it), and Run. Nine ship with PSTerm,
+its form, pick devices (a click on a folder name picks all listed under it), and Run. Eleven ship with PSTerm,
 all read-only:
 
 | Plugin | What it gives you |
@@ -297,6 +312,7 @@ all read-only:
 | Config backup | the running configuration of each device as a dated file, with what changed since the last copy (compared by block: a `no shutdown` is named after the interface it is under, noise like clock stamps is ignored); secrets can be masked. *Compare backups...* (main menu) shows what changed between any two saved copies of a device |
 | Find an endpoint | where a MAC address, an IP address or a port description is, from the MAC and ARP tables, with uplinks told apart |
 | Config drift | the running configuration of each device right now against its newest saved copy (the ones Config backup writes): *same* or *drifted*, with the lines added and removed and the block each is in, or *no backup*; secrets are masked on both sides, nothing is saved |
+| Change check | run it before a change and again after it: ports, VLANs, port channels, neighbours and routing (or the commands you give) that are different, named per port or neighbour where a template reads the output; uptimes, ages and counters are ignored |
 | Compliance check | the running configuration against a list of rules (HTTP server off, no default SNMP communities, ...) that you can extend |
 
 The window is opened by the **Plugins** button on the toolbar (or the menu). Its device list holds
@@ -399,6 +415,11 @@ pseudo-console they run in changes control bytes, so use `scp` there. Checked ag
 XON/XOFF flow control is refused, because the driver would swallow bytes of the file; serial
 transfers themselves have not been tried on a real cable yet.
 
+*Transfer > Copy a file to the device with SCP...* is the way for an SSH connection to a Cisco IOS or
+IOS XE device: PSTerm checks the free space and that the SCP server is on, copies with the Windows
+`scp`, and compares the MD5 sum the device calculates with the file's. A file that is already there
+with the same sum is not sent again. PSTerm has no TFTP server.
+
 **Accessibility**
 
 The toolbar, the tab strip and the terminal are painted by PSTerm, so a screen reader would see
@@ -453,6 +474,10 @@ the above are present.
 | `Ctrl+Shift+R` | Reconnect tab |
 | `Ctrl+Shift+L` | Clear scrollback |
 | `Ctrl+Shift+F` | Find in scrollback |
+| `Ctrl+Shift+Up` / `Ctrl+Shift+Down` | Previous / next command in the scrollback |
+| `Ctrl` + click | Open the web address under the mouse |
+| `F2` | Edit the selected connection or rename the folder |
+| `Ctrl+Shift+S` | Search the session list (`Enter` opens the first hit, `Down` goes into the list, `Esc` clears) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+Shift+1`…`9` | Go to tab |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy and paste |
@@ -472,6 +497,8 @@ including the escape sequence that ends a bracketed paste, are stripped from pas
 text. A paste that contains a command that can take the device out of service
 (`reload`, `write erase`, `delete`, `no vlan`, a `shutdown` on a management interface,
 ...) asks, and says which lines, even with that setting off.
+So does a paste with characters that are not what they look like - curly quotes, long dashes,
+non-breaking or invisible spaces from a document or a chat - even if it is a single line.
 
 ---
 
@@ -518,8 +545,7 @@ folder).
 **Your files elsewhere**: *Profile folder* under *Menu > Settings* keeps connections, credentials, settings, snippets and
 highlight rules in a folder of your choice (another drive, OneDrive, a share), copying them there if you like.
 The choice is written to `profile-location.txt` beside PSTerm; delete that file to go back. Update notices
-and plugin approvals stay with the program. When several PCs share a folder, close PSTerm on one before you
-change connections on another: a running PSTerm saves its own list over the file.
+and plugin approvals stay with the program. Several PCs can use one folder at the same time, see above.
 
 A saved password lives only in the encrypted store (`Profiles\credentials.dat`), never in
 `profiles.json`. Do not put a password in a profile's auto-input lines - that file is
@@ -558,7 +584,7 @@ src/Core/           C#, compiled at runtime - the entire data path
   Interop/          pseudo-console P/Invoke
   Io/               session logging
 src/Ui/             PowerShell: window, dialogs, theme
-tests/              three suites, no test framework required
+tests/              the test suites, no test framework required
 build/              packaging and optional code signing
 ```
 

@@ -18,7 +18,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="$(CoreSrc)**/*.cs" Exclude="$(CoreSrc)Render/**;$(CoreSrc)Interop/**;$(CoreSrc)Backends/ConPtyBackend.cs;$(CoreSrc)Automation/HostKeyProbe.cs" />
+    <Compile Include="$(CoreSrc)**/*.cs" Exclude="$(CoreSrc)Render/**;$(CoreSrc)Interop/**;$(CoreSrc)Backends/ConPtyBackend.cs;$(CoreSrc)Automation/HostKeyProbe.cs;$(CoreSrc)Automation/ScpUpload.cs" />
     <!-- Colour resolution only: System.Drawing.Color is part of every .NET, unlike the rest of System.Drawing. -->
     <Compile Include="$(CoreSrc)Render/Palette.cs" />
     <!-- Keyword highlighting: regular expressions and colours, nothing Windows-only. -->

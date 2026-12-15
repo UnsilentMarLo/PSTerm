@@ -67,14 +67,6 @@ function Add-PSTermField {
     if ($Label -and $Control.Tag -is [System.Windows.Forms.TextBox] -and -not $Control.Tag.AccessibleName) { $Control.Tag.AccessibleName = ($Label -replace '[:&]', '').Trim() }
     $Control.Dock = 'Fill'
     $Control.Margin = New-Object System.Windows.Forms.Padding(3)
-    # A combo box will not take an arbitrary height, so the row is matched to it
-    # rather than the other way round.
-    if ($Control -is [PSTerm.Render.ThemedComboBox]) {
-        # The control has no parent yet, so its own Font is still the framework default; the height comes from the UI font it will get.
-        $uiFont = New-PSTermFont
-        $Control.ItemHeight = [int]($uiFont.Height * 1.25)
-        $uiFont.Dispose()
-    }
     $Grid.Controls.Add($Control, 1, $row)
 
     if ($Tips -and $Tip) {
@@ -139,7 +131,6 @@ function New-PSTermPickRow {
     $panel.RowCount = 1
     $panel.Margin = New-Object System.Windows.Forms.Padding(0)
     if ($Control -is [PSTerm.Render.ThemedComboBox]) {
-        $Control.ItemHeight = [int]($font.Height * 1.25)
         $height = $Control.ItemHeight + 6
     }
     else {
@@ -178,6 +169,12 @@ function New-PSTermComboField {
     param([string[]]$Items, [string]$Value = '', [switch]$Editable)
     $c = New-Object PSTerm.Render.ThemedComboBox
     $c.DropDownStyle = if ($Editable) { 'DropDown' } else { 'DropDownList' }
+    # As tall as a text box in the same font (a combo box is its item height and 6 pixels of frame).
+    $probe = New-Object System.Windows.Forms.TextBox
+    $probe.BorderStyle = 'FixedSingle'
+    $probe.Font = New-PSTermFont
+    $c.ItemHeight = $probe.PreferredHeight - 6
+    $probe.Font.Dispose(); $probe.Dispose()
     foreach ($item in $Items) { [void]$c.Items.Add($item) }
     if ($Value -and $c.Items.Contains($Value)) { $c.SelectedItem = $Value }
     elseif ($Editable) { $c.Text = [string]$Value }
@@ -576,7 +573,7 @@ function Invoke-PSTermEditProfile {
     $sshCompress = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Enable compression' ([bool]$Profile.ssh.compression)) $theme -Tip 'Compress the connection. Helps on slow links, costs CPU on fast ones.'
     $sshLegacy   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Allow legacy ciphers and key exchange (older equipment)' ([bool]$Profile.ssh.allowLegacyAlgorithms)) $theme -Tip 'Older switches only offer algorithms that current OpenSSH disables. Turn this on for such a device. The SSH advanced page allows exactly the algorithms one device needs, which is safer than this blanket list.'
 
-    $sshReconnect = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, up to five times. It does not try again after a refused login or after you log out.'
+    $sshReconnect = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, then less often, for about ten minutes. It does not try again after a refused login or after you log out.'
 
     $telnetGrid = New-PSTermFieldGrid
     $telnetHost = Add-PSTermField $telnetGrid 'Host' (New-PSTermTextField $Profile.telnet.host) $theme -Tip 'The device''s IP address or host name.'
@@ -592,7 +589,7 @@ function Invoke-PSTermEditProfile {
     $telnetBin  = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Request 8-bit binary mode (needed for UTF-8)' ([bool]$Profile.telnet.binary)) $theme -Tip 'Ask for 8-bit clean transmission, needed for anything outside plain ASCII.'
     $telnetKeep = Add-PSTermField $telnetGrid 'Keep-alive (s)' (New-PSTermTextField $Profile.telnet.keepAliveSeconds) $theme -Tip 'Send a no-op this often to hold idle sessions open. 0 turns it off.'
 
-    $telnetReconnect = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, up to five times. It does not try again after a refused login or after you log out.'
+    $telnetReconnect = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, then less often, for about ten minutes. It does not try again after a refused login or after you log out.'
 
     $serialGrid = New-PSTermFieldGrid
     $serialPorts = @($script:PSTermAutoPortText) + @([PSTerm.Backends.SerialBackend]::GetPortNames())
@@ -644,6 +641,32 @@ function Invoke-PSTermEditProfile {
     $advNotSsh = New-PSTermLabel -Text 'These settings are for SSH connections. Set the type to SSH on the Connection page to use them.' -Theme $theme
     $advNotSsh.ForeColor = $theme.TextMuted
     $advNotSsh.MaximumSize = New-Object System.Drawing.Size([int](500 * $scale), 0)
+
+    # ---- port forwarding ----------------------------------------------------
+    $fwdGrid = New-PSTermFieldGrid
+    $fwdBoxes = @{}
+    foreach ($entry in @(
+            @('localForwards', 'Local ports', 'A port on this PC that leads to something the device can reach, one per line: port:host:port. 8443:10.0.0.5:443 makes https://localhost:8443 open the page of 10.0.0.5.'),
+            @('remoteForwards', 'Remote ports', 'A port on the device that leads back to something this PC can reach, one per line: port:host:port. The SSH server has to allow it.'),
+            @('dynamicForwards', 'SOCKS proxy', 'A port on this PC that works as a SOCKS proxy through the device, for example 1080. Set it in the browser to reach the network behind the device.'))) {
+        $box = New-Object System.Windows.Forms.TextBox
+        $box.Multiline = $true
+        $box.ScrollBars = 'None'
+        $box.AcceptsReturn = $true
+        $box.WordWrap = $false
+        $box.Height = [int]($(if ($entry[0] -eq 'dynamicForwards') { 40 } else { 90 }) * $scale)
+        $box.Text = (@($(if ($Profile.ssh.PSObject.Properties[$entry[0]]) { $Profile.ssh.($entry[0]) }) | Where-Object { $_ }) -join "`r`n")
+        [void](Add-PSTermField $fwdGrid $entry[1] $box $theme -Tip $entry[2])
+        $box.AccessibleName = $entry[1]
+        $fwdBoxes[$entry[0]] = $box
+    }
+    $fwdHint = New-PSTermLabel -Text ("The forwardings are open while the connection's tab is connected. Plugins and rollouts do not open them.`r`n`r`n" +
+        "Without an address in front, a port is reachable from this PC only. If a port is already in use, ssh says so in the terminal and the session works without it.") -Theme $theme
+    $fwdHint.ForeColor = $theme.TextMuted
+    $fwdHint.MaximumSize = New-Object System.Drawing.Size([int](500 * $scale), 0)
+    $fwdNotSsh = New-PSTermLabel -Text 'Port forwarding is part of SSH. Set the type to SSH on the Connection page to use it.' -Theme $theme
+    $fwdNotSsh.ForeColor = $theme.TextMuted
+    $fwdNotSsh.MaximumSize = New-Object System.Drawing.Size([int](500 * $scale), 0)
 
     # ---- terminal ------------------------------------------------------
     $termGrid = New-PSTermFieldGrid
@@ -765,6 +788,7 @@ function Invoke-PSTermEditProfile {
     $dialogPages = @(
         @{ Title = 'Connection'; Page = (New-PSTermDialogPage @($marksHint, $general, $sshGrid, $telnetGrid, $serialGrid, $shellGrid)) }
         @{ Title = 'SSH advanced'; Page = (New-PSTermDialogPage @($advNotSsh, $advGrid, $advHint)) }
+        @{ Title = 'Forwarding';   Page = (New-PSTermDialogPage @($fwdNotSsh, $fwdGrid, $fwdHint)) }
         @{ Title = 'Terminal';   Page = (New-PSTermDialogPage @($termGrid, $backspaceHint)) }
         @{ Title = 'Logging';    Page = (New-PSTermDialogPage @($logGrid, $logHint)) }
         @{ Title = 'Automation'; Page = (New-PSTermDialogPage @($autoGrid, $autoHint, $enableGrid)) }
@@ -845,6 +869,9 @@ function Invoke-PSTermEditProfile {
         $advGrid.Visible    = ($selected -eq 'SSH')
         $advHint.Visible    = ($selected -eq 'SSH')
         $advNotSsh.Visible  = ($selected -ne 'SSH')
+        $fwdGrid.Visible    = ($selected -eq 'SSH')
+        $fwdHint.Visible    = ($selected -eq 'SSH')
+        $fwdNotSsh.Visible  = ($selected -ne 'SSH')
     }.GetNewClosure()
     $typeBox.Add_SelectedIndexChanged($updateVisibility)
     & $updateVisibility
@@ -948,7 +975,34 @@ function Invoke-PSTermEditProfile {
                 return
             }
         }
-        if ([string]$typeBox.SelectedItem -ne 'SSH') { return }
+        # Nothing is saved that cannot work, and nothing typed is quietly replaced by a default.
+        $kind = [string]$typeBox.SelectedItem
+        $wrong = $null
+        $address = switch ($kind) { 'SSH' { $sshHost } 'Telnet' { $telnetHost } default { $null } }
+        $port = switch ($kind) { 'SSH' { $sshPort } 'Telnet' { $telnetPort } default { $null } }
+        [double]$points = 0
+        if ($isNew -and -not $FolderMode -and $address -and -not $address.Text.Trim()) {
+            $wrong = @(0, $address, "Enter the device's address or host name in Host.")
+        }
+        elseif ($port -and $port.Text.Trim() -and -not ($port.Text.Trim() -match '^\d{1,5}$' -and [int]$port.Text.Trim() -ge 1 -and [int]$port.Text.Trim() -le 65535)) {
+            $wrong = @(0, $port, 'Port: a number from 1 to 65535.')
+        }
+        elseif ($kind -eq 'Serial' -and $serialBaud.Text.Trim() -and $serialBaud.Text.Trim() -notmatch '^\d{2,7}$') {
+            $wrong = @(0, $serialBaud, 'Baud rate: a number, for example 9600.')
+        }
+        elseif ($termFontSize.Text.Trim() -and -not ([double]::TryParse(($termFontSize.Text.Trim() -replace ',', '.'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$points) -and $points -gt 4 -and $points -le 72)) {
+            $wrong = @(2, $termFontSize, 'Font size: points, from 5 to 72.')
+        }
+        if ($wrong) {
+            $e.Cancel = $true
+            $sender.DialogResult = [System.Windows.Forms.DialogResult]::None
+            $pageStrip.SelectedIndex = [int]$wrong[0]
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Connection' -Level Warning -Message $wrong[2])
+            $wrong[1].Focus() | Out-Null
+            return
+        }
+
+        if ($kind -ne 'SSH') { return }
         $problem = ''
         foreach ($pair in @(@('KexAlgorithms', $advKex), @('HostKeyAlgorithms', $advHostKey), @('PubkeyAcceptedAlgorithms', $advPubkey), @('Ciphers', $advCiphers), @('MACs', $advMacs))) {
             $text = $pair[1].Text.Trim()
@@ -967,6 +1021,20 @@ function Invoke-PSTermEditProfile {
             $sender.DialogResult = [System.Windows.Forms.DialogResult]::None
             $pageStrip.SelectedIndex = 1
             [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'SSH advanced' -Level Warning -Message $problem)
+            return
+        }
+        foreach ($name in 'localForwards', 'remoteForwards', 'dynamicForwards') {
+            foreach ($line in @($fwdBoxes[$name].Text -split "`r?`n" | Where-Object { $_.Trim() })) {
+                $spec = ''
+                $why = [PSTerm.Backends.SshArguments]::CheckForward($line, ($name -eq 'dynamicForwards'), [ref]$spec)
+                if ($why -and -not $problem) { $problem = "$($fwdBoxes[$name].AccessibleName): $why" }
+            }
+        }
+        if ($problem) {
+            $e.Cancel = $true
+            $sender.DialogResult = [System.Windows.Forms.DialogResult]::None
+            $pageStrip.SelectedIndex = 2
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Forwarding' -Level Warning -Message $problem)
         }
     }.GetNewClosure())
 
@@ -1034,6 +1102,11 @@ function Invoke-PSTermEditProfile {
     $Profile.ssh.compression = $sshCompress.Checked
     $Profile.ssh.allowLegacyAlgorithms = $sshLegacy.Checked
     $Profile.ssh.remoteCommand = $advCommand.Text.Trim()
+    foreach ($name in 'localForwards', 'remoteForwards', 'dynamicForwards') {
+        $lines = @($fwdBoxes[$name].Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($Profile.ssh.PSObject.Properties[$name]) { $Profile.ssh.$name = $lines }
+        else { $Profile.ssh | Add-Member -NotePropertyName $name -NotePropertyValue $lines }
+    }
     $Profile.ssh.extraOptions = @(Join-PSTermSshOptions -Other @($advOther.Text -split "`r?`n") -Algorithms @{
         KexAlgorithms = $advKex.Text; HostKeyAlgorithms = $advHostKey.Text; PubkeyAcceptedAlgorithms = $advPubkey.Text; Ciphers = $advCiphers.Text; MACs = $advMacs.Text })
 
@@ -1194,7 +1267,7 @@ function Invoke-PSTermDeleteProfile {
     if (-not $profile) { return }
 
     $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
-        -Title 'Delete connection' -Buttons YesNo -Level Warning `
+        -Title 'Delete connection' -Buttons YesNo -YesText 'Delete' -NoText 'Keep' -Level Warning `
         -Message "Delete '$($profile.name)'?"
     if ($answer -ne 'Yes') { return }
 
@@ -1236,6 +1309,16 @@ function Show-PSTermCommandPalette {
     $keyOf = { param($action, $fallback) $text = Get-PSTermKeyText -Settings $keySettings -Action $action; $(if ($text) { $text } else { $fallback }) }
     Add-Command 'New connection...'      'Create a saved profile'      { Invoke-PSTermNewConnection -State $State }.GetNewClosure()
     Add-Command 'New folder...'          'Group connections'           { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure()
+    Add-Command 'Edit the connection of this tab...' 'Or of the one selected in the list' {
+        $t = Get-PSTermActiveTab -State $State
+        $saved = $(if ($t -and -not $t.Temp) { Get-PSTermProfileById -Store $State.Store -Id ([string]$t.Profile.id) })
+        if ($saved) { [void](Invoke-PSTermEditProfile -State $State -Profile $saved) } else { Invoke-PSTermEditSelected -State $State }
+    }.GetNewClosure()
+    Add-Command 'Duplicate tab'          (& $keyOf 'duplicate' 'A second session to the same device') { $t = Get-PSTermActiveTab -State $State; if ($t) { [void](New-PSTermSessionTab -State $State -Profile $t.Profile -Temporary:([bool]$t.Temp)) } }.GetNewClosure()
+    Add-Command 'Rename tab...'          'Only the title of this tab'    { $t = Get-PSTermActiveTab -State $State; if ($t) { Invoke-PSTermRenameTab -State $State -Tab $t } }.GetNewClosure()
+    Add-Command 'Broadcast...'           'Send lines to several tabs'    { Show-PSTermBroadcastDialog -State $State }.GetNewClosure()
+    Add-Command 'Snippets...'            'Saved commands'                { Show-PSTermSnippetMenu -State $State -Location ([System.Windows.Forms.Cursor]::Position) }.GetNewClosure()
+    Add-Command 'Rollout...'             'Change many devices step by step' { Show-PSTermRolloutDialog -State $State }.GetNewClosure()
     Add-Command 'Credentials...'         'Saved logins and enable passwords' { Show-PSTermCredentialManager -State $State }.GetNewClosure()
     Add-Command 'Plugins...'           'Health, inventory and topology of many devices' { Show-PSTermPluginDialog -State $State }.GetNewClosure()
     Add-Command 'Import from CSV...'     'e.g. a NetBox export'        { Invoke-PSTermImportCsv -State $State }.GetNewClosure()
@@ -1260,18 +1343,39 @@ function Show-PSTermCommandPalette {
     Add-Command 'Reconnect tab'          (& $keyOf 'reconnect' '') { Restart-PSTermTab -State $State }.GetNewClosure()
     Add-Command 'Clear scrollback'       (& $keyOf 'clearscrollback' '') { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.ClearScrollback() } }.GetNewClosure()
     Add-Command 'Find in scrollback...'  (& $keyOf 'find' '') { Show-PSTermFind -State $State }.GetNewClosure()
+    $current = Get-PSTermActiveTab -State $State
+    if ($current) {
+        foreach ($entry in (Get-PSTermWatchEntries -State $State -Tab $current)) { Add-Command $(if ($entry.Checked) { "Stop: $($entry.Text.ToLowerInvariant().TrimEnd('.'))" } else { $entry.Text }) 'This tab' $entry.Action }
+        Add-Command 'Show or hide line times' 'All tabs' { Switch-PSTermLineTimes -State $State }.GetNewClosure()
+        Add-Command 'Copy the last command''s output' (& $keyOf 'copyoutput' 'This tab') { Copy-PSTermCommandOutput -State $State -Tab $current }.GetNewClosure()
+        Add-Command 'Scroll to the command before'    (& $keyOf 'prevcommand' 'This tab') { Move-PSTermToCommand -State $State -Tab $current }.GetNewClosure()
+        Add-Command 'Scroll to the command after'     (& $keyOf 'nextcommand' 'This tab') { Move-PSTermToCommand -State $State -Tab $current -Newer }.GetNewClosure()
+        foreach ($entry in (Get-PSTermLogEntries -State $State -Tab $current | Where-Object { $_.Enabled })) {
+            Add-Command $entry.Text 'This tab' $entry.Action
+        }
+    }
     Add-Command 'Copy selection'         'Ctrl+Shift+C'                { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.CopySelection() } }.GetNewClosure()
     Add-Command 'Paste'                  'Ctrl+Shift+V'                { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.PasteClipboard() } }.GetNewClosure()
     Add-Command 'Select all'             ''                            { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.SelectAll() } }.GetNewClosure()
     Add-Command 'Reset terminal'         'Clear the screen and modes'  { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.ResetTerminal() } }.GetNewClosure()
     Add-Command 'Stop the running snippet' 'One that waits for the device' { Stop-PSTermSnippetRun -State $State }.GetNewClosure()
     Add-Command 'Send break'             'Serial only'                 { Invoke-PSTermSendBreak -State $State }.GetNewClosure()
+    $serialTab = Get-PSTermActiveTab -State $State
+    if (-not (Test-PSTermDeviceCopyPossible -Tab $serialTab)) {
+        Add-Command 'Copy a file to the device with SCP...' 'Cisco IOS, over SSH' { Start-PSTermDeviceCopy -State $State }.GetNewClosure()
+    }
+    if ($serialTab -and (Get-PSTermSerialBackend -Tab $serialTab)) {
+        Add-Command 'Change the line speed...' 'This tab' { Read-PSTermSerialSpeed -State $State -Tab $serialTab }.GetNewClosure()
+        Add-Command 'Switch DTR on or off'     'This tab' { Switch-PSTermSerialLine -State $State -Tab $serialTab -Line DTR }.GetNewClosure()
+        Add-Command 'Switch RTS on or off'     'This tab' { Switch-PSTermSerialLine -State $State -Tab $serialTab -Line RTS }.GetNewClosure()
+    }
     Add-Command 'Send a file (XMODEM-1K)...'  'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Send -Protocol xmodem-1k }.GetNewClosure()
     Add-Command 'Send a file (YMODEM)...'     'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Send -Protocol ymodem }.GetNewClosure()
     Add-Command 'Receive a file (XMODEM)...'  'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Receive -Protocol xmodem }.GetNewClosure()
     Add-Command 'Receive files (YMODEM)...'   'Serial or Telnet'          { Start-PSTermTransfer -State $State -Direction Receive -Protocol ymodem }.GetNewClosure()
     Add-Command 'Compare backups'        'Two saved configurations'     { Show-PSTermBackupCompare -State $State }.GetNewClosure()
     Add-Command 'Import PuTTY sessions'  'From the registry'           { Invoke-PSTermImportPutty -State $State }.GetNewClosure()
+    Add-Command 'Import PuTTY .reg file...' 'Exported on another PC'    { Invoke-PSTermImportPutty -State $State -File }.GetNewClosure()
     Add-Command 'Import ssh_config hosts' 'From ~/.ssh/config'         { Invoke-PSTermImportSshConfig -State $State }.GetNewClosure()
     Add-Command 'Import SecureCRT sessions' 'Keeps the folders'           { Invoke-PSTermImportSecureCrt -State $State }.GetNewClosure()
     Add-Command 'Import MobaXterm sessions' 'From an export file'          { Invoke-PSTermImportMobaXterm -State $State }.GetNewClosure()
@@ -1282,6 +1386,7 @@ function Show-PSTermCommandPalette {
     Add-Command 'Create shortcuts'       'Desktop and Start menu'      { Show-PSTermShortcutDialog -State $State }.GetNewClosure()
     Add-Command 'Check for updates'      'Newer release of PSTerm'     { Invoke-PSTermUpdate -State $State }.GetNewClosure()
     Add-Command 'Open the PSTerm folder' 'Profiles, logs and settings' { Start-Process explorer.exe $State.Root }.GetNewClosure()
+    Add-Command 'About PSTerm'           'Version and licence'         { Show-PSTermAbout -State $State }.GetNewClosure()
 
     foreach ($profile in @($State.Store.profiles)) {
         $target = Get-PSTermProfileTarget -Profile $profile
@@ -1381,10 +1486,13 @@ function Show-PSTermCommandPalette {
     $refresh = {
         $text = $query.Text.Trim()
         $filtered.Clear()
+        # Every word must be there, in any order: "core sw" finds hq-core-sw01.
+        $words = @($text -split '\s+' | Where-Object { $_ })
         foreach ($command in $commands) {
-            if (-not $text -or (Test-PSTermTextContains $command.Title $text) -or (Test-PSTermTextContains $command.Hint $text)) {
-                $filtered.Add($command)
-            }
+            $all = "$($command.Title) $($command.Hint)"
+            $found = $true
+            foreach ($word in $words) { if (-not (Test-PSTermTextContains $all $word)) { $found = $false; break } }
+            if ($found) { $filtered.Add($command) }
         }
         $list.BeginUpdate()
         $list.Items.Clear()
@@ -1483,100 +1591,205 @@ function Show-PSTermCommandPalette {
 # Scrollback search
 # =============================================================================
 
-function Show-PSTermFind {
+# =============================================================================
+# Find in the scrollback: a bar over the top right corner of the terminal
+# =============================================================================
+
+function New-PSTermFindBar {
     <#
-    .SYNOPSIS
-        The scrollback search. It is a window of its own beside the terminal, not a modal
-        dialog: the main window stays usable while it is open, and Ctrl+Shift+F again just
-        brings it back.
+        The bar itself. It is made once, on first use, and hidden rather than thrown away. It lies over
+        the terminal: taking room from it would resize the session, and a device is told of that.
     #>
     param([Parameter(Mandatory)]$State)
 
-    if ($State.FindDialog -and -not $State.FindDialog.IsDisposed) {
-        $State.FindDialog.Activate()
-        $State.FindDialog.Tag.Query.Focus() | Out-Null
-        return
+    $theme = $State.Theme
+    $scale = $State.Scale
+    $row = $State.RowHeight
+    $pad = [int](6 * $scale)
+    $tips = New-Object PSTerm.Render.ThemedToolTip
+
+    $panel = New-Object PSTerm.Render.ThemedPanel
+    $panel.Visible = $false
+    $panel.Padding = New-Object System.Windows.Forms.Padding(1)
+
+    # Wraps onto a second row in a narrow window instead of running off it.
+    $flow = New-Object System.Windows.Forms.FlowLayoutPanel
+    $flow.AutoSize = $true
+    $flow.AutoSizeMode = 'GrowAndShrink'
+    $flow.Location = New-Object System.Drawing.Point(1, 1)
+    $flow.Padding = New-Object System.Windows.Forms.Padding($pad, $pad, 0, 0)
+
+    $frame = New-Object PSTerm.Render.FieldFrame
+    $frame.Font = New-PSTermFont
+    $frame.Width = [int](220 * $scale); $frame.Height = $row
+    $frame.Margin = New-Object System.Windows.Forms.Padding(0, 0, $pad, $pad)
+    $box = $frame.Input
+    $box.AccessibleName = 'Find in scrollback'
+    Set-PSTermPlaceholder -TextBox $box -Theme $theme -Text 'Find in scrollback'
+    $tips.SetTip($box, 'The text to look for. Enter: the match before, back from the newest output. Shift+Enter: the one after. Esc closes.')
+    $flow.Controls.Add($frame)
+
+    $button = {
+        param($text, $tip, $width)
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = $text
+        $b.Width = [int]($width * $scale); $b.Height = $row
+        $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, $pad, $pad)
+        $tips.SetTip($b, $tip)
+        $flow.Controls.Add($b)
+        $b
     }
+    $older = & $button 'Older' 'The match before this one, towards older output (Enter).' 66
+    $newer = & $button 'Newer' 'The match after this one, towards newer output (Shift+Enter).' 66
+
+    $check = {
+        param($text, $tip)
+        $c = New-PSTermCheckField -Text $text -Checked $false
+        $c.Margin = New-Object System.Windows.Forms.Padding($pad, [Math]::Max(0, [int](($row - $c.PreferredSize.Height) / 2)), $pad, 0)
+        $tips.SetTip($c, $tip)
+        $flow.Controls.Add($c)
+        $c
+    }
+    $case = & $check 'Match case' 'Only matches with the same capital and small letters.'
+    $regex = & $check 'Regex' 'The text is a regular expression, for example: Gi\d+/\d+ .*notconnect'
+
+    # A width of its own, so the bar does not move about as the count changes.
+    $result = New-Object System.Windows.Forms.Label
+    $result.AutoSize = $false; $result.AutoEllipsis = $true
+    $result.Width = [int](76 * $scale); $result.Height = $row
+    $result.TextAlign = 'MiddleLeft'
+    $result.Tag = 'muted'
+    $result.ForeColor = $theme.TextMuted
+    $result.Margin = New-Object System.Windows.Forms.Padding(0, 0, $pad, $pad)
+    $flow.Controls.Add($result)
+    $result.Add_TextChanged({ $tips.SetTip($result, $result.Text) }.GetNewClosure())
+    $close = & $button 'Close' 'Close the find bar (Esc).' 66
+
+    $panel.Controls.Add($flow)
+
+    $bar = [pscustomobject]@{
+        Panel = $panel; Input = $box; Older = $older; Newer = $newer; Close = $close
+        Case = $case; Regex = $regex; Result = $result; Tips = $tips
+        Tab = $null; Timer = (New-Object System.Windows.Forms.Timer)
+    }
+    # Typing searches by itself, once the typing pauses.
+    $bar.Timer.Interval = 200
+    $bar.Timer.Add_Tick({ $bar.Timer.Stop(); Invoke-PSTermFindStep -State $State -Restart }.GetNewClosure())
+    $again = { $bar.Timer.Stop(); $bar.Timer.Start() }.GetNewClosure()
+    $box.Add_TextChanged($again)
+    $case.Add_CheckedChanged({ Invoke-PSTermFindStep -State $State -Restart }.GetNewClosure())
+    $regex.Add_CheckedChanged({ Invoke-PSTermFindStep -State $State -Restart }.GetNewClosure())
+    $older.Add_Click({ Invoke-PSTermFindStep -State $State }.GetNewClosure())
+    $newer.Add_Click({ Invoke-PSTermFindStep -State $State -Newer }.GetNewClosure())
+    $close.Add_Click({ Close-PSTermFind -State $State }.GetNewClosure())
+    $keys = {
+        param($sender, $e)
+        if ($e.KeyCode -eq 'Escape') { Close-PSTermFind -State $State }
+        elseif ($e.KeyCode -eq 'F3' -or ($e.KeyCode -eq 'Return' -and [object]::ReferenceEquals($sender, $box))) {
+            # Enter straight after typing must not wait for the pause.
+            if ($bar.Timer.Enabled) { $bar.Timer.Stop(); Invoke-PSTermFindStep -State $State -Restart -Newer:$e.Shift }
+            else { Invoke-PSTermFindStep -State $State -Newer:$e.Shift }
+        }
+        else { return }
+        $e.Handled = $true
+        $e.SuppressKeyPress = $true
+    }.GetNewClosure()
+    foreach ($c in @($box, $older, $newer, $close, $case, $regex)) { $c.Add_KeyDown($keys) }
+
+    $State.TabHost.Controls.Add($panel)
+    Set-PSTermFormTheme -Control $panel -Theme $theme
+    $panel.Add_Paint({
+        param($sender, $e)
+        $pen = New-Object System.Drawing.Pen($State.Theme.Border)
+        $e.Graphics.DrawRectangle($pen, 0, 0, $sender.Width - 1, $sender.Height - 1)
+        $pen.Dispose()
+    }.GetNewClosure())
+    $State.PaneHost.Add_Resize({ Set-PSTermFindBarPlace -State $State }.GetNewClosure())
+    $bar | Add-Member -NotePropertyName Flow -NotePropertyValue $flow
+    $bar
+}
+
+function Set-PSTermFindBarPlace {
+    <# The top right corner of the terminals, clear of the scroll bar. #>
+    param([Parameter(Mandatory)]$State)
+
+    $bar = $State.FindBar
+    if (-not $bar) { return }
+    $area = $State.PaneHost.Bounds
+    $gap = [int](8 * $State.Scale)
+    $clear = [int](24 * $State.Scale)
+    $bar.Flow.MaximumSize = New-Object System.Drawing.Size([Math]::Max(1, $area.Width - $gap - $clear), 0)
+    $size = $bar.Flow.PreferredSize
+    $bar.Panel.Size = New-Object System.Drawing.Size(($size.Width + 2), ($size.Height + 2))
+    $bar.Panel.Location = New-Object System.Drawing.Point([Math]::Max($area.Left, $area.Right - $bar.Panel.Width - $clear), ($area.Top + $gap))
+}
+
+function Show-PSTermFind {
+    <# Open the find bar, or put the cursor back into it. #>
+    param([Parameter(Mandatory)]$State)
 
     $tab = Get-PSTermActiveTab -State $State
     if (-not $tab) { return }
+    if (-not $State.FindBar) { $State.FindBar = New-PSTermFindBar -State $State }
+    $bar = $State.FindBar
 
-    $theme = $State.Theme
-    $shell = New-PSTermDialogShell -State $State -Title 'Find in scrollback' -Width 460 -Height 210 -OkText 'Close' -NoCancel
-    $dialog = $shell.Form
-    $scale = $shell.Scale
+    # What is selected in the terminal is what one usually wants to find.
+    $selected = $tab.Control.GetSelectedText()
+    if ($selected -and $selected.Length -lt 200 -and $selected -notmatch '[\r\n]') { $bar.Input.Text = $selected; $tab.Control.ClearSelection() }
 
-    $grid = New-PSTermFieldGrid
-    $grid.Dock = 'Top'
-    $queryBox = Add-PSTermField $grid 'Find' (New-PSTermTextField '') $theme -Tips $shell.Tips -Tip 'The text to look for in the scrollback. Older (Enter) searches back from the newest output, Newer forwards.'
-    $caseBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Match case' $false) $theme -Tips $shell.Tips
-
-    $result = New-Object System.Windows.Forms.Label
-    $result.Dock = 'Top'
-    $result.Height = [int]($shell.RowHeight * 1.1)
-    $result.Padding = New-Object System.Windows.Forms.Padding([int](10 * $scale), [int](4 * $scale), 0, 0)
-    $result.Tag = 'muted'
-    $result.ForeColor = $theme.TextMuted
-    $result.Text = ''
-
-    $prevButton = New-Object System.Windows.Forms.Button
-    $prevButton.Text = 'Newer'
-    $nextButton = New-Object System.Windows.Forms.Button
-    $nextButton.Text = 'Older'
-    foreach ($b in @($prevButton, $nextButton)) { $b.Width = [int](96 * $scale); $b.Height = $shell.RowHeight }
-    $shell.Tips.SetTip($prevButton, 'Find the next match towards newer output.')
-    $shell.Tips.SetTip($nextButton, 'Find the next match going back towards older output (Enter). The search starts at the newest line.')
-    # The row runs right to left: Close is already at the end, these go to its left.
-    $shell.Flow.Controls.Add($nextButton)
-    $shell.Flow.Controls.Add($prevButton)
-
-    $shell.Body.Controls.Add($result)
-    $shell.Body.Controls.Add($grid)
-    $dialog.AcceptButton = $nextButton
-    $dialog.Tag = [pscustomobject]@{ Query = $queryBox }
-
-    # Search starts from the live bottom and walks backwards, which is what people
-    # mean by "find the last time this happened". It follows whichever tab is active.
-    $position = @{ Tab = $tab; Line = $tab.Control.Terminal.Screen.TotalLines }
-
-    $search = {
-        param([bool]$Forward)
-        $needle = $queryBox.Text
-        if (-not $needle) { return }
-        $current = Get-PSTermActiveTab -State $State
-        if (-not $current) { $result.Text = 'There is no open tab to search.'; return }
-        if (-not [object]::ReferenceEquals($current, $position.Tab)) {
-            $position.Tab = $current
-            $position.Line = $current.Control.Terminal.Screen.TotalLines
-        }
-        $found = $current.Control.FindInScrollback($needle, $position.Line, $Forward, $caseBox.Checked)
-        if ($found -ge 0) {
-            $position.Line = $found
-            $current.Control.ScrollToLine($found)
-            $result.Text = "Found on line $found."
-        }
-        else {
-            $result.Text = 'No match.'
-        }
-    }.GetNewClosure()
-
-    $nextButton.Add_Click({ & $search $false }.GetNewClosure())
-    $prevButton.Add_Click({ & $search $true }.GetNewClosure())
-
-    # Closing it (the Close button, Escape, the X) returns the keyboard to the terminal.
-    $dialog.Add_FormClosed({
-        $State.FindDialog = $null
-        $shell.Tips.Dispose()
-        $active = Get-PSTermActiveTab -State $State
-        if ($active) { $active.Control.Focus() | Out-Null }
-    }.GetNewClosure())
-
-    Set-PSTermFormTheme -Control $dialog -Theme $theme
-    $State.FindDialog = $dialog
-    $dialog.Owner = $State.Form
-    $dialog.Show()
-    $queryBox.Focus() | Out-Null
+    Set-PSTermFindBarPlace -State $State
+    $bar.Panel.Visible = $true
+    $bar.Panel.BringToFront()
+    $bar.Tab = $tab
+    $bar.Input.Focus() | Out-Null
+    $bar.Input.SelectAll()
+    if ($bar.Input.Text) { $bar.Timer.Stop(); Invoke-PSTermFindStep -State $State -Restart }
 }
+
+function Invoke-PSTermFindStep {
+    <# Go to the next match: older unless -Newer. -Restart begins at the end, for a new search. #>
+    param([Parameter(Mandatory)]$State, [switch]$Newer, [switch]$Restart)
+
+    $bar = $State.FindBar
+    if (-not $bar) { return }
+    $tab = Get-PSTermActiveTab -State $State
+    if (-not $tab) { $bar.Result.Text = 'There is no open tab to search.'; return }
+    if (-not [object]::ReferenceEquals($tab, $bar.Tab)) { $bar.Tab = $tab; $Restart = $true }
+    $needle = $bar.Input.Text
+    if (-not $needle) { $tab.Control.ClearSearch(); $bar.Result.Text = ''; return }
+    $found = $tab.Control.SearchStep($needle, $bar.Case.Checked, $bar.Regex.Checked, (-not $Newer), [bool]$Restart)
+    $bar.Result.Text = $(if ($found) { "$($tab.Control.SearchPosition) of $($tab.Control.SearchCount)" }
+        elseif ($tab.Control.SearchError) { $tab.Control.SearchError }
+        else { 'No match' })
+}
+
+function Update-PSTermFindBar {
+    <# The bar follows the tab that is shown. #>
+    param([Parameter(Mandatory)]$State)
+
+    $bar = $State.FindBar
+    if (-not $bar -or -not $bar.Panel.Visible) { return }
+    $tab = Get-PSTermActiveTab -State $State
+    if ([object]::ReferenceEquals($tab, $bar.Tab)) { return }
+    if ($bar.Tab -and $State.Tabs.Contains($bar.Tab)) { $bar.Tab.Control.ClearSearch() }
+    $bar.Tab = $tab
+    if (-not $tab) { $bar.Panel.Visible = $false; return }
+    $bar.Result.Text = ''
+    Invoke-PSTermFindStep -State $State -Restart
+}
+
+function Close-PSTermFind {
+    param([Parameter(Mandatory)]$State)
+
+    $bar = $State.FindBar
+    if (-not $bar) { return }
+    $bar.Timer.Stop()
+    $bar.Panel.Visible = $false
+    foreach ($tab in @($State.Tabs)) { $tab.Control.ClearSearch() }
+    $active = Get-PSTermActiveTab -State $State
+    if ($active) { $active.Control.Focus() | Out-Null }
+}
+
 # =============================================================================
 # Menu and commands
 # =============================================================================
@@ -1601,15 +1814,13 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'Plugins...' { Show-PSTermPluginDialog -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Compare backups...' { Show-PSTermBackupCompare -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
-    [void](Add-MenuItem 'Import from CSV...' { Invoke-PSTermImportCsv -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import PSTerm session file...' { Invoke-PSTermImportSessions -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import PuTTY sessions' { Invoke-PSTermImportPutty -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import ssh_config hosts' { Invoke-PSTermImportSshConfig -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import SecureCRT sessions...' { Invoke-PSTermImportSecureCrt -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import MobaXterm export...' { Invoke-PSTermImportMobaXterm -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import from NetBox...' { Invoke-PSTermImportNetBox -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Import from LANCOM LMC...' { Invoke-PSTermImportLmc -State $State }.GetNewClosure())
-    [void](Add-MenuItem 'Scan the network for SSH...' { Show-PSTermNetworkScan -State $State }.GetNewClosure())
+    $import = $menu.Items.Add('Import')
+    Set-PSTermSubMenu -Menu $menu -Item $import -Theme $State.Theme
+    foreach ($entry in @(Get-PSTermImportEntries)) {
+        $item = $import.DropDownItems.Add($entry[0])
+        $item.ToolTipText = $entry[2]
+        $item.Add_Click($entry[1].GetNewClosure())
+    }
     [void](Add-MenuItem 'Export all connections...' { Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'Settings...' { Show-PSTermSettings -State $State }.GetNewClosure())

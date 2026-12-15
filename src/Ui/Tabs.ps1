@@ -96,6 +96,7 @@ function Set-PSTermMouseOptions {
 
     if (-not $Settings) { $Settings = Import-PSTermSettings -Root $State.Root }
     $Terminal.CopyOnSelect = [bool]$Settings.copyOnSelect
+    $Terminal.ShowLineTimes = [bool]$Settings.showLineTimes
     $action = [PSTerm.Render.RightClickAction]::CopyOrPaste
     if (-not [Enum]::TryParse([string]$Settings.rightClick, $true, [ref]$action)) { $action = [PSTerm.Render.RightClickAction]::CopyOrPaste }
     $Terminal.RightClick = $action
@@ -105,24 +106,402 @@ function Set-PSTermMouseOptions {
     }
 }
 
+# =============================================================================
+# Keeping what a session showed
+# =============================================================================
+
+function Get-PSTermLogProfile {
+    <# A copy of the profile that logs to the given file, whatever the saved one says. #>
+    param([Parameter(Mandatory)]$Profile, [Parameter(Mandatory)][string]$Path)
+
+    $copy = Copy-PSTermObject -Value $Profile
+    $copy.logging.enabled = $true
+    $copy.logging.pathTemplate = $Path
+    $copy.logging.append = $true
+    $copy
+}
+
+function Get-PSTermSuggestedLogName {
+    param([Parameter(Mandatory)]$Tab)
+    $name = ([string]$Tab.Profile.name) -replace '[\\/:*?"<>|{}]', '_'
+    "$name-$((Get-Date).ToString('yyyyMMdd-HHmm', [System.Globalization.CultureInfo]::InvariantCulture)).log"
+}
+
+function Select-PSTermSaveFile {
+    param([Parameter(Mandatory)]$State, [string]$Name, [string]$Filter, [string]$Title, [string]$Folder)
+
+    $dialog = New-Object System.Windows.Forms.SaveFileDialog
+    $dialog.Title = $Title
+    $dialog.Filter = $Filter
+    $dialog.FileName = $Name
+    if ($Folder) {
+        if (-not (Test-Path -LiteralPath $Folder)) { [void](New-Item -ItemType Directory -Path $Folder -Force -ErrorAction SilentlyContinue) }
+        $dialog.InitialDirectory = $Folder
+    }
+    try { if ($dialog.ShowDialog($State.Form) -eq 'OK') { return $dialog.FileName } }
+    finally { $dialog.Dispose() }
+    ''
+}
+
+function Save-PSTermScrollback {
+    <# Everything the tab holds, as a text file. -Path skips the file question (tests). #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [string]$Path = '')
+
+    if (-not $Path) {
+        $name = (Get-PSTermSuggestedLogName -Tab $Tab) -replace '\.log$', '.txt'
+        $Path = Select-PSTermSaveFile -State $State -Name $name -Title 'Save the scrollback' -Filter 'Text file (*.txt)|*.txt|All files (*.*)|*.*'
+    }
+    if (-not $Path) { return }
+    try {
+        [System.IO.File]::WriteAllText($Path, $Tab.Control.GetAllText() + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+        Set-PSTermStatusMessage -State $State -Message "Saved $Path"
+    }
+    catch { Set-PSTermStatusMessage -State $State -Message "The file could not be saved: $($_.Exception.Message)" -Level Warning }
+}
+
+function Start-PSTermTabLog {
+    <# Log this tab from now on. -Path skips the file question (tests). #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [string]$Path = '')
+
+    if ($Tab.Logger) { return }
+    if (-not $Path) {
+        $Path = Select-PSTermSaveFile -State $State -Name (Get-PSTermSuggestedLogName -Tab $Tab) -Folder (Join-Path $State.Root 'Logs') `
+            -Title 'Log this session to' -Filter 'Log file (*.log)|*.log|All files (*.*)|*.*'
+    }
+    if (-not $Path) { return }
+
+    $failure = ''
+    $logger = New-PSTermLogger -Profile (Get-PSTermLogProfile -Profile $Tab.Profile -Path $Path) -Root $State.Root -Failure ([ref]$failure)
+    if (-not $logger) {
+        Set-PSTermStatusMessage -State $State -Message "Logging could not be started: $failure" -Level Warning
+        return
+    }
+    $Tab.Logger = $logger
+    $Tab.ManualLog = $Path
+    $Tab.LogPath = $logger.Path
+    if ($Tab.Session) { $Tab.Session.Logger = $logger }
+    Set-PSTermStatusMessage -State $State -Message "Logging to $($logger.Path)"
+    Update-PSTermStatus -State $State
+}
+
+function Stop-PSTermTabLog {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    $Tab.ManualLog = ''
+    if (-not $Tab.Logger) { return }
+    if ($Tab.Session) { $Tab.Session.Logger = $null }
+    try { $Tab.Logger.Close() } catch { }
+    $Tab.Logger = $null
+    Set-PSTermStatusMessage -State $State -Message "Logging stopped: $($Tab.LogPath)"
+    Update-PSTermStatus -State $State
+}
+
+function Open-PSTermTabLog {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    if (-not $Tab.LogPath -or -not (Test-Path -LiteralPath $Tab.LogPath)) {
+        Set-PSTermStatusMessage -State $State -Message $(if ($Tab.Logger) { 'Nothing has been written to the log yet.' } else { 'This tab has no log.' }) -Level Warning
+        return
+    }
+    Start-Process notepad.exe -ArgumentList ('"' + $Tab.LogPath + '"')
+}
+
+function Get-PSTermLogEntries {
+    <# The entries about keeping the output, for the menus: text, what it does, whether it can. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    [pscustomobject]@{ Text = 'Save scrollback...'; Enabled = $true; Action = { Save-PSTermScrollback -State $State -Tab $Tab }.GetNewClosure() }
+    if ($Tab.Logger) { [pscustomobject]@{ Text = 'Stop logging'; Enabled = $true; Action = { Stop-PSTermTabLog -State $State -Tab $Tab }.GetNewClosure() } }
+    else { [pscustomobject]@{ Text = 'Start logging...'; Enabled = $true; Action = { Start-PSTermTabLog -State $State -Tab $Tab }.GetNewClosure() } }
+    [pscustomobject]@{ Text = 'Open log file'; Enabled = [bool]$Tab.LogPath; Action = { Open-PSTermTabLog -State $State -Tab $Tab }.GetNewClosure() }
+}
+
+# =============================================================================
+# Links and the bell
+# =============================================================================
+
+function Open-PSTermTerminalLink {
+    <#
+        Open a web address from the terminal. A link a device or program marked can read as something
+        else than where it goes, so then the address is shown and asked about first.
+        -Start is what opens it (tests).
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Url, [string]$Shown, [scriptblock]$Start = { param($address) Start-Process $address })
+
+    if ($Url -notmatch '^(?i)https?://') { return }
+    if ($Shown -and $Shown.Trim() -ne $Url) {
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Open link' -Buttons YesNo -YesText 'Open' -NoText 'Cancel' `
+            -Message "This link goes to:`r`n`r`n$Url`r`n`r`nOpen it in the browser?"
+        if ($answer -ne 'Yes') { return }
+    }
+    try {
+        # Quotes and spaces escaped: what opens it must get one address, not several arguments.
+        $address = (New-Object System.Uri $Url).AbsoluteUri
+        & $Start $address
+        Set-PSTermStatusMessage -State $State -Message "Opened $Url"
+    }
+    catch { Set-PSTermStatusMessage -State $State -Message "The link could not be opened: $($_.Exception.Message)" -Level Warning }
+}
+
+function Invoke-PSTermBell {
+    <# A device rang: say which tab. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+    Invoke-PSTermTabNotice -State $State -Tab $Tab -Message "Bell: $($Tab.Item.Title)"
+}
+
+function Invoke-PSTermTabNotice {
+    <# Say something about a tab, mark it when it is not the one in front, and flash the taskbar when PSTerm is not. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)][string]$Message, [switch]$Sound)
+
+    if (-not $State.Tabs.Contains($Tab)) { return }
+    if (-not [object]::ReferenceEquals((Get-PSTermActiveTab -State $State), $Tab)) {
+        $Tab.Item.Activity = $true
+        $State.TabStrip.Invalidate()
+        Update-PSTermWindowTitle -State $State
+    }
+    Set-PSTermStatusMessage -State $State -Message $Message
+    if ($Sound) { try { [System.Media.SystemSounds]::Asterisk.Play() } catch { } }
+    if ($State.Form.IsHandleCreated -and -not $State.Form.ContainsFocus) { [PSTerm.Render.TaskbarFlash]::Flash($State.Form.Handle) }
+}
+
+# =============================================================================
+# Tell me when ...
+# =============================================================================
+
+function Set-PSTermTabWatch {
+    <# Wait for a tab to go quiet or to print a text, and say so once. -Kind '' stops waiting. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [AllowEmptyString()][ValidateSet('', 'quiet', 'text')][string]$Kind, [string]$Text = '')
+
+    if (-not $Kind) {
+        $Tab.Watch = $null
+        Update-PSTermStatus -State $State
+        Set-PSTermStatusMessage -State $State -Message "No longer waiting for $($Tab.Item.Title)."
+        return
+    }
+    $line = [long]0; $column = 0
+    $Tab.Control.GetCursorMark([ref]$line, [ref]$column)
+    $Tab.Watch = @{ Kind = $Kind; Text = $Text; Line = $line; Column = $column; Bytes = [long]$Tab.Control.BytesFed; At = $null }
+    Update-PSTermStatus -State $State
+    Set-PSTermStatusMessage -State $State -Message $(if ($Kind -eq 'quiet') { "PSTerm says when $($Tab.Item.Title) has been quiet for 10 seconds after its next output." } else { "PSTerm says when $($Tab.Item.Title) prints '$Text'." })
+}
+
+function Update-PSTermTabWatches {
+    <# On the window's timer. -Now is for the tests. #>
+    param([Parameter(Mandatory)]$State, [datetime]$Now = [datetime]::Now)
+
+    foreach ($tab in @($State.Tabs)) {
+        if (-not $tab -or -not $tab.PSObject.Properties['Watch'] -or -not $tab.Watch -or -not $tab.Control) { continue }
+        $watch = $tab.Watch
+        $said = ''
+        $bytes = [long]$tab.Control.BytesFed
+        if ($bytes -ne $watch.Bytes) {
+            $watch.Bytes = $bytes
+            $watch.At = $Now
+            if ($watch.Kind -eq 'text' -and $tab.Control.PrintedSince($watch.Line, $watch.Column, $watch.Text)) { $said = "$($tab.Item.Title) printed '$($watch.Text)'." }
+        }
+        elseif ($watch.Kind -eq 'quiet' -and $watch.At -and ($Now - $watch.At).TotalSeconds -ge 10) { $said = "$($tab.Item.Title) has gone quiet." }
+        if (-not $said -and $tab.Closed) { $said = "$($tab.Item.Title) disconnected." }
+        if ($said) {
+            $tab.Watch = $null
+            Update-PSTermStatus -State $State
+            Invoke-PSTermTabNotice -State $State -Tab $tab -Message $said -Sound
+        }
+    }
+}
+
+function Read-PSTermTabWatchText {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+    $answer = Show-PSTermInputDialog -State $State -Title 'Tell me when it prints' -Prompt 'Text to wait for (in any case of letters):'
+    if (-not $answer -or -not ([string]$answer.Value).Trim()) { return }
+    Set-PSTermTabWatch -State $State -Tab $Tab -Kind text -Text ([string]$answer.Value).Trim()
+}
+
+function Get-PSTermWatchEntries {
+    <# The two menu entries, ticked while waiting; a ticked one stops it. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+    $kind = $(if ($Tab.Watch) { [string]$Tab.Watch.Kind } else { '' })
+    [pscustomobject]@{ Text = 'Tell me when it goes quiet'; Checked = ($kind -eq 'quiet')
+        Action = { Set-PSTermTabWatch -State $State -Tab $Tab -Kind $(if ($kind -eq 'quiet') { '' } else { 'quiet' }) }.GetNewClosure() }
+    [pscustomobject]@{ Text = 'Tell me when it prints...'; Checked = ($kind -eq 'text')
+        Action = { if ($kind -eq 'text') { Set-PSTermTabWatch -State $State -Tab $Tab -Kind '' } else { Read-PSTermTabWatchText -State $State -Tab $Tab } }.GetNewClosure() }
+}
+
+function Switch-PSTermLineTimes {
+    param([Parameter(Mandatory)]$State)
+    $settings = Import-PSTermSettings -Root $State.Root
+    $settings.showLineTimes = -not [bool]$settings.showLineTimes
+    Save-PSTermSettings -Root $State.Root -Settings $settings
+    Update-PSTermTerminalOptions -State $State
+    Set-PSTermStatusMessage -State $State -Message $(if ($settings.showLineTimes) { 'Each line now shows when it arrived, where it leaves room.' } else { 'Line times are off.' })
+}
+
+# =============================================================================
+# Serial line
+# =============================================================================
+
+function Get-PSTermSerialBackend {
+    param($Tab)
+    if ($Tab -and $Tab.Session -and -not $Tab.Closed -and $Tab.Session.Backend -is [PSTerm.Backends.SerialBackend]) { $Tab.Session.Backend }
+}
+
+function Get-PSTermSerialLineText {
+    <# "CTS on  DSR on  CD off": what the other end holds. Empty while the port is not there. #>
+    param([Parameter(Mandatory)]$Backend)
+    $cts = $false; $dsr = $false; $cd = $false
+    if (-not $Backend.TryGetSignals([ref]$cts, [ref]$dsr, [ref]$cd)) { return '' }
+    $on = @{ $true = 'on'; $false = 'off' }
+    "CTS $($on[[bool]$cts])  DSR $($on[[bool]$dsr])  CD $($on[[bool]$cd])"
+}
+
+function Update-PSTermSerialStatus {
+    <# The lines change without anything happening in the terminal: redraw the status when they do. #>
+    param([Parameter(Mandatory)]$State)
+    $backend = Get-PSTermSerialBackend -Tab (Get-PSTermActiveTab -State $State)
+    $text = $(if ($backend) { Get-PSTermSerialLineText -Backend $backend } else { '' })
+    if ($text -ne $State.SerialLines) { $State.SerialLines = $text; Update-PSTermStatus -State $State }
+}
+
+function Set-PSTermSerialSpeed {
+    <# For this tab until it is closed; the saved connection keeps its own speed. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)][int]$BaudRate)
+    $backend = Get-PSTermSerialBackend -Tab $Tab
+    if (-not $backend) { return }
+    if (-not $backend.SetBaudRate($BaudRate)) {
+        Set-PSTermStatusMessage -State $State -Message "$($backend.Settings.PortName) does not take $BaudRate baud." -Level Warning
+        return
+    }
+    $Tab.BaudRate = $BaudRate
+    Update-PSTermStatus -State $State
+    Set-PSTermStatusMessage -State $State -Message "$($backend.Settings.PortName) is now at $BaudRate baud (this tab; the saved connection is unchanged)."
+}
+
+function Read-PSTermSerialSpeed {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+    $backend = Get-PSTermSerialBackend -Tab $Tab
+    if (-not $backend) { return }
+    $answer = Show-PSTermInputDialog -State $State -Title 'Line speed' -Prompt 'Baud rate:' -Value ([string]$backend.Settings.BaudRate)
+    if (-not $answer -or -not ([string]$answer.Value).Trim()) { return }
+    $typed = ([string]$answer.Value).Trim()
+    $rate = 0
+    if (-not [int]::TryParse($typed, [ref]$rate) -or $rate -le 0) {
+        Set-PSTermStatusMessage -State $State -Message "'$typed' is not a baud rate." -Level Warning
+        return
+    }
+    Set-PSTermSerialSpeed -State $State -Tab $Tab -BaudRate $rate
+}
+
+function Switch-PSTermSerialLine {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)][ValidateSet('DTR', 'RTS')][string]$Line)
+    $backend = Get-PSTermSerialBackend -Tab $Tab
+    if (-not $backend) { return }
+    $on = -not $(if ($Line -eq 'DTR') { $backend.Settings.DtrEnable } else { $backend.Settings.RtsEnable })
+    $done = $(if ($Line -eq 'DTR') { $backend.SetDtr($on) } else { $backend.SetRts($on) })
+    if ($done) { Set-PSTermStatusMessage -State $State -Message "$Line is now $(if ($on) { 'on' } else { 'off' })." }
+    else { Set-PSTermStatusMessage -State $State -Message "$Line cannot be changed here$(if ($Line -eq 'RTS') { ': flow control uses it' })." -Level Warning }
+}
+
+function Add-PSTermSerialSubmenu {
+    <# "Serial line" in a tab's menus, when the tab is an open serial session. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [Parameter(Mandatory)]$Menu)
+    $backend = Get-PSTermSerialBackend -Tab $Tab
+    if (-not $backend) { return }
+
+    $parent = $Menu.Items.Add('Serial line')
+    $parent.DropDown.Renderer = $Menu.Renderer
+    $parent.DropDown.BackColor = $State.Theme.Surface
+    $parent.DropDown.ForeColor = $State.Theme.Text
+    foreach ($rate in 9600, 19200, 38400, 57600, 115200) {
+        $r = $rate
+        $entry = $parent.DropDownItems.Add("$r baud")
+        $entry.Checked = ($backend.Settings.BaudRate -eq $r)
+        $entry.Add_Click({ Set-PSTermSerialSpeed -State $State -Tab $Tab -BaudRate $r }.GetNewClosure())
+    }
+    $other = $parent.DropDownItems.Add('Other speed...')
+    $other.Add_Click({ Read-PSTermSerialSpeed -State $State -Tab $Tab }.GetNewClosure())
+    [void]$parent.DropDownItems.Add('-')
+    $dtr = $parent.DropDownItems.Add('DTR')
+    $dtr.Checked = [bool]$backend.Settings.DtrEnable
+    $dtr.Add_Click({ Switch-PSTermSerialLine -State $State -Tab $Tab -Line DTR }.GetNewClosure())
+    $rts = $parent.DropDownItems.Add('RTS')
+    $rts.Checked = [bool]$backend.Settings.RtsEnable
+    $rts.Enabled = ([string]$backend.Settings.Handshake -notlike 'RequestToSend*')
+    $rts.Add_Click({ Switch-PSTermSerialLine -State $State -Tab $Tab -Line RTS }.GetNewClosure())
+    [void]$parent.DropDownItems.Add('-')
+    $break = $parent.DropDownItems.Add('Send break')
+    $break.Add_Click({ $backend.SendBreakAsync(300); Set-PSTermStatusMessage -State $State -Message 'Break sent.' }.GetNewClosure())
+}
+
+# =============================================================================
+# Commands in the scrollback
+# =============================================================================
+
+function Format-PSTermCommandName {
+    <# The command, short enough for a menu, and when it ran if that is known. #>
+    param([Parameter(Mandatory)]$Command, [int]$Length = 40, [switch]$Time)
+    $name = [string]$Command.Command
+    if ($name.Length -gt $Length) { $name = $name.Substring(0, $Length - 3) + '...' }
+    if ($Time -and $Command.When -ne [datetime]::MinValue) { $name += " - ran $($Command.When.ToString('HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))" }
+    $name
+}
+
+function Move-PSTermToCommand {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [switch]$Newer)
+
+    $command = $Tab.Control.JumpToCommand(-not $Newer)
+    if ($command) { Set-PSTermStatusMessage -State $State -Message (Format-PSTermCommandName -Command $command -Length 80 -Time) }
+    elseif (@($Tab.Control.GetCommands()).Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'No commands to go to yet. Commands typed at a prompt are remembered from now on.' }
+}
+
+function Copy-PSTermCommandOutput {
+    <# -Command: the one to copy; without it the last one that printed something. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, $Command)
+
+    if (-not $Command) { $Command = @($Tab.Control.GetCommands() | Where-Object { $Tab.Control.GetCommandOutput($_) }) | Select-Object -Last 1 }
+    $text = $(if ($Command) { $Tab.Control.GetCommandOutput($Command) })
+    if (-not $text) { Set-PSTermStatusMessage -State $State -Message 'There is no command output to copy.' -Level Warning; return }
+    try { [System.Windows.Forms.Clipboard]::SetText($text) }
+    catch { Set-PSTermStatusMessage -State $State -Message 'The clipboard is in use by another program. Try again.' -Level Warning; return }
+    $lines = @($text -split "`r`n").Count
+    Set-PSTermStatusMessage -State $State -Message "Copied the output of $(Format-PSTermCommandName -Command $Command -Length 60): $lines line$(if ($lines -ne 1) { 's' })."
+}
+
 function Show-PSTermTerminalMenu {
     <# The menu of a right click in the terminal, when Settings asks for a menu. #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Terminal, [System.Drawing.Point]$Location)
 
     $menu = New-PSTermMenu -Theme $State.Theme
+    $keys = Import-PSTermSettings -Root $State.Root
     $add = {
-        param([string]$Text, [scriptblock]$Do, [bool]$Enabled = $true)
+        param([string]$Text, [scriptblock]$Do, [bool]$Enabled = $true, [string]$Key = '')
         $entry = $menu.Items.Add($Text)
         $entry.Enabled = $Enabled
+        if ($Key) { $entry.ShortcutKeyDisplayString = $Key }
         $entry.Add_Click($Do)
     }
-    & $add 'Copy' { $Terminal.CopySelection(); $Terminal.ClearSelection() }.GetNewClosure() $Terminal.HasSelection
-    & $add 'Paste' { $Terminal.PasteClipboard() }.GetNewClosure() ([System.Windows.Forms.Clipboard]::ContainsText())
+    & $add 'Copy' { $Terminal.CopySelection(); $Terminal.ClearSelection() }.GetNewClosure() $Terminal.HasSelection 'Ctrl+Shift+C'
+    & $add 'Paste' { $Terminal.PasteClipboard() }.GetNewClosure() ([System.Windows.Forms.Clipboard]::ContainsText()) 'Ctrl+Shift+V'
     & $add 'Copy and paste' { $text = $Terminal.GetSelectedText(); $Terminal.CopySelection(); $Terminal.ClearSelection(); if ($text) { $Terminal.PasteText($text) } }.GetNewClosure() $Terminal.HasSelection
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
     & $add 'Select all' { $Terminal.SelectAll() }.GetNewClosure()
-    & $add 'Find...' { Show-PSTermFind -State $State }.GetNewClosure()
-    & $add 'Clear scrollback' { $Terminal.ClearScrollback() }.GetNewClosure()
+    & $add 'Find...' { Show-PSTermFind -State $State }.GetNewClosure() $true (Get-PSTermKeyText -Settings $keys -Action find)
+    & $add 'Clear scrollback' { $Terminal.ClearScrollback() }.GetNewClosure() $true (Get-PSTermKeyText -Settings $keys -Action clearscrollback)
+    $shown = @($State.Tabs | Where-Object { [object]::ReferenceEquals($_.Control, $Terminal) })[0]
+    if ($shown) {
+        # What was right-clicked: the command there, when it printed something.
+        $command = $Terminal.CommandAt($Terminal.PointToClient($Location))
+        if ($command -and $Terminal.GetCommandOutput($command)) {
+            [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+            & $add "Copy output of $((Format-PSTermCommandName -Command $command) -replace '&', '&&')" { Copy-PSTermCommandOutput -State $State -Tab $shown -Command $command }.GetNewClosure()
+            if ($command.When -ne [datetime]::MinValue) { & $add "Ran at $($command.When.ToString('HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))" {} $false }
+        }
+        [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+        foreach ($entry in (Get-PSTermLogEntries -State $State -Tab $shown)) { & $add $entry.Text $entry.Action $entry.Enabled }
+        Add-PSTermSerialSubmenu -State $State -Tab $shown -Menu $menu
+        [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+        foreach ($entry in (Get-PSTermWatchEntries -State $State -Tab $shown)) { & $add $entry.Text $entry.Action; $menu.Items[$menu.Items.Count - 1].Checked = $entry.Checked }
+        & $add 'Show line times' { Switch-PSTermLineTimes -State $State }.GetNewClosure()
+        $menu.Items[$menu.Items.Count - 1].Checked = [bool]$keys.showLineTimes
+    }
     $menu.Add_Closed({ $Terminal.Focus() | Out-Null }.GetNewClosure())
     $menu.Show($Location)
 }
@@ -161,7 +540,8 @@ function Complete-PSTermTab {
 
     # A session that ends before it ever connected failed; one that ends afterwards
     # was disconnected. The dot tells them apart.
-    $neverConnected = ($Tab.Item.State -eq [PSTerm.Render.TabState]::Connecting)
+    # (A clean exit before a prompt was recognised is a session that did its work.)
+    $neverConnected = ($Tab.Item.State -eq [PSTerm.Render.TabState]::Connecting) -and -not ($null -ne $ExitCode -and [int]$ExitCode -eq 0)
     $Tab.Closed = $true
     $Tab.Item.State = if ($neverConnected) { [PSTerm.Render.TabState]::Failed } else { [PSTerm.Render.TabState]::Disconnected }
 
@@ -170,7 +550,7 @@ function Complete-PSTermTab {
             else { 'Session ended.' }
 
     # ssh that found no algorithm in common with the device: offer exactly what the device speaks, and try again.
-    # (ssh runs in a pseudo-console, which counts as connected as soon as ssh has started: it exits with 255 when it fails)
+    # (ssh exits with 255 when it fails, before the login or after it)
     if (($neverConnected -or $ExitCode -eq 255) -and (Invoke-PSTermSshNegotiationHelp -State $State -Tab $Tab)) {
         try { $Tab.Control.Feed("`r`n`r`n  --- $note Trying again with the algorithms you allowed. ---`r`n") } catch { }
         $State.TabStrip.Invalidate()
@@ -188,13 +568,26 @@ function Complete-PSTermTab {
         return
     }
 
+    # A refused login and a connection that was never made look like any other end unless it is said.
+    $level = 'Info'
+    if ($Tab.Profile.type -eq 'SSH' -and $neverConnected -and -not $Tab.AuthFailed -and
+        (Get-PSTermTabScreenText -Control $Tab.Control -Lines 15) -match $script:PSTermAuthFailedPattern) { $Tab.AuthFailed = $true }
+    if ($Tab.AuthFailed) {
+        $note = 'The device refused the login: check the user name and password.'
+        $level = 'Danger'
+    }
+    elseif ($neverConnected) {
+        $note = $(if ($Reason) { "Could not connect: $Reason" } else { 'Could not connect. The lines above say why.' })
+        $level = 'Danger'
+    }
+
     $uptime = $(if ($Tab.ConnectedAt) { ([DateTime]::UtcNow - $Tab.ConnectedAt).TotalSeconds } else { 0 })
     $decision = Get-PSTermReconnectDecision -Profile $Tab.Profile -Attempt $Tab.ReconnectAttempt -UptimeSeconds $uptime -NeverConnected $neverConnected `
         -ExitCode $ExitCode -AuthFailed $Tab.AuthFailed -LastCommand $Tab.LastCommand
     $Tab.ConnectedAt = $null
 
     if ($decision.Reconnect) {
-        try { $Tab.Control.Feed("`r`n`r`n  --- $note Reconnecting in $($decision.DelaySeconds) s (attempt $($decision.Attempt) of 5). Close the tab (Ctrl+Shift+W) to give up. ---`r`n") } catch { }
+        try { $Tab.Control.Feed("`r`n`r`n  --- $note Reconnecting in $($decision.DelaySeconds) s (attempt $($decision.Attempt) of $($decision.Of)). Close the tab (Ctrl+Shift+W) to give up. ---`r`n") } catch { }
     }
     else {
         $why = $(if ($Tab.Profile.autoReconnect -and $decision.Why) { " $($decision.Why)" } else { '' })
@@ -203,7 +596,8 @@ function Complete-PSTermTab {
 
     $State.TabStrip.Invalidate()
     Update-PSTermStatus -State $State
-    Set-PSTermStatusMessage -State $State -Message $note
+    if ([object]::ReferenceEquals((Get-PSTermActiveTab -State $State), $Tab)) { Set-PSTermStatusMessage -State $State -Message $note -Level $level -Tab $Tab }
+    else { Set-PSTermStatusMessage -State $State -Message "$($Tab.Item.Title): $note" -Level $level }
     Update-PSTermPortMarks -State $State
 
     if ($decision.Reconnect) { Start-PSTermAutoReconnect -State $State -Tab $Tab -Attempt $decision.Attempt -DelaySeconds $decision.DelaySeconds }
@@ -236,7 +630,7 @@ function Start-PSTermAutoReconnect {
         if ($Tab.Session) { try { $Tab.Session.Dispose() } catch { } }
         if ($Tab.Logger) { try { $Tab.Logger.Close() } catch { } }
         $Tab.Session = $null; $Tab.Logger = $null
-        try { $Tab.Control.Feed("`r`n  --- Reconnecting (attempt $Attempt of 5)... ---`r`n") } catch { }
+        try { $Tab.Control.Feed("`r`n  --- Reconnecting (attempt $Attempt of 12)... ---`r`n") } catch { }
         Update-PSTermStatus -State $State
         Start-PSTermConnection -State $State -Tab $Tab
         Update-PSTermPortMarks -State $State
@@ -262,7 +656,7 @@ function Restart-PSTermTab {
     $panes = @($State.Panes)
     $activePane = $State.PaneHost.ActivePane
     Close-PSTermTab -State $State -Index $position -Force
-    $new = New-PSTermSessionTab -State $State -Profile $profile -Temporary:$temporary
+    $new = New-PSTermSessionTab -State $State -Profile $profile -Temporary:$temporary -BaudRate ([int]$tab.BaudRate) -ManualLog ([string]$tab.ManualLog)
 
     # The new tab is appended; put it back where the old one was, in the tab row and in the split view.
     $State.TabStrip.MoveItem($State.TabStrip.Count - 1, [Math]::Min($position, $State.TabStrip.Count - 1))
@@ -283,6 +677,96 @@ function Get-PSTermActiveTab {
     $item = $State.TabStrip.SelectedItem
     if (-not $item) { return $null }
     $State.Tabs | Where-Object { $_.Item -eq $item } | Select-Object -First 1
+}
+
+function New-PSTermStartPage {
+    <#
+    .SYNOPSIS
+        What the empty terminal area offers while no tab is open: the ways to get a first session.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][double]$Scale)
+
+    $font = New-PSTermFont
+    $rowHeight = [int]($font.Height * 1.85)
+
+    $panel = New-Object PSTerm.Render.ThemedPanel
+    $panel.Dock = 'Fill'
+    $column = New-Object System.Windows.Forms.FlowLayoutPanel
+    $column.FlowDirection = 'TopDown'
+    $column.WrapContents = $false
+    $column.AutoSize = $true
+    $column.AutoSizeMode = 'GrowAndShrink'
+
+    $title = New-Object System.Windows.Forms.Label
+    $title.Text = 'No session open'
+    $title.Font = New-PSTermFont -Relative 1.5
+    $title.AutoSize = $true
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Text = 'Type where to connect in the bar above and press Enter, or double-click a connection in the list.'
+    $hint.Tag = 'muted'
+    $hint.AutoSize = $true
+    $hint.Margin = New-Object System.Windows.Forms.Padding(3, [int](4 * $Scale), 3, [int](14 * $Scale))
+
+    $rows = @(foreach ($i in 0, 1) {
+        $row = New-Object System.Windows.Forms.FlowLayoutPanel
+        $row.AutoSize = $true
+        $row.AutoSizeMode = 'GrowAndShrink'
+        $row.WrapContents = $true
+        $row.Margin = New-Object System.Windows.Forms.Padding(0)
+        $row
+    })
+    $add = {
+        param($row, [string]$text, [scriptblock]$action)
+        $button = New-Object System.Windows.Forms.Button
+        $button.Text = $text
+        $button.Height = $rowHeight
+        $button.Width = [System.Windows.Forms.TextRenderer]::MeasureText($text, $font).Width + [int](32 * $Scale)
+        $button.Margin = New-Object System.Windows.Forms.Padding(3, 3, [int](6 * $Scale), 3)
+        $button.Add_Click($action)
+        $row.Controls.Add($button)
+        $button
+    }.GetNewClosure()
+    [void](& $add $rows[0] 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure())
+    [void](& $add $rows[0] 'Scan the network...' { Show-PSTermNetworkScan -State $State }.GetNewClosure())
+    [void](& $add $rows[0] 'Import...' { param($sender, $e) Show-PSTermImportMenu -State $State -Location ($sender.PointToScreen((New-Object System.Drawing.Point(0, $sender.Height)))) }.GetNewClosure())
+
+    $column.Controls.AddRange(@($title, $hint, $rows[0], $rows[1]))
+    $panel.Controls.Add($column)
+
+    $centre = {
+        $hint.MaximumSize = New-Object System.Drawing.Size([Math]::Max(1, $panel.ClientSize.Width - [int](32 * $Scale)), 0)
+        $column.Location = New-Object System.Drawing.Point(
+            [Math]::Max([int](8 * $Scale), [int](($panel.ClientSize.Width - $column.Width) / 2)),
+            [Math]::Max([int](8 * $Scale), [int](($panel.ClientSize.Height - $column.Height) / 3)))
+    }.GetNewClosure()
+    $panel.Add_Resize($centre)
+    $column.Add_SizeChanged($centre)
+
+    [pscustomobject]@{ Panel = $panel; PortRow = $rows[1]; AddButton = $add; Ports = ''; Centre = $centre }
+}
+
+function Update-PSTermStartPage {
+    <# Shown while there is no tab; the serial ports plugged in right now each get a button. #>
+    param([Parameter(Mandatory)]$State)
+    if (-not $State.PSObject.Properties['StartPage'] -or -not $State.StartPage) { return }
+    $page = $State.StartPage
+    $empty = $State.TabStrip.Count -eq 0
+    if (-not $empty) { $page.Panel.Visible = $false; return }
+
+    $ports = @($State.DetectedPorts | Where-Object { $_ } | ForEach-Object { [string]$_.PortName })
+    $key = $ports -join ','
+    if ($key -cne $page.Ports) {
+        $page.Ports = $key
+        foreach ($old in @($page.PortRow.Controls)) { $page.PortRow.Controls.Remove($old); $old.Dispose() }
+        foreach ($port in $ports) {
+            $name = $port
+            $button = & $page.AddButton $page.PortRow "Open $name" { Open-PSTermDetectedPort -State $State -PortName $name }.GetNewClosure()
+            Set-PSTermFormTheme -Control $button -Theme $State.Theme
+        }
+    }
+    $page.Panel.Visible = $true
+    $page.Panel.BringToFront()
+    & $page.Centre
 }
 
 function Show-PSTermTabContent {
@@ -466,7 +950,7 @@ function Close-PSTermTab {
 
     if ($tab -and -not $tab.Closed -and -not $Force) {
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
-            -Title 'Close session' -Buttons YesNo `
+            -Title 'Close session' -Buttons YesNo -YesText 'Close' -NoText 'Keep open' `
             -Message "'$($item.Title)' is still connected. Close it?"
         if ($answer -ne 'Yes') { return }
     }
@@ -502,7 +986,7 @@ function Close-PSTermTabs {
         if ($tab -and -not $tab.Closed) { $live++ }
     }
     if ($live -gt 0) {
-        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Close sessions' -Buttons YesNo `
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Close sessions' -Buttons YesNo -YesText 'Close them' -NoText 'Keep open' `
             -Message "$live session(s) are still connected. Close them?"
         if ($answer -ne 'Yes') { return }
     }
@@ -528,7 +1012,8 @@ function Show-PSTermTabContext {
     $tab = $State.Tabs | Where-Object { $_.Item -eq $item } | Select-Object -First 1
     if (-not $tab) { return }
 
-    [void](Add-PSTermMenuItem $menu 'Reconnect' { Restart-PSTermTab -State $State -Index $Index }.GetNewClosure() 'Close this session and connect again with the same settings.')
+    $keys = Import-PSTermSettings -Root $State.Root
+    (Add-PSTermMenuItem $menu 'Reconnect' { Restart-PSTermTab -State $State -Index $Index }.GetNewClosure() 'Close this session and connect again with the same settings.').ShortcutKeyDisplayString = Get-PSTermKeyText -Settings $keys -Action reconnect
     [void](Add-PSTermMenuItem $menu 'Duplicate tab' { [void](New-PSTermSessionTab -State $State -Profile $tab.Profile -Temporary:([bool]$tab.Temp)) }.GetNewClosure() 'Open another session to the same device.')
     [void](Add-PSTermMenuItem $menu 'Rename tab...' { Invoke-PSTermRenameTab -State $State -Tab $tab }.GetNewClosure() 'Change this tab''s title. The connection keeps its name.')
 
@@ -550,14 +1035,18 @@ function Show-PSTermTabContext {
         $entry.Add_Click({ Set-PSTermTabMark -State $State -Tab $tab -Name $colourName }.GetNewClosure())
     }
 
+    Add-PSTermSerialSubmenu -State $State -Tab $tab -Menu $menu
+    foreach ($entry in (Get-PSTermWatchEntries -State $State -Tab $tab)) { (Add-PSTermMenuItem $menu $entry.Text $entry.Action).Checked = $entry.Checked }
+
     [void]$menu.Items.Add('-')
     [void](Add-PSTermMenuItem $menu 'Clear scrollback' { $tab.Control.ClearScrollback() }.GetNewClosure())
+    foreach ($entry in (Get-PSTermLogEntries -State $State -Tab $tab)) { [void](Add-PSTermMenuItem $menu $entry.Text $entry.Action '' $entry.Enabled) }
     [void](Add-PSTermMenuItem $menu 'Edit connection...' {
         $stored = Get-PSTermProfileById -Store $State.Store -Id ([string]$tab.Profile.id)
         if ($stored) { [void](Invoke-PSTermEditProfile -State $State -Profile $stored) }
     }.GetNewClosure() 'Change the saved settings. They apply the next time you connect.' (-not $tab.Temp))
     [void]$menu.Items.Add('-')
-    [void](Add-PSTermMenuItem $menu 'Close' { Close-PSTermTab -State $State -Index $Index }.GetNewClosure())
+    (Add-PSTermMenuItem $menu 'Close' { Close-PSTermTab -State $State -Index $Index }.GetNewClosure()).ShortcutKeyDisplayString = Get-PSTermKeyText -Settings $keys -Action closetab
     [void](Add-PSTermMenuItem $menu 'Close other tabs' {
         Close-PSTermTabs -State $State -Indexes @(0..($count - 1) | Where-Object { $_ -ne $Index })
     }.GetNewClosure() '' ($count -gt 1))
@@ -596,7 +1085,7 @@ function Confirm-PSTermClose {
     # A restart after an update has been agreed to already.
     if ($live.Count -gt 0 -and -not $State.RestartRequested) {
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
-            -Title 'Exit' -Buttons YesNo `
+            -Title 'Exit' -Buttons YesNo -YesText 'Exit' -NoText 'Stay' `
             -Message "$($live.Count) session(s) are still connected. Exit PSTerm?"
         if ($answer -ne 'Yes') { return $false }
     }

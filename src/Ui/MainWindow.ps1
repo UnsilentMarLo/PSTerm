@@ -59,16 +59,22 @@ function New-PSTermMainWindow {
         TreeHost    = $null
         SidebarButton = $null
         SidebarExpand = $null
-        FindDialog  = $null
+        FindBar     = $null
+        Scale       = 1.0
+        RowHeight   = 0
         Status      = $null
         StatusLeft  = $null
         StatusRight = $null
+        SerialLines = ''
         Palette     = $null
         Tips        = $null
         # Folders the operator has folded; kept across rebuilds of the tree.
         Collapsed   = @{}
         TreeBuilding = $false
         TreeFilter = ''
+        SearchPause = $null
+        StatusTab = $null
+        StartPage = $null
         # Connections waiting for a reverse-DNS answer.
         Lookups     = (New-Object System.Collections.Generic.List[psobject])
         MainTimer   = $null
@@ -131,6 +137,8 @@ function New-PSTermMainWindow {
     # One height for every control that sits in a row beside a button, so the
     # quick-connect bar, the search box and the buttons line up exactly.
     $rowHeight = [int]($form.Font.Height * 1.85)
+    $state.RowHeight = $rowHeight
+    $state.Scale = $scale
 
     # ------------------------------------------------------------- top bar ---
 
@@ -234,7 +242,7 @@ function New-PSTermMainWindow {
     [void]$ribbon.Add('Terminal',   'find',      'Find',      ([string][char]0xE721), 'F', 'Search the scrollback (Ctrl+Shift+F).')
     [void]$ribbon.Add('Terminal',   'clear',     'Clear',     ([string][char]0xE75C), 'C', 'Clear the scrollback (Ctrl+Shift+L).')
     [void]$ribbon.Add('Terminal',   'reset',     'Reset',     ([string][char]0xE895), 'R', 'Reset the terminal: clear the screen, the scrollback and any stuck modes or colours.')
-    $transferItem = $ribbon.Add('Terminal', 'transfer', 'Transfer', ([string][char]0xE8AB), 'U', 'Send or receive a file with XMODEM or YMODEM over a serial or Telnet connection - firmware or a configuration for a device with no address yet.')
+    $transferItem = $ribbon.Add('Terminal', 'transfer', 'Transfer', ([string][char]0xE8AB), 'U', 'Send or receive a file with XMODEM or YMODEM over a serial or Telnet connection, or copy a software image to a Cisco device with SCP.')
     $transferItem.DropDown = $true
     [void]$ribbon.Add('Terminal',   'break',     'Break',     ([string][char]0xE7BA), 'B', 'Send a serial break (serial connections only). Used to interrupt a boot or reach a ROM monitor.')
     $credItem = $ribbon.Add('Automation', 'creds', 'Credentials', ([string][char]0xE192), 'K', 'Saved credentials: send a user name or password to the terminal (an enable password, say), or manage them.')
@@ -292,7 +300,7 @@ function New-PSTermMainWindow {
     $searchGap.Dock = 'Right'; $searchGap.Width = [int](6 * $scale)
     $searchHost.Controls.Add($searchGap)
     $searchHost.Controls.Add($sidebarButton)
-    $tips.SetTip($searchBox, 'Filter the list by name, address or folder.')
+    $tips.SetTip($searchBox, 'Filter the list by name, address or folder (Ctrl+Shift+S). Enter opens the first hit, Down goes into the list, Esc clears.')
 
     # ThemedTreeView: TreeView paints its selection bar, expander glyphs and
     # scroll bars with the system visual style and ignores BackColor.
@@ -393,6 +401,9 @@ function New-PSTermMainWindow {
     $tabHost.Controls.Add($tabRow)
     $tabHost.Controls.Add($paneHost)
     $paneHost.BringToFront()
+    $state.StartPage = New-PSTermStartPage -State $state -Scale $scale
+    $tabHost.Controls.Add($state.StartPage.Panel)
+    $state.StartPage.Panel.BringToFront()
     $split.Panel2.Controls.Add($tabHost)
 
     # --------------------------------------------------------- status bar ----
@@ -478,11 +489,29 @@ function New-PSTermMainWindow {
         Invoke-PSTermRibbonAction -State $state -Key $e.Item.Key -Location $e.MenuLocation
     }.GetNewClosure())
 
+    # A saved name that begins with what is typed is offered, and taken only with Tab: completing by itself
+    # could turn "sw1" into the saved "sw10".
+    $quickBox.Add_TextChanged({
+        if (-not $quickBox.Focused) { return }
+        $name = Get-PSTermNameCompletion -Store $state.Store -Text $quickBox.Text
+        if ($name) { Set-PSTermStatusMessage -State $state -Message "Tab completes: $name" }
+    }.GetNewClosure())
+    $quickBox.Add_PreviewKeyDown({
+        param($sender, $e)
+        if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Tab -and -not $e.Shift -and -not $e.Control -and
+            (Get-PSTermNameCompletion -Store $state.Store -Text $quickBox.Text)) { $e.IsInputKey = $true }
+    }.GetNewClosure())
     $quickBox.Add_KeyDown({
         param($sender, $e)
         if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
             $e.SuppressKeyPress = $true
             Invoke-PSTermQuickConnect -State $state
+        }
+        elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Tab -and -not $e.Shift -and -not $e.Control -and
+                ($name = Get-PSTermNameCompletion -Store $state.Store -Text $sender.Text)) {
+            $e.SuppressKeyPress = $true
+            $sender.Text = $name
+            $sender.SelectionStart = $name.Length
         }
         elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) {
             $e.SuppressKeyPress = $true
@@ -493,7 +522,22 @@ function New-PSTermMainWindow {
 
     $connectButton.Add_Click({ Invoke-PSTermQuickConnect -State $state }.GetNewClosure())
 
-    $searchBox.Add_TextChanged({ Update-PSTermTree -State $state }.GetNewClosure())
+    # The list is rebuilt once the typing pauses: rebuilding for every letter made a long list lag behind the keys.
+    $searchPause = New-Object System.Windows.Forms.Timer
+    $searchPause.Interval = 200
+    $searchPause.Add_Tick({ Complete-PSTermSearch -State $state }.GetNewClosure())
+    $state.SearchPause = $searchPause
+    $searchBox.Add_TextChanged({
+        $state.SearchPause.Stop()
+        # A short list is rebuilt fast enough to follow every letter.
+        if (@($state.Store.profiles).Count -le 150) { Update-PSTermTree -State $state } else { $state.SearchPause.Start() }
+    }.GetNewClosure())
+
+    $searchBox.Add_KeyDown({
+        param($sender, $e)
+        if ($e.Control -or $e.Alt -or $e.Shift) { return }
+        if (Invoke-PSTermSearchKey -State $state -Key $e.KeyCode) { $e.SuppressKeyPress = $true; $e.Handled = $true }
+    }.GetNewClosure())
 
     $treeHost.Add_Resize({ Update-PSTermTreeScroll -State $state }.GetNewClosure())
     $treeScroll.Add_ValueChanged({
@@ -548,6 +592,10 @@ function New-PSTermMainWindow {
         elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Delete) {
             $e.SuppressKeyPress = $true
             Invoke-PSTermDeleteSelected -State $state
+        }
+        elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::F2 -and $info.Kind -eq 'p') {
+            $e.SuppressKeyPress = $true
+            Invoke-PSTermEditSelected -State $state
         }
         elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::F2 -and $info.Kind -eq 'f') {
             $e.SuppressKeyPress = $true
@@ -815,11 +863,9 @@ function Invoke-PSTermRibbonAction {
     }
 }
 
-function Show-PSTermImportMenu {
-    param([Parameter(Mandatory)]$State, [System.Drawing.Point]$Location)
-
-    $menu = New-PSTermMenu -Theme $State.Theme
-    $items = @(
+function Get-PSTermImportEntries {
+    <# The ways to bring connections in: label, what to do (with $State in scope) and tooltip. #>
+    @(
         @('Scan the network for SSH...', { Show-PSTermNetworkScan -State $State }, 'Find SSH servers in an address range and add the ones you pick.'),
         @('From CSV file...', { Invoke-PSTermImportCsv -State $State }, 'Create connections from a spreadsheet export, for example a NetBox IP address list.'),
         @('From PSTerm session file...', { Invoke-PSTermImportSessions -State $State }, 'Load a .psterm file exported from PSTerm.'),
@@ -831,7 +877,13 @@ function Show-PSTermImportMenu {
         @('From NetBox...', { Invoke-PSTermImportNetBox -State $State }, 'Read the devices of a NetBox server through its API, with a folder per site or role.'),
         @('From LANCOM LMC...', { Invoke-PSTermImportLmc -State $State }, 'Read the devices of LANCOM Management Cloud projects, with a folder per project and site. Run it again to bring them up to date.')
     )
-    foreach ($entry in $items) {
+}
+
+function Show-PSTermImportMenu {
+    param([Parameter(Mandatory)]$State, [System.Drawing.Point]$Location)
+
+    $menu = New-PSTermMenu -Theme $State.Theme
+    foreach ($entry in @(Get-PSTermImportEntries)) {
         $item = $menu.Items.Add($entry[0])
         $item.ToolTipText = $entry[2]
         $item.Add_Click($entry[1].GetNewClosure())
@@ -842,12 +894,15 @@ function Show-PSTermImportMenu {
 function Show-PSTermExportMenu {
     param([Parameter(Mandatory)]$State, [System.Drawing.Point]$Location)
 
+    $info = Get-PSTermNodeInfo -Node $State.Tree.SelectedNode
+    # With nothing picked in the list there is only one thing to export: no menu with one entry.
+    if (-not ($info -and $info.Kind -in @('f', 'p'))) { Invoke-PSTermExportSessions -State $State -Scope All; return }
+
     $menu = New-PSTermMenu -Theme $State.Theme
     $all = $menu.Items.Add('All connections...')
     $all.ToolTipText = 'Save every connection and folder to a .psterm file.'
     $all.Add_Click({ Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure())
 
-    $info = Get-PSTermNodeInfo -Node $State.Tree.SelectedNode
     if ($info -and $info.Kind -eq 'f') {
         $path = $info.Value
         $item = $menu.Items.Add("Folder '$path'...")
@@ -888,6 +943,8 @@ function Start-PSTermBackgroundWork {
         Update-PSTermDetectedPorts -State $State
         Update-PSTermLookups -State $State
         Update-PSTermTabActivity -State $State
+        Update-PSTermSerialStatus -State $State
+        Update-PSTermTabWatches -State $State
         Update-PSTermFromDisk -State $State
     }.GetNewClosure())
     $timer.Start()
@@ -921,13 +978,29 @@ function Update-PSTermFromDisk {
     $State.NextDiskCheck = [DateTime]::UtcNow.AddSeconds($(if ($watch.ElapsedMilliseconds -gt 500) { 60 } else { 3 }))
 }
 
+function Get-PSTermNameCompletion {
+    <# The first saved name, in alphabetical order, that begins with the typed text and is longer than it. #>
+    param([Parameter(Mandatory)]$Store, [AllowEmptyString()][string]$Text)
+    if ($Text.Length -lt 2) { return $null }
+    $best = $null
+    foreach ($p in @($Store.profiles)) {
+        $name = [string]$p.name
+        if ($name.Length -gt $Text.Length -and $name.StartsWith($Text, [System.StringComparison]::OrdinalIgnoreCase) -and
+            (-not $best -or [string]::Compare($name, $best, [System.StringComparison]::OrdinalIgnoreCase) -lt 0)) { $best = $name }
+    }
+    $best
+}
+
 function Set-PSTermStatusMessage {
     param(
         [Parameter(Mandatory)]$State,
         [string]$Message,
-        [ValidateSet('Info', 'Warning', 'Danger')][string]$Level = 'Info'
+        [ValidateSet('Info', 'Warning', 'Danger')][string]$Level = 'Info',
+        # A message about one tab goes away when another tab is looked at.
+        $Tab = $null
     )
 
+    if ($State.PSObject.Properties['StatusTab']) { $State.StatusTab = $Tab }
     $State.StatusLeft.Text = $Message
     $State.StatusLeft.ForeColor = switch ($Level) {
         'Warning' { $State.Theme.Warning }
@@ -941,6 +1014,14 @@ function Update-PSTermStatus {
 
     $tab = Get-PSTermActiveTab -State $State
     $ribbon = $State.Ribbon
+
+    if ($State.PSObject.Properties['StatusTab'] -and $State.StatusTab -and -not [object]::ReferenceEquals($State.StatusTab, $tab)) {
+        $State.StatusTab = $null
+        $State.StatusLeft.Text = ''
+    }
+
+    Update-PSTermStartPage -State $State
+    Update-PSTermFindBar -State $State
 
     # The toolbar enables what the current tab can do.
     if ($ribbon) {
@@ -971,6 +1052,13 @@ function Update-PSTermStatus {
     $parts.Add([string]$tab.Profile.type)
     $parts.Add([string]$tab.Profile.terminal.encoding)
     if ($tab.Logger) { $parts.Add('logging') }
+    if ($tab.Watch) { $parts.Add($(if ($tab.Watch.Kind -eq 'quiet') { 'waiting for quiet' } else { 'waiting for text' })) }
+    $serial = Get-PSTermSerialBackend -Tab $tab
+    if ($serial) {
+        $parts.Add("$($serial.Settings.BaudRate) baud")
+        $lines = Get-PSTermSerialLineText -Backend $serial
+        if ($lines) { $parts.Add($lines) }
+    }
     $parts.Add($(if ($tab.Closed) { 'disconnected' } else { 'connected' }))
 
     $State.StatusRight.Text = ($parts -join '   |   ')
@@ -1039,6 +1127,7 @@ function Invoke-PSTermKeyAction {
     switch ($Action) {
         'palette' { Show-PSTermCommandPalette -State $State }
         'quickconnect' { $State.QuickBox.Focus() | Out-Null; $State.QuickBox.SelectAll() }
+        'search' { Set-PSTermSidebar -State $State -Visible $true; $State.SearchBox.Focus() | Out-Null; $State.SearchBox.SelectAll() }
         'newconnection' { Invoke-PSTermNewConnection -State $State }
         'duplicate' { if ($tab) { [void](New-PSTermSessionTab -State $State -Profile $tab.Profile -Temporary:([bool]$tab.Temp)) } }
         'reconnect' { Restart-PSTermTab -State $State }
@@ -1047,6 +1136,9 @@ function Invoke-PSTermKeyAction {
         'prevtab' { Select-PSTermNextTab -State $State -Delta -1 }
         'find' { Show-PSTermFind -State $State }
         'clearscrollback' { if ($tab) { $tab.Control.ClearScrollback() } }
+        'prevcommand' { if ($tab) { Move-PSTermToCommand -State $State -Tab $tab } }
+        'nextcommand' { if ($tab) { Move-PSTermToCommand -State $State -Tab $tab -Newer } }
+        'copyoutput' { if ($tab) { Copy-PSTermCommandOutput -State $State -Tab $tab } }
         'break' { Invoke-PSTermSendBreak -State $State }
         'broadcast' { Show-PSTermBroadcastDialog -State $State }
         'snippets' {

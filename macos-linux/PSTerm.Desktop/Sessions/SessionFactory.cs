@@ -137,6 +137,9 @@ public static class SessionFactory
             KeepAliveSeconds = Profile.Int(s, "keepAliveSeconds", 30),
         };
         o.ExtraOptions.AddRange(Profile.StrList(s, "extraOptions"));
+        o.LocalForwards.AddRange(Profile.StrList(s, "localForwards"));
+        o.RemoteForwards.AddRange(Profile.StrList(s, "remoteForwards"));
+        o.DynamicForwards.AddRange(Profile.StrList(s, "dynamicForwards"));
         // Trust a host key seen for the first time without asking. "accept-new" still refuses a key
         // that has CHANGED, which is the case that matters.
         if (Profile.Bool(s, "autoAcceptHostKey", false)) o.ExtraOptions.Add("StrictHostKeyChecking=accept-new");

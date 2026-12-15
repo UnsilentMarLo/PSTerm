@@ -101,6 +101,10 @@ function New-PSTermSshOptions {
     $options.Compression = [bool]$Profile.ssh.compression
     $options.AllowLegacyAlgorithms = [bool]$Profile.ssh.allowLegacyAlgorithms
     $options.KeepAliveSeconds = [int]$Profile.ssh.keepAliveSeconds
+    foreach ($pair in @(@('localForwards', $options.LocalForwards), @('remoteForwards', $options.RemoteForwards), @('dynamicForwards', $options.DynamicForwards))) {
+        if (-not $Profile.ssh.PSObject.Properties[$pair[0]]) { continue }
+        foreach ($forward in @($Profile.ssh.($pair[0]))) { if ($forward) { $pair[1].Add([string]$forward) } }
+    }
     foreach ($extra in @($Profile.ssh.extraOptions)) {
         if ($extra) { $options.ExtraOptions.Add([string]$extra) }
     }
@@ -124,7 +128,9 @@ function New-PSTermBackend {
         [int]$Rows = 24,
         # The user name to connect as when the profile does not hold one (it came
         # from the folder, the global default or a prompt).
-        [string]$User = ''
+        [string]$User = '',
+        # Plugins and rollouts open sessions of their own, often several at once: those forward no ports.
+        [switch]$NoForwards
     )
 
     switch ($Profile.type) {
@@ -135,6 +141,7 @@ function New-PSTermBackend {
             }
 
             $options = New-PSTermSshOptions -Profile $Profile -User $User
+            if ($NoForwards) { $options.LocalForwards.Clear(); $options.RemoteForwards.Clear(); $options.DynamicForwards.Clear() }
 
             $commandLine = [PSTerm.Backends.ConPtyCommands]::BuildSshCommandLine($options)
             $label = if ($options.User) { "$($options.User)@$($Profile.ssh.host)" } else { $Profile.ssh.host }

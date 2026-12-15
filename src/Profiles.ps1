@@ -84,6 +84,9 @@ function New-PSTermProfile {
             keepAliveSeconds      = 30
             remoteCommand         = ''
             extraOptions          = @()
+            localForwards         = @()
+            remoteForwards        = @()
+            dynamicForwards       = @()
         }
 
         telnet = [pscustomobject]@{
@@ -253,6 +256,17 @@ function Import-PSTermProfiles {
         return $store
     }
 
+    # Connections written without an id (by hand) are about to be given one. Looked for before that happens,
+    # and record by record: searching the file's text for every id made 5,000 connections take half a minute.
+    $unnamed = $false
+    if ($data.PSObject.Properties['profiles']) {
+        foreach ($record in @($data.profiles)) {
+            if ($record -isnot [System.Management.Automation.PSCustomObject]) { continue }
+            $id = $record.PSObject.Properties['id']
+            if (-not $id -or [string]::IsNullOrWhiteSpace([string]$id.Value)) { $unnamed = $true; break }
+        }
+    }
+
     $store = ConvertTo-PSTermStoreData -Data $data
     Set-PSTermLoaded -Object $store -Path $path -Text $raw
     # A file written by an older version or edited by hand may hold two connections with one name.
@@ -260,8 +274,7 @@ function Import-PSTermProfiles {
     if ($renamed.Count -gt 0) {
         Write-Warning ("Connections with the same name were renamed so that each name is used once: " + ($renamed -join '; ') + '.')
     }
-    # Connections written without an id (by hand) were given one; it is saved, so that it stays the same one.
-    $unnamed = [bool](@(if ($data.PSObject.Properties['profiles']) { @($data.profiles) }) | Where-Object { $_ -is [System.Management.Automation.PSCustomObject] -and -not ($_.PSObject.Properties['id'] -and $raw.Contains([string]$_.id)) })
+    # The new ids are saved, so that each connection keeps its own.
     if ($renamed.Count -gt 0 -or $unnamed) {
         try { Save-PSTermProfiles -Root $Root -Store $store } catch { Write-Warning "The connection list could not be saved: $($_.Exception.Message)" }
     }
@@ -276,12 +289,13 @@ function ConvertTo-PSTermStoreData {
     $names = @($data.PSObject.Properties.Name)
 
     # Fill in anything a newer version added, so an older file still loads.
-    $profiles = @()
+    # (A list, not +=: that copies the whole array for every connection.)
+    $profiles = New-Object System.Collections.Generic.List[object]
     # Every section is optional: a file edited by hand may lack any of them.
     if ($names -contains 'profiles') {
         foreach ($p in @($data.profiles)) {
             if ($p -isnot [System.Management.Automation.PSCustomObject]) { continue }
-            $profiles += (Merge-PSTermProfileDefaults -Profile $p)
+            $profiles.Add((Merge-PSTermProfileDefaults -Profile $p))
         }
     }
 
@@ -302,7 +316,7 @@ function ConvertTo-PSTermStoreData {
         folders     = $folders
         pinned      = @(if ($names -contains 'pinned') { @($data.pinned) | Where-Object { $_ } } else { @() })
         credentials = @(if ($names -contains 'credentials') { @($data.credentials) | Where-Object { $_ } } else { @() })
-        profiles    = $profiles
+        profiles    = $profiles.ToArray()
     }
     # How the top level is ordered, and the separator lines in the session list (Store.ps1).
     foreach ($name in 'sort', 'descending') { if ($names -contains $name) { $store | Add-Member -NotePropertyName $name -NotePropertyValue $data.$name } }
@@ -1002,6 +1016,16 @@ function ConvertFrom-PSTermSshConfig {
 
         if ($key -eq 'match') { $block = @(); $seen = @{}; continue }
         if ($block.Count -eq 0) { continue }
+
+        # Forwardings add up instead: every line counts.
+        if ($key -in 'localforward', 'remoteforward', 'dynamicforward') {
+            $list = @{ localforward = 'localForwards'; remoteforward = 'remoteForwards'; dynamicforward = 'dynamicForwards' }[$key]
+            $spec = ''
+            if ($null -eq [PSTerm.Backends.SshArguments]::CheckForward($value.Replace('"', ''), ($key -eq 'dynamicforward'), [ref]$spec)) {
+                foreach ($p in $block) { if (@($p.ssh.$list) -notcontains $spec) { $p.ssh.$list = @(@($p.ssh.$list) + $spec) } }
+            }
+            continue
+        }
 
         # ssh uses the first value it finds for a keyword.
         if ($seen.ContainsKey($key)) { continue }

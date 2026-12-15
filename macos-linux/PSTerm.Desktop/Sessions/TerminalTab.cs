@@ -108,7 +108,7 @@ public sealed class TerminalTab
             "Serial" => Profile.Type == "Serial",
             _ => Profile.Type == "Serial" || NetworkPrompt(s),
         };
-        if (pace && PSTerm.Vt.PasteText.CountLines(text) > 1) s.SendPaced(text, Math.Max(1, PaceLines));
+        if (s.IsPacing || (pace && PSTerm.Vt.PasteText.CountLines(text) > 1)) s.SendPaced(text, Math.Max(1, PaceLines));
         else s.Send(text);
     }
 
@@ -284,10 +284,14 @@ public sealed class TerminalTab
     private void OnConnected()
     {
         if (State == TabState.Connected) return;
-        State = TabState.Connected;
-        Status = "Connected";
-        _connectedAt = DateTime.UtcNow;
-        Raise();
+        // "Connected" for ssh only means that ssh runs; the tab turns green when the login is through.
+        if (Profile.Type == "SSH" && _session is { } waiting)
+        {
+            if (ReferenceEquals(_watched, waiting)) return;
+            _watched = waiting;
+            _ = WaitForLogin(waiting);
+        }
+        else MarkConnected();
         // Lines to send once connected; auto-enable gets the prompt first.
         var lines = Profile.StrList(Profile.Node, "autoInput").Where(l => l.Trim().Length > 0).ToList();
         if (lines.Count > 0 && _session is { } s)
@@ -298,27 +302,71 @@ public sealed class TerminalTab
         if (Profile.Bool(Profile.Node, "autoName", false) && Profile.Type is "SSH" or "Telnet" or "Serial") _ = WatchPromptForName();
     }
 
+    private TerminalSession? _watched;
+
+    private void MarkConnected()
+    {
+        State = TabState.Connected;
+        Status = "Connected";
+        _connectedAt = DateTime.UtcNow;
+        Raise();
+    }
+
+    /// <summary>Marks an SSH tab connected once its login is through (Wait-PSTermLogin).</summary>
+    private async Task WaitForLogin(TerminalSession session)
+    {
+        var since = System.Diagnostics.Stopwatch.StartNew();
+        while (ReferenceEquals(_session, session) && !session.HasClosed && State == TabState.Connecting)
+        {
+            if (session.LooksLoggedIn((int)since.ElapsedMilliseconds)) { MarkConnected(); return; }
+            await Task.Delay(200);
+        }
+    }
+
     /// <summary>
-    /// The saved lines, one at a time, each once the device has said something new and gone quiet (which is what
-    /// a prompt looks like from outside), or after a few seconds of silence anyway (Start-PSTermAutoInput).
+    /// The saved lines, one at a time, each only at a command prompt: a quiet device may just be slow to check a
+    /// password. A silent serial console or terminal server is sent one Enter. Without a prompt nothing is sent
+    /// (Start-PSTermAutoInput).
     /// </summary>
     private async Task SendAutoInput(TerminalSession session, List<string> lines, int initialDelayMs)
     {
         if (initialDelayMs > 0) await Task.Delay(initialDelayMs);
+        string type = Profile.Type;
+        bool first = true, woken = false;
+        int sent = 0, seen = session.DataChunks;
         foreach (var line in lines)
         {
-            int seen = session.DataChunks;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (true)
             {
                 if (!ReferenceEquals(_session, session) || session.HasClosed) return;
-                bool heard = session.DataChunks > seen;
-                if ((heard && session.IdleMilliseconds >= 400) || clock.ElapsedMilliseconds >= 4000) break;
+                bool quiet = session.IdleMilliseconds >= 400;
+                long waited = clock.ElapsedMilliseconds;
+                if (quiet && (first || session.DataChunks > seen))
+                {
+                    if (type == "Shell"
+                        ? (!session.ScreenIsEmpty() && session.QuestionAtCursor() == null) || waited >= 4000
+                        : session.AtCommandPrompt()) break;
+                }
+                if (!woken && type != "SSH" && type != "Shell"
+                    && ((session.ScreenIsEmpty() && waited >= (type == "Serial" ? 4000 : 8000)) || (quiet && session.AsksForReturn())))
+                {
+                    woken = true;
+                    session.Send("\r");
+                }
+                if (waited >= 90000)
+                {
+                    Status = "No command prompt appeared, so " + (lines.Count - sent) + " of the commands to send after connecting were not sent.";
+                    Raise();
+                    return;
+                }
                 await Task.Delay(100);
             }
-            if (!ReferenceEquals(_session, session) || session.HasClosed) return;
-            session.Send(line + "\r");
+            // Counted before sending: the answer can arrive before Send has returned.
             seen = session.DataChunks;
+            session.Send(line + "\r");
+            sent++;
+            first = false;
         }
     }
 
@@ -402,7 +450,8 @@ public sealed class TerminalTab
     private void Ended(string? reason, int? exitCode, bool force = false)
     {
         // A session that ends before it was ever connected failed (refused, no such port, wrong host).
-        bool neverConnected = State != TabState.Connected;
+        // (A clean exit before a prompt was recognised is a session that did its work.)
+        bool neverConnected = State != TabState.Connected && exitCode != 0;
         Failed = neverConnected;
         State = TabState.Closed;
         Status = string.IsNullOrEmpty(reason) ? "Session ended" : reason!;

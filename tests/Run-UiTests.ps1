@@ -381,6 +381,48 @@ try {
         $state.QuickBox.Focus() | Out-Null
     }
 
+    Test-Case 'the search box works from the keyboard: Down goes to the first hit, Esc clears, no hit says so' {
+        $made = Add-LongList
+        $state.SearchBox.Focus() | Out-Null
+        $state.SearchBox.Text = 'sw-07'
+        $state.SearchBox.Text = ''
+        $before = $state.Tabs.Count
+        Assert-True (Invoke-PSTermSearchKey -State $state -Key ([System.Windows.Forms.Keys]::Enter))
+        Assert-Equal $before $state.Tabs.Count 'Enter in an empty box opened a connection'
+        $state.SearchBox.Text = 'sw-07'
+        Assert-True (Invoke-PSTermSearchKey -State $state -Key ([System.Windows.Forms.Keys]::Down)) 'Down was not taken'
+        Assert-True ([string]$state.Tree.SelectedNode.Text).StartsWith('sw-07') "selected: $($state.Tree.SelectedNode.Text)"
+        $state.SearchBox.Text = 'there is no such switch'
+        Complete-PSTermSearch -State $state
+        Assert-Equal 1 $state.Tree.Nodes.Count
+        Assert-Equal 'none:' ([string]$state.Tree.Nodes[0].Tag)
+        $state.SearchBox.Focus() | Out-Null
+        Assert-True (Invoke-PSTermSearchKey -State $state -Key ([System.Windows.Forms.Keys]::Escape))
+        Assert-Equal '' $state.SearchBox.Text
+        Assert-True ($state.Tree.Nodes.Count -gt 1) 'the list did not come back'
+        $state.QuickBox.Focus() | Out-Null
+    }
+
+    Test-Case 'a greyed menu entry says why when the pointer is over it' {
+        $seen = New-Object System.Collections.ArrayList
+        $tip = [pscustomobject]@{}
+        $tip | Add-Member -MemberType ScriptMethod -Name ShowAt -Value { param($owner, $text, $at) [void]$seen.Add([string]$text) }.GetNewClosure()
+        $tip | Add-Member -MemberType ScriptMethod -Name Hide -Value { param($owner) [void]$seen.Add('hidden') }.GetNewClosure()
+        $menu = New-Object System.Windows.Forms.ContextMenuStrip
+        $item = $menu.Items.Add('Send a file')
+        $item.ToolTipText = 'Serial or Telnet only.'
+        $item.Enabled = $false
+        $menu.Show((New-Object System.Drawing.Point(200, 200)))
+        Pump 150
+        $over = @{ Item = $null }
+        $on = New-Object System.Drawing.Point(($item.Bounds.X + 10), ($item.Bounds.Y + 4))
+        Update-PSTermGreyedTip -Menu $menu -Tip $tip -Over $over -Point $on
+        Update-PSTermGreyedTip -Menu $menu -Tip $tip -Over $over -Point $on
+        Update-PSTermGreyedTip -Menu $menu -Tip $tip -Over $over -Point (New-Object System.Drawing.Point(-20, -20))
+        $menu.Close(); $menu.Dispose()
+        Assert-Equal 'Serial or Telnet only.|hidden' (@($seen) -join '|')
+    }
+
     Test-Case 'closing a tab leaves the long list alone: not rebuilt, not scrolled' {
         $made = Add-LongList
         $p = Add-TestProfile 'local' ''
@@ -1306,27 +1348,225 @@ try {
         Update-PSTermTreeButtons -State $state
         foreach ($name in 'Edit', 'Pin', 'Delete') { Assert-True ((Get-SideButton $name).Enabled) "$name is dimmed for a connection" }
     }
-    Test-Case 'the find window is a window of its own: it does not lock the main window, and closes cleanly' {
+    Test-Case 'the find bar counts the matches, finds one across a wrapped line, and follows Enter and Esc' {
         $prof = New-PSTermProfile -Name 'findme' -Type 'Shell'; $prof.shell.commandLine = 'cmd.exe'
         [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
         $tab = New-PSTermSessionTab -State $state -Profile $prof
         try {
             Pump 800
+            $rows = $tab.Control.Terminal.Screen.Rows
             Show-PSTermFind -State $state
-            Assert-True ($null -ne $state.FindDialog -and $state.FindDialog.Visible) 'the find window is not showing'
-            Assert-True $state.Form.Enabled 'the main window was locked'
-            Assert-True ($state.FindDialog.FormBorderStyle -eq 'FixedDialog') 'not the standard dialog frame'
-            Assert-True ($state.FindDialog.Owner -eq $state.Form) 'not owned by the main window'
-            # a second request brings the same window back instead of opening another
-            $first = $state.FindDialog; Show-PSTermFind -State $state
-            Assert-True ([object]::ReferenceEquals($first, $state.FindDialog)) 'a second window opened'
-            # the main window still works while it is open
-            Set-PSTermStatusMessage -State $state -Message 'still alive'
-            Assert-Equal 'still alive' $state.StatusLeft.Text
-            $state.FindDialog.Close(); Pump 200
-            Assert-True ($null -eq $state.FindDialog) 'the window was not forgotten after closing'
+            $bar = $state.FindBar
+            Pump 200
+            Assert-True ($bar.Panel.Visible) 'the bar is not showing'
+            Assert-Equal $rows $tab.Control.Terminal.Screen.Rows 'opening the bar resized the session'
+            Assert-True ($state.PaneHost.Bounds.Contains($bar.Panel.Bounds)) "the bar is not over the terminal: $($bar.Panel.Bounds) in $($state.PaneHost.Bounds)"
+            Assert-Equal $bar.Older.Height $bar.Input.Parent.Height 'the buttons are not as tall as the field'
+            $cols = $tab.Control.Terminal.Screen.Cols
+            $tab.Control.Feed("`r`nneedle one`r`n" + ('-' * ($cols - 3)) + "needle two`r`nNEEDLE three`r`n")
+            Pump 200
+            $bar.Input.Text = 'needle'
+            Invoke-PSTermFindStep -State $state -Restart
+            Assert-Equal '3 of 3' $bar.Result.Text 'the wrapped one is missed, or capitals are not ignored'
+            Invoke-PSTermFindStep -State $state
+            Assert-Equal '2 of 3' $bar.Result.Text
+            Invoke-PSTermFindStep -State $state -Newer
+            Assert-Equal '3 of 3' $bar.Result.Text
+            $bar.Case.Checked = $true
+            Assert-Equal '2 of 2' $bar.Result.Text 'match case is ignored'
+            $bar.Regex.Checked = $true
+            $bar.Input.Text = 'need(le) t[a-z]+'
+            Invoke-PSTermFindStep -State $state -Restart
+            Assert-Equal '1 of 1' $bar.Result.Text
+            $bar.Input.Text = 'need('
+            Invoke-PSTermFindStep -State $state -Restart
+            Assert-True ($bar.Result.Text -and $bar.Result.Text -notmatch ' of ') "a broken pattern: $($bar.Result.Text)"
+            Close-PSTermFind -State $state
+            Assert-True (-not $bar.Panel.Visible) 'the bar stayed'
+            Assert-Equal 0 $tab.Control.SearchCount 'the marks stayed'
         }
-        finally { if ($state.FindDialog) { $state.FindDialog.Close() }; Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
+        finally { Close-PSTermFind -State $state; Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
+    }
+    Test-Case 'the scrollback can be saved, and a log started and stopped on an open tab' {
+        $prof = New-PSTermProfile -Name 'keepme' -Type 'Shell'; $prof.shell.commandLine = 'cmd.exe /q /k echo from-the-device'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
+        $tab = New-PSTermSessionTab -State $state -Profile $prof
+        $folder = Join-Path ([System.IO.Path]::GetTempPath()) ('psterm-keep-' + [Guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $folder)
+        try {
+            Pump 1200
+            $text = Join-Path $folder 'all.txt'
+            Save-PSTermScrollback -State $state -Tab $tab -Path $text
+            Assert-True ((Get-Content -Raw -LiteralPath $text) -match 'from-the-device') 'the scrollback was not saved'
+            $log = Join-Path $folder 'session.log'
+            Start-PSTermTabLog -State $state -Tab $tab -Path $log
+            Assert-True ($null -ne $tab.Logger -and [object]::ReferenceEquals($tab.Session.Logger, $tab.Logger)) 'the session does not log'
+            Assert-True (@(Get-PSTermLogEntries -State $state -Tab $tab).Text -contains 'Stop logging') 'no way to stop it'
+            $tab.Session.Send("echo typed-after-start`r")
+            Pump 1500
+            Stop-PSTermTabLog -State $state -Tab $tab
+            Assert-True ($null -eq $tab.Logger -and $null -eq $tab.Session.Logger) 'still logging'
+            Assert-True ((Get-Content -Raw -LiteralPath $log) -match 'typed-after-start') 'the log does not hold what came after the start'
+        }
+        finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Test-Case 'commands in the scrollback: typed and pasted ones are found, their output is copied, the view jumps between them' {
+        $prof = New-PSTermProfile -Name 'marks' -Type 'Shell'; $prof.shell.commandLine = 'cmd.exe /q /k prompt sw1#'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
+        $tab = New-PSTermSessionTab -State $state -Profile $prof
+        try {
+            Pump 1500
+            $type = { param($text) $tab.Session.Send("$text`r"); Pump 1200 }
+            & $type 'echo alpha output'
+            & $type 'for /l %i in (1,1,60) do @echo line %i'
+            & $type 'echo omega output'
+            $commands = @($tab.Control.GetCommands())
+            Assert-Equal 3 $commands.Count (($commands | ForEach-Object { $_.Command }) -join ' | ')
+            Assert-Equal 'alpha output' $tab.Control.GetCommandOutput($commands[0]).Trim()
+            Assert-Equal 60 @($tab.Control.GetCommandOutput($commands[1]).Trim() -split "`r`n").Count
+            Assert-True ($commands[2].When -ne [datetime]::MinValue -and $commands[2].When -ge $commands[0].When) 'no times'
+            Assert-Equal 'omega output' $tab.Control.GetCommandOutput($commands[2]).Trim()
+            $back = $tab.Control.JumpToCommand($true)
+            Assert-True ($back.Command -match '^for /l') "up went to $($back.Command)"
+            Assert-Equal 'echo alpha output' $tab.Control.JumpToCommand($true).Command
+            Assert-True ($tab.Control.JumpToCommand($false).Command -match '^for /l') 'down did not come back'
+            Copy-PSTermCommandOutput -State $state -Tab $tab
+            Assert-True ($state.StatusLeft.Text -match 'Copied the output of echo omega output: 1 line') $state.StatusLeft.Text
+            Assert-True ((Get-PSTermKeyText -Settings (Import-PSTermSettings -Root $state.Root) -Action prevcommand) -eq 'Ctrl+Shift+Up') 'no key'
+        }
+        finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
+    }
+    Test-Case 'links are found only for web addresses, a marked one is asked about, and the bell marks a tab behind' {
+        $shell = { param($name) $p = New-PSTermProfile -Name $name -Type 'Shell'; $p.shell.commandLine = 'cmd.exe'; [void](Set-PSTermProfile -Store $state.Store -Profile $p); $p }
+        $a = New-PSTermSessionTab -State $state -Profile (& $shell 'linkme')
+        $b = New-PSTermSessionTab -State $state -Profile (& $shell 'front')
+        try {
+            Pump 1000
+            Invoke-PSTermBell -State $state -Tab $a
+            Assert-True ($a.Item.Activity -and $state.StatusLeft.Text -eq 'Bell: linkme') $state.StatusLeft.Text
+            $state.TabStrip.SelectedIndex = $state.TabStrip.IndexOf($a.Item); Pump 200
+            $e = [char]27
+            $a.Control.Feed("$e[2J$e[Hsee https://example.com/a(1).`r`n$e]8;;file:///c:/x$e\file$e]8;;$e\ and $e]8;;https://example.org/y$e\docs$e]8;;$e\")
+            Pump 200
+            $cell = { param($col, $row) New-Object System.Drawing.Point([int](($col + 0.5) * $a.Control.CellWidth), [int](($row + 0.5) * $a.Control.CellHeight)) }
+            $shown = ''
+            Assert-Equal 'https://example.com/a(1)' $a.Control.LinkAt((& $cell 8 0), [ref]$shown) 'the written address'
+            Assert-True ($null -eq $a.Control.LinkAt((& $cell 1 1), [ref]$shown)) 'a file: link was offered'
+            Assert-Equal 'https://example.org/y' $a.Control.LinkAt((& $cell 10 1), [ref]$shown)
+            Assert-Equal 'docs' $shown
+            $opened = New-Object System.Collections.ArrayList
+            $start = { param($u) [void]$opened.Add($u) }.GetNewClosure()
+            Open-PSTermTerminalLink -State $state -Url 'https://example.com/x' -Shown 'https://example.com/x' -Start $start
+            Open-PSTermTerminalLink -State $state -Url 'file:///c:/windows' -Start $start
+            Assert-Equal 'https://example.com/x' ($opened -join '|')
+        }
+        finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
+    }
+    Test-Case 'a tab opened again by hand keeps its log and its line speed; a late log gets the screen height' {
+        $prof = New-PSTermProfile -Name 'kept' -Type 'Shell'; $prof.shell.commandLine = 'cmd.exe /q /k prompt sw1#'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
+        $tab = New-PSTermSessionTab -State $state -Profile $prof
+        $path = Join-Path $env:TEMP "psterm-kept-$PID.log"
+        try {
+            Pump 1500
+            Start-PSTermTabLog -State $state -Tab $tab -Path $path
+            foreach ($n in 1..3) { $tab.Session.Send("echo output-number-$n`r"); Pump 500 }
+            $tab.BaudRate = 19200
+            Restart-PSTermTab -State $state -Index ($state.TabStrip.Count - 1)
+            $new = $state.Tabs[$state.Tabs.Count - 1]
+            Pump 1500
+            Assert-True ($new.ManualLog -eq $path -and $new.BaudRate -eq 19200) "$($new.ManualLog) $($new.BaudRate)"
+            $text = Get-Content -LiteralPath $path -Raw
+            foreach ($n in 1..3) { Assert-True ($text -match "(?m)^output-number-$n\s*$") "output $n is not in the log: $text" }
+        }
+        finally {
+            Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Test-Case 'the serial line menu changes speed and lines of a serial tab, and is not there for another one' {
+        $backend = New-Object PSTerm.Backends.SerialBackend((New-Object PSTerm.Backends.SerialSettings))
+        $tab = [pscustomobject]@{ Session = [pscustomobject]@{ Backend = $backend }; Closed = $false; BaudRate = 0 }
+        $menu = New-PSTermMenu -Theme $state.Theme
+        Add-PSTermSerialSubmenu -State $state -Tab $tab -Menu $menu
+        Assert-Equal 'Serial line' $menu.Items[0].Text
+        $items = @($menu.Items[0].DropDownItems)
+        Assert-True (@($items | Where-Object { $_.Text -eq '9600 baud' })[0].Checked) 'the current speed is not ticked'
+        @($items | Where-Object { $_.Text -eq '115200 baud' })[0].PerformClick()
+        Assert-Equal 115200 $backend.Settings.BaudRate
+        Assert-Equal 115200 $tab.BaudRate
+        @($items | Where-Object { $_.Text -eq 'DTR' })[0].PerformClick()
+        Assert-True (-not $backend.Settings.DtrEnable) 'DTR stayed on'
+        $other = New-Object System.Windows.Forms.ContextMenuStrip
+        Add-PSTermSerialSubmenu -State $state -Tab ([pscustomobject]@{ Session = $null; Closed = $false }) -Menu $other
+        Assert-Equal 0 $other.Items.Count
+        $menu.Dispose(); $other.Dispose()
+    }
+    Test-Case 'port forwarding is saved from its page of the connection editor' {
+        $prof = New-PSTermProfile -Name 'fwd'; $prof.ssh.host = '10.0.0.9'
+        $prof.ssh.localForwards = @('8443:10.0.0.5:443'); $prof.ssh.dynamicForwards = @('1080')
+        [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
+        $options = New-PSTermSshOptions -Profile (Get-PSTermProfileById -Store $state.Store -Id $prof.id)
+        Assert-Equal '8443:10.0.0.5:443' ($options.LocalForwards -join ',')
+        Assert-Equal '1080' ($options.DynamicForwards -join ',')
+        $read = @(ConvertFrom-PSTermSshConfig -Lines @('Host jump1', '  HostName 10.1.1.1', '  LocalForward 8080 10.0.0.5:80', '  LocalForward 9090 10.0.0.6:90', '  DynamicForward 1080'))[0]
+        Assert-Equal '8080:10.0.0.5:80,9090:10.0.0.6:90' ($read.ssh.localForwards -join ',')
+        Assert-Equal '1080' ($read.ssh.dynamicForwards -join ',')
+    }
+    Test-Case 'the serial speed can be typed, and a file copy runs in a thread of its own and says why it failed' {
+        $backend = New-Object PSTerm.Backends.SerialBackend((New-Object PSTerm.Backends.SerialSettings))
+        $tab = [pscustomobject]@{ Session = [pscustomobject]@{ Backend = $backend }; Closed = $false; BaudRate = 0 }
+        function Show-PSTermInputDialog { [pscustomobject]@{ Value = ' 57600 '; Checked = $false } }
+        Read-PSTermSerialSpeed -State $state -Tab $tab
+        Assert-Equal 57600 $backend.Settings.BaudRate
+
+        Assert-True ((Test-PSTermDeviceCopyPossible -Tab $null) -ne '') 'no tab'
+        $ssh = New-PSTermProfile -Name 'copy'; $ssh.ssh.host = '10.0.0.9'
+        Assert-Equal '' (Test-PSTermDeviceCopyPossible -Tab ([pscustomobject]@{ Profile = $ssh }))
+        $file = Join-Path ([System.IO.Path]::GetTempPath()) "pst ui $([Guid]::NewGuid().ToString('N')).bin"
+        [System.IO.File]::WriteAllText($file, 'x')
+        try {
+            $job = Start-PSTermDeviceCopyJob -Profile $ssh -Login ([pscustomobject]@{ User = 'a'; Password = 'b'; HostName = ''; TrustHostKey = $false }) `
+                -Driver (Get-PSTermDriver -Name 'cisco-ios' -Root $state.Root) -Path $file -Destination 'flash:'
+            $until = [DateTime]::Now.AddSeconds(30)
+            while (-not $job.Status.Done -and [DateTime]::Now -lt $until) { Pump 100 }
+            Close-PSTermDeviceCopyJob -Job $job
+            Assert-True ($job.Status.Done -and $job.Status.Error -match 'cannot take the file name') $job.Status.Error
+        }
+        finally { Remove-Item -LiteralPath $file -Force }
+    }
+    Test-Case 'tell me when a tab goes quiet or prints a text, and the typed command does not count' {
+        $prof = New-PSTermProfile -Name 'watched' -Type 'Shell'; $prof.shell.commandLine = 'cmd.exe /q /k prompt sw1#'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $prof)
+        $tab = New-PSTermSessionTab -State $state -Profile $prof
+        try {
+            Pump 1500
+            $tab.Session.Send("rem`r"); Pump 800
+            Set-PSTermTabWatch -State $state -Tab $tab -Kind text -Text 'ALL DONE'
+            $tab.Control.Feed("echo all done`r`n"); $tab.Control.Terminal.NoteCommandSent([DateTime]::Now)
+            Update-PSTermTabWatches -State $state
+            Assert-True ($null -ne $tab.Watch) 'the typed command answered'
+            $tab.Control.Feed("`r`nCopy complete, All Done.`r`nsw1#")
+            Update-PSTermTabWatches -State $state
+            Assert-True ($null -eq $tab.Watch) 'the text was not seen'
+            Assert-True ($state.StatusLeft.Text -match "printed 'ALL DONE'") $state.StatusLeft.Text
+
+            Set-PSTermTabWatch -State $state -Tab $tab -Kind quiet
+            $now = [DateTime]::Now
+            Update-PSTermTabWatches -State $state -Now $now.AddSeconds(60)
+            Assert-True ($null -ne $tab.Watch) 'quiet before anything was printed'
+            $tab.Control.Feed("!!!!!"); Update-PSTermTabWatches -State $state -Now $now
+            Update-PSTermTabWatches -State $state -Now $now.AddSeconds(5)
+            Assert-True ($null -ne $tab.Watch) 'too early'
+            Update-PSTermTabWatches -State $state -Now $now.AddSeconds(11)
+            Assert-True ($null -eq $tab.Watch -and $state.StatusLeft.Text -match 'gone quiet') $state.StatusLeft.Text
+
+            Switch-PSTermLineTimes -State $state
+            Assert-True $tab.Control.ShowLineTimes 'line times'
+            Switch-PSTermLineTimes -State $state
+            Assert-True (-not $tab.Control.ShowLineTimes) 'line times off'
+        }
+        finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force }
     }
     Test-Case 'a narrow window moves the toolbar buttons that do not fit into a More menu instead of cutting them off' {
         $oldWidth = $form.Width

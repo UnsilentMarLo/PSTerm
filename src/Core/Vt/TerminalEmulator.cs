@@ -87,6 +87,20 @@ namespace PSTerm.Vt
 
         public ScreenBuffer Screen { get { return _active; } }
         public ScreenBuffer Primary { get { return _primary; } }
+
+        private readonly CommandMarks _marks = new CommandMarks();
+        /// <summary>Where Enter was pressed, for finding commands in the scrollback.</summary>
+        public CommandMarks Marks { get { return _marks; } }
+
+        /// <summary>On a full-screen program (less, man, an editor) the wheel sends the arrow keys.
+        /// A program can switch that off.</summary>
+        public bool AlternateScroll = true;
+
+        /// <summary>Enter is being sent: remember the line the cursor is on.</summary>
+        public void NoteCommandSent(DateTime at)
+        {
+            if (!_usingAlternate) _marks.Add(_primary.ScrolledLines + _primary.CursorY, at);
+        }
         public bool IsAlternateScreen { get { return _usingAlternate; } }
         public int Cols { get { return _active.Cols; } }
         public int Rows { get { return _active.Rows; } }
@@ -210,17 +224,18 @@ namespace PSTerm.Vt
             if (cols == _active.Cols && rows == _active.Rows) return;
 
             Cell blank = BlankCell;
+            int primaryRow = _primary.CursorY, alternateRow = _alternate.CursorY;
             int shift = _primary.Resize(cols, rows, blank);
-            _alternate.Resize(cols, rows, blank);
+            int alternateShift = _alternate.Resize(cols, rows, blank);
 
-            // When the primary buffer pulls lines back out of history the cursor moves
-            // down with the content it belongs to.
-            if (!_usingAlternate && shift != 0)
-            {
-                _primary.CursorY += shift;
-                if (_primary.CursorY < 0) _primary.CursorY = 0;
-                if (_primary.CursorY >= rows) _primary.CursorY = rows - 1;
-            }
+            // A cursor moves with the content it belongs to: down when lines are pulled back out
+            // of history, up when the top of the screen is pushed into it. The one of the screen
+            // that is not shown, and the saved ones, as well - a program that ends after a resize
+            // puts the cursor back where it saved it.
+            _primary.CursorY = Math.Max(0, Math.Min(rows - 1, primaryRow + shift));
+            _alternate.CursorY = Math.Max(0, Math.Min(rows - 1, alternateRow + alternateShift));
+            if (_saved.Valid) _saved.Y = Math.Max(0, Math.Min(rows - 1, _saved.Y + shift));
+            if (_savedAlt.Valid) _savedAlt.Y = Math.Max(0, Math.Min(rows - 1, _savedAlt.Y + alternateShift));
 
             ResetTabStops();
             // The scroll region is reset on every resize, as xterm does. Keeping a
@@ -245,27 +260,41 @@ namespace PSTerm.Vt
 
             char glyph = CharSets.Translate(ch, set);
 
-            // Combining marks attach to the previous cell instead of advancing.
+            // Combining marks attach to the previous cell instead of advancing. Where the two
+            // exist as one character ("e" and an accent make "é") the cell takes that; a cell holds
+            // one character, so other marks are not shown.
             if (CharWidth.IsZeroWidth(glyph))
             {
-                int px = _active.CursorX - 1;
-                if (px >= 0)
+                // With a wrap pending the cursor still stands on the character just written.
+                int px = _pendingWrap ? _active.CursorX : _active.CursorX - 1;
+                if (px >= 0 && px < _active.Cols)
                 {
-                    Line line = _active.GetRow(_active.CursorY);
+                    Line line = _active.EditRow(_active.CursorY);
                     if ((line.Cells[px].Flags & CellFlags.WideTrail) != 0 && px > 0) px--;
-                    // Only the base character is retained; rendering a full combining
-                    // sequence per cell is out of scope, but the mark must not consume a cell.
+                    char under = line.Cells[px].Ch;
+                    if (under > ' ' && !char.IsSurrogate(under) && !char.IsSurrogate(glyph))
+                    {
+                        try
+                        {
+                            string joined = new string(new char[] { under, glyph }).Normalize(NormalizationForm.FormC);
+                            if (joined.Length == 1) line.Cells[px].Ch = joined[0];
+                        }
+                        catch (ArgumentException) { }      // a noncharacter such as U+FFFF: it stays as it was
+                    }
                     _active.MarkDirty(_active.CursorY);
                 }
                 return;
             }
 
+            _lastPrinted = glyph;
             bool wide = CharWidth.IsWide(glyph);
             int width = wide ? 2 : 1;
 
             if (_pendingWrap && AutoWrap)
             {
-                _active.GetRow(_active.CursorY).Wrapped = true;
+                Line full = _active.GetRow(_active.CursorY);
+                full.Wrapped = true;
+                full.WrapAt = _active.Cols;
                 CarriageReturn();
                 LineFeedInRegion();
                 _pendingWrap = false;
@@ -276,7 +305,9 @@ namespace PSTerm.Vt
             {
                 if (AutoWrap)
                 {
-                    _active.GetRow(_active.CursorY).Wrapped = true;
+                    Line early = _active.GetRow(_active.CursorY);
+                    early.Wrapped = true;
+                    early.WrapAt = _active.CursorX;
                     CarriageReturn();
                     LineFeedInRegion();
                 }
@@ -287,7 +318,8 @@ namespace PSTerm.Vt
                 }
             }
 
-            Line row = _active.GetRow(_active.CursorY);
+            Line row = _active.EditRow(_active.CursorY);
+            if (row.Time == 0 && glyph != ' ') row.Time = DateTime.Now.Ticks;
 
             if (InsertMode)
             {
@@ -318,6 +350,17 @@ namespace PSTerm.Vt
                 _active.CursorX = _active.Cols - 1;
                 _pendingWrap = true;
             }
+        }
+
+        private char _lastPrinted;
+
+        /// <summary>REP: the last character again. Never more than a screenful, whatever is asked.</summary>
+        private void Repeat(int times)
+        {
+            if (_lastPrinted == '\0') return;
+            char again = _lastPrinted;
+            int most = _active.Cols * _active.Rows;
+            for (int i = 0; i < Math.Max(1, Math.Min(times, most)); i++) Print(again);
         }
 
         private static void ShiftRight(Line row, int from, int by)
@@ -521,7 +564,7 @@ namespace PSTerm.Vt
             e.Bg = Color.Default;
             e.Flags = CellFlags.None;
             for (int r = 0; r < _active.Rows; r++)
-                _active.GetRow(r).Fill(e);
+                _active.EditRow(r).Fill(e);
             _active.CursorX = 0;
             _active.CursorY = 0;
             ResetScrollRegion();
@@ -606,8 +649,9 @@ namespace PSTerm.Vt
             {
                 // ---- cursor movement ----
                 case 'A': MoveCursor(0, -Math.Max(1, Arg(p, count, 0, 1))); break;              // CUU
-                case 'B': MoveCursor(0, Math.Max(1, Arg(p, count, 0, 1))); break;               // CUD
-                case 'C': MoveCursor(Math.Max(1, Arg(p, count, 0, 1)), 0); break;               // CUF
+                case 'B': case 'e': MoveCursor(0, Math.Max(1, Arg(p, count, 0, 1))); break;     // CUD / VPR
+                case 'b': Repeat(Arg(p, count, 0, 1)); break;                                   // REP
+                case 'C': case 'a': MoveCursor(Math.Max(1, Arg(p, count, 0, 1)), 0); break;     // CUF / HPR
                 case 'D': MoveCursor(-Math.Max(1, Arg(p, count, 0, 1)), 0); break;              // CUB
                 case 'E': CarriageReturn(); MoveCursor(0, Math.Max(1, Arg(p, count, 0, 1))); break;  // CNL
                 case 'F': CarriageReturn(); MoveCursor(0, -Math.Max(1, Arg(p, count, 0, 1))); break; // CPL
@@ -734,18 +778,18 @@ namespace PSTerm.Vt
             switch (mode)
             {
                 case 0: // cursor to end of screen
-                    _active.GetRow(_active.CursorY).Fill(_active.CursorX, _active.Cols, blank);
-                    for (int r = _active.CursorY + 1; r < _active.Rows; r++) _active.GetRow(r).Fill(blank);
+                    _active.EditRow(_active.CursorY).Fill(_active.CursorX, _active.Cols, blank);
+                    for (int r = _active.CursorY + 1; r < _active.Rows; r++) _active.EditRow(r).Fill(blank);
                     _active.MarkDirty(_active.CursorY, _active.Rows - 1);
                     break;
                 case 1: // start of screen to cursor
-                    for (int r = 0; r < _active.CursorY; r++) _active.GetRow(r).Fill(blank);
-                    _active.GetRow(_active.CursorY).Fill(0, _active.CursorX + 1, blank);
+                    for (int r = 0; r < _active.CursorY; r++) _active.EditRow(r).Fill(blank);
+                    _active.EditRow(_active.CursorY).Fill(0, _active.CursorX + 1, blank);
                     _active.MarkDirty(0, _active.CursorY);
                     break;
                 case 2: // whole screen
                 case 3: // whole screen + scrollback
-                    for (int r = 0; r < _active.Rows; r++) _active.GetRow(r).Fill(blank);
+                    for (int r = 0; r < _active.Rows; r++) _active.EditRow(r).Fill(blank);
                     if (mode == 3) _active.ClearHistory();
                     _active.MarkAllDirty();
                     break;
@@ -756,7 +800,7 @@ namespace PSTerm.Vt
         private void EraseInLine(int mode)
         {
             Cell blank = BlankCell;
-            Line row = _active.GetRow(_active.CursorY);
+            Line row = _active.EditRow(_active.CursorY);
             switch (mode)
             {
                 case 0: row.Fill(_active.CursorX, _active.Cols, blank); break;
@@ -769,7 +813,7 @@ namespace PSTerm.Vt
 
         private void EraseChars(int n)
         {
-            Line row = _active.GetRow(_active.CursorY);
+            Line row = _active.EditRow(_active.CursorY);
             row.Fill(_active.CursorX, Math.Min(_active.CursorX + n, _active.Cols), BlankCell);
             _active.MarkDirty(_active.CursorY);
             _pendingWrap = false;
@@ -795,7 +839,7 @@ namespace PSTerm.Vt
 
         private void InsertChars(int n)
         {
-            Line row = _active.GetRow(_active.CursorY);
+            Line row = _active.EditRow(_active.CursorY);
             int x = _active.CursorX;
             if (n > _active.Cols - x) n = _active.Cols - x;
             for (int c = _active.Cols - 1; c >= x + n; c--) row.Cells[c] = row.Cells[c - n];
@@ -806,7 +850,7 @@ namespace PSTerm.Vt
 
         private void DeleteChars(int n)
         {
-            Line row = _active.GetRow(_active.CursorY);
+            Line row = _active.EditRow(_active.CursorY);
             int x = _active.CursorX;
             if (n > _active.Cols - x) n = _active.Cols - x;
             for (int c = x; c < _active.Cols - n; c++) row.Cells[c] = row.Cells[c + n];
@@ -872,6 +916,7 @@ namespace PSTerm.Vt
                     case 1004: FocusReporting = set; break;
                     case 1005: MouseEncode = set ? MouseEncoding.Utf8 : MouseEncoding.X10; break;
                     case 1006: MouseEncode = set ? MouseEncoding.Sgr : MouseEncoding.X10; break;
+                    case 1007: AlternateScroll = set; break;
                     case 1015: MouseEncode = set ? MouseEncoding.Urxvt : MouseEncoding.X10; break;
                     case 1047: if (set) SwitchToAlternate(false); else SwitchToPrimary(true); break;
                     case 1048: if (set) SaveCursor(); else RestoreCursor(); break;
@@ -1053,13 +1098,24 @@ namespace PSTerm.Vt
                         _currentLink = string.IsNullOrEmpty(uri) ? (ushort)0 : RegisterLink(uri);
                         break;
                     }
-                case 10: if (payload == "?") Send("\x1b]10;rgb:ffff/ffff/ffff\x1b\\"); break; // report fg (only when asked)
-                case 11: if (payload == "?") Send("\x1b]11;rgb:0000/0000/0000\x1b\\"); break; // report bg
+                case 10: if (payload == "?") ReportColour(10, ForegroundRgb); break; // only when asked
+                case 11: if (payload == "?") ReportColour(11, BackgroundRgb); break;
                 case 104: break; // reset palette
                 // 4 (set palette) and 52 (clipboard) are intentionally not honoured:
                 // a remote device should not be able to repaint the operator's theme or
                 // read and write the local clipboard.
             }
+        }
+
+        /// <summary>The colours shown, as 0xRRGGBB, for programs that ask (they choose dark or light by it).</summary>
+        public int ForegroundRgb = 0xFFFFFF;
+        public int BackgroundRgb = 0x000000;
+
+        private void ReportColour(int which, int rgb)
+        {
+            int r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
+            Send("\x1b]" + which.ToString(System.Globalization.CultureInfo.InvariantCulture) + ";rgb:"
+                + (r * 257).ToString("x4") + "/" + (g * 257).ToString("x4") + "/" + (b * 257).ToString("x4") + "\x1b\\");
         }
 
         private System.Collections.Generic.List<string> _links = new System.Collections.Generic.List<string>();

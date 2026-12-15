@@ -14,9 +14,9 @@ public readonly record struct ReconnectDecision(bool Reconnect, string Why, int 
 
 public static class AutoReconnect
 {
-    public const int MaxAttempts = 5;
+    public const int MaxAttempts = 12;
 
-    /// <summary>The first wait, in seconds; later ones are twice and three times as long. The tests shorten it.</summary>
+    /// <summary>The first wait, in seconds; later ones are two, three and six times as long. The tests shorten it.</summary>
     public static int BaseDelaySeconds = 10;
 
     public static ReconnectDecision Decide(Profile profile, int attempt, double uptimeSeconds, bool neverConnected, int? exitCode, bool authFailed, string lastCommand)
@@ -31,7 +31,8 @@ public static class AutoReconnect
         if (!neverConnected && exitCode == 0 && profile.Type == "SSH") return No("The session ended normally.");
         if (attempt >= MaxAttempts) return No("It did not come back after " + MaxAttempts + " attempts.");
         int next = attempt + 1;
-        int delay = BaseDelaySeconds * (next <= 2 ? 1 : next <= 4 ? 2 : 3);
+        // Quick at first for a flapping link, then once a minute: a switch can take five minutes and more to reload.
+        int delay = BaseDelaySeconds * (next <= 2 ? 1 : next <= 4 ? 2 : next <= 6 ? 3 : 6);
         return new ReconnectDecision(true, "", next, Math.Max(0, delay));
     }
 

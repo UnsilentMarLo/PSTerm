@@ -399,6 +399,8 @@ function New-PSTermDefaultSettings {
         pacePasteLines   = 1
         # Paint a few words in colour as they are drawn (down, err-disabled, % Invalid input, ...).
         highlightKeywords = $false
+        # When each line arrived, at its right end.
+        showLineTimes = $false
         # Terminal colours of connections that set none, and whose folders set none: a scheme name and,
         # beside it, single colours as #RRGGBB. '' = the scheme's.
         terminalScheme     = ''
@@ -446,6 +448,7 @@ function Get-PSTermKeyActions {
     @(
         @{ Name = 'palette'; Label = 'Command palette'; Default = 'Ctrl+Shift+P' }
         @{ Name = 'quickconnect'; Label = 'Go to the connect bar'; Default = 'Ctrl+Shift+T' }
+        @{ Name = 'search'; Label = 'Search the session list'; Default = 'Ctrl+Shift+S' }
         @{ Name = 'newconnection'; Label = 'New connection'; Default = '' }
         @{ Name = 'duplicate'; Label = 'Duplicate the tab'; Default = '' }
         @{ Name = 'reconnect'; Label = 'Reconnect'; Default = 'Ctrl+Shift+R' }
@@ -454,6 +457,9 @@ function Get-PSTermKeyActions {
         @{ Name = 'prevtab'; Label = 'Previous tab'; Default = 'Ctrl+Shift+Tab' }
         @{ Name = 'find'; Label = 'Find'; Default = 'Ctrl+Shift+F' }
         @{ Name = 'clearscrollback'; Label = 'Clear the scrollback'; Default = 'Ctrl+Shift+L' }
+        @{ Name = 'prevcommand'; Label = 'Scroll to the command before'; Default = 'Ctrl+Shift+Up' }
+        @{ Name = 'nextcommand'; Label = 'Scroll to the command after'; Default = 'Ctrl+Shift+Down' }
+        @{ Name = 'copyoutput'; Label = 'Copy the last command''s output'; Default = '' }
         @{ Name = 'break'; Label = 'Send break'; Default = '' }
         @{ Name = 'broadcast'; Label = 'Broadcast'; Default = '' }
         @{ Name = 'snippets'; Label = 'Snippets menu'; Default = '' }

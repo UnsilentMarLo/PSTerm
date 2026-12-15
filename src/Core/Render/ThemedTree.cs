@@ -346,9 +346,27 @@ namespace PSTerm.Render
             if (ButtonVisible(node)) right = ButtonRect(node).Left - 4;
 
             Rectangle textBounds = new Rectangle(textLeft, e.Bounds.Top, Math.Max(10, right - textLeft), e.Bounds.Height);
-            TextRenderer.DrawText(g, node.Text, section ? BoldFont() : Font, textBounds, fore,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
-                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            const TextFormatFlags rowFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
+            // "name   -   address": the address is there to check, the name to find, so the address is quieter.
+            // Drawn as one text twice, clipped on either side of the name, so nothing moves or is cut differently.
+            int cut = TagOf(node).StartsWith("p:", StringComparison.Ordinal) ? node.Text.IndexOf("   -   ", StringComparison.Ordinal) : -1;
+            if (cut > 0)
+            {
+                int edge = textBounds.Left + TextRenderer.MeasureText(g, node.Text.Substring(0, cut), Font, new Size(int.MaxValue, textBounds.Height), TextFormatFlags.NoPrefix).Width;
+                GraphicsState saved = g.Save();
+                g.SetClip(Rectangle.FromLTRB(textBounds.Left, textBounds.Top, Math.Min(edge, textBounds.Right), textBounds.Bottom), CombineMode.Intersect);
+                TextRenderer.DrawText(g, node.Text, Font, textBounds, fore, rowFlags | TextFormatFlags.PreserveGraphicsClipping);
+                g.Restore(saved);
+                if (edge < textBounds.Right)
+                {
+                    saved = g.Save();
+                    g.SetClip(Rectangle.FromLTRB(edge, textBounds.Top, textBounds.Right, textBounds.Bottom), CombineMode.Intersect);
+                    TextRenderer.DrawText(g, node.Text, Font, textBounds, _theme.TextMuted, rowFlags | TextFormatFlags.PreserveGraphicsClipping);
+                    g.Restore(saved);
+                }
+            }
+            else TextRenderer.DrawText(g, node.Text, section ? BoldFont() : Font, textBounds, fore, rowFlags);
 
             if (ButtonVisible(node)) DrawButton(g, node);
             DrawDropMark(g, node, row, indent);

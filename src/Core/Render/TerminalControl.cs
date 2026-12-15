@@ -29,6 +29,9 @@ using Cell = PSTerm.Vt.Cell;
 using CellFlags = PSTerm.Vt.CellFlags;
 using Line = PSTerm.Vt.Line;
 using ScreenBuffer = PSTerm.Vt.ScreenBuffer;
+using ScrollbackSearch = PSTerm.Vt.ScrollbackSearch;
+using TextMatch = PSTerm.Vt.TextMatch;
+using CommandEntry = PSTerm.Vt.CommandEntry;
 using TerminalEmulator = PSTerm.Vt.TerminalEmulator;
 using KeyEncoder = PSTerm.Vt.KeyEncoder;
 using KeyEncoderSettings = PSTerm.Vt.KeyEncoderSettings;
@@ -57,6 +60,14 @@ namespace PSTerm.Render
         public int Cols;
         public int Rows;
         public TerminalResizeEventArgs(int cols, int rows) { Cols = cols; Rows = rows; }
+    }
+
+    public sealed class TerminalLinkEventArgs : EventArgs
+    {
+        public TerminalLinkEventArgs(string url, string shown) { Url = url; Shown = shown; }
+        public string Url { get; private set; }
+        /// <summary>The text that was clicked.</summary>
+        public string Shown { get; private set; }
     }
 
     public class TerminalInputEventArgs : EventArgs
@@ -395,6 +406,7 @@ namespace PSTerm.Render
             {
                 if (value == null) return;
                 _palette = value;
+                TellColours();
                 BackColor = _palette.Background;
                 if (_scrollBar != null) _scrollBar.ApplyTheme(BuildScrollBarTheme());
                 DisposeCaches();
@@ -450,6 +462,7 @@ namespace PSTerm.Render
                 _term.Write(buffer, offset, count);
                 HoldViewport(before);
             }
+            _searchStale = true;
             _needsPaint = true;
         }
 
@@ -462,6 +475,7 @@ namespace PSTerm.Render
                 _term.Write(text);
                 HoldViewport(before);
             }
+            _searchStale = true;
             _needsPaint = true;
         }
 
@@ -603,7 +617,16 @@ namespace PSTerm.Render
         {
             term.Respond += OnTerminalRespond;
             term.Bell += OnTerminalBell;
+            TellColours();
             term.TitleChanged += OnTerminalTitle;
+        }
+
+        // A program that asks for the colours decides by them whether to draw for a dark or a light screen.
+        private void TellColours()
+        {
+            if (_term == null || _palette == null) return;
+            _term.ForegroundRgb = _palette.Foreground.ToArgb() & 0xFFFFFF;
+            _term.BackgroundRgb = _palette.Background.ToArgb() & 0xFFFFFF;
         }
 
         private void OnTerminalRespond(string s)
@@ -769,7 +792,7 @@ namespace PSTerm.Render
             lock (_sync)
             {
                 changed = (cols != _term.Cols || rows != _term.Rows);
-                if (changed) { _term.Resize(cols, rows); _hasSelection = false; }   // resizing moves lines in and out of the history
+                if (changed) { _term.Resize(cols, rows); _hasSelection = false; _searchStale = true; }   // resizing moves lines in and out of the history
             }
 
             if (changed)
@@ -984,6 +1007,26 @@ namespace PSTerm.Render
 
             int lines = SystemInformation.MouseWheelScrollLines;
             if (lines <= 0) lines = 3;
+
+            // A full-screen program (less, man) has no scrollback; the wheel moves in it with the arrow keys.
+            bool arrows, appCursor, appKeypad;
+            lock (_sync)
+            {
+                arrows = _term.IsAlternateScreen && _term.AlternateScroll;
+                appCursor = _term.ApplicationCursorKeys;
+                appKeypad = _term.ApplicationKeypad;
+            }
+            if (arrows)
+            {
+                string one = _keys.Encode(e.Delta > 0 ? TermKey.Up : TermKey.Down, '\0', TermModifiers.None, appCursor, appKeypad);
+                if (!string.IsNullOrEmpty(one))
+                {
+                    StringBuilder all = new StringBuilder();
+                    for (int i = 0; i < Math.Min(lines, 20); i++) all.Append(one);
+                    RaiseInput(all.ToString());
+                }
+                return;
+            }
             ScrollLines(e.Delta > 0 ? lines : -lines);
         }
 
@@ -1003,6 +1046,8 @@ namespace PSTerm.Render
 
         private void OnRenderTick(object sender, EventArgs e)
         {
+            // Marks of a search belong to text: when the text changes they are looked up again.
+            if (_searchStale && _searchRows != null && unchecked(Environment.TickCount - _searchMarked) >= 250) RefreshMarks();
             if (!_needsPaint) return;
             _needsPaint = false;
             // New output adds history, scrolls the view or leaves the alternate
@@ -1172,6 +1217,7 @@ namespace PSTerm.Render
 
                 int historyCount = _term.IsAlternateScreen ? 0 : _term.Primary.HistoryCount;
                 int topAbs = historyCount + 0 - _scrollOffset;
+                FindSelectedNeedle();
 
                 if (full)
                     g.FillRectangle(GetBrush(_palette.Background), 0, 0, _backWidth, _backHeight);
@@ -1222,6 +1268,129 @@ namespace PSTerm.Render
         private char[] _rowChars = new char[0];
 
         /// <summary>The highlight rules in use (null or empty for none). Painted over the text, never stored in it.</summary>
+        // Curly quotes, long dashes, non-breaking and invisible spaces: worth a question even in one line.
+        private static readonly System.Text.RegularExpressions.Regex OddCharacters = new System.Text.RegularExpressions.Regex(
+            "[\\u2018\\u2019\\u201A\\u201C\\u201D\\u201E\\u2013\\u2014\\u2212\\u00A0\\u202F\\u2007\\u200B-\\u200F\\u2060\\u00AD\\uFEFF\\u202A-\\u202E\\u2066-\\u2069]");
+
+        // =====================================================================
+        // Line times, and the other places the selected text is
+        // =====================================================================
+
+        private bool _showLineTimes;
+        /// <summary>Show when each line arrived, at its right end where the line leaves room.</summary>
+        public bool ShowLineTimes
+        {
+            get { return _showLineTimes; }
+            set { if (_showLineTimes == value) return; _showLineTimes = value; InvalidateAll(); }
+        }
+
+        private void RenderLineTime(Graphics g, int row, int abs, Line line, int cols)
+        {
+            if (!_showLineTimes || line.Time == 0 || _term.IsAlternateScreen || cols < 20) return;
+            // Said once per second of output, not on every line of a long listing.
+            if (row > 0 && abs > 0)
+            {
+                Line above = _term.Screen.GetAbsolute(abs - 1);
+                if (above.Time != 0 && above.Time / TimeSpan.TicksPerSecond == line.Time / TimeSpan.TicksPerSecond) return;
+            }
+            const int width = 9;      // a blank and HH:mm:ss
+            for (int c = cols - width; c < cols; c++)
+                if (c < line.Cells.Length && (line.Cells[c].Ch != ' ' || !line.Cells[c].Bg.Equals(Cell.Empty.Bg))) return;
+            string time = new DateTime(line.Time).ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+            Color fore = _palette.Foreground, back = _palette.Background;
+            Color faint = Color.FromArgb((fore.R + back.R) / 2, (fore.G + back.G) / 2, (fore.B + back.B) / 2);
+            TextRun run = new TextRun();
+            run.X = (cols - time.Length) * _cellWidth;
+            run.Y = row * _cellHeight + _baselineOffset;
+            run.Text = time;
+            run.Dx = new int[time.Length];
+            for (int i = 0; i < time.Length; i++) run.Dx[i] = _cellWidth;
+            run.Font = _font;
+            run.Colour = faint;
+            _pendingText.Add(run);
+        }
+
+        // What is selected, when it is something that could be looked for: a word or a few on one line.
+        private string _selectedNeedle;
+        private int[] _selectedSpots;
+
+        private void FindSelectedNeedle()
+        {
+            _selectedNeedle = null;
+            if (!_hasSelection || _selAnchorKey != _selEndKey) return;
+            string text = GetSelectedText();
+            if (text == null) return;
+            text = text.Trim();
+            if (text.Length >= 2 && text.Length <= 100 && text.IndexOf('\n') < 0) _selectedNeedle = text;
+        }
+
+        private void MapSelectedNeedle(Line line, int cols)
+        {
+            _selectedSpots = null;
+            if (_selectedNeedle == null) return;
+            StringBuilder text = new StringBuilder(cols);
+            for (int i = 0; i < cols && i < line.Cells.Length; i++)
+            {
+                char ch = line.Cells[i].Ch;
+                text.Append(ch == '\0' ? ' ' : ch);
+            }
+            string all = text.ToString();
+            int at = all.IndexOf(_selectedNeedle, StringComparison.Ordinal);
+            if (at < 0) return;
+            _selectedSpots = new int[cols];
+            while (at >= 0)
+            {
+                for (int i = at; i < at + _selectedNeedle.Length && i < cols; i++) _selectedSpots[i] = 1;
+                at = all.IndexOf(_selectedNeedle, at + _selectedNeedle.Length, StringComparison.Ordinal);
+            }
+        }
+
+        // =====================================================================
+        // Waiting for text
+        // =====================================================================
+
+        /// <summary>Where the cursor is, as a line that stays the same when history is dropped, and its column.</summary>
+        public void GetCursorMark(out long line, out int column)
+        {
+            lock (_sync) { line = _term.Screen.ScrolledLines + _term.CursorY; column = _term.CursorX; }
+        }
+
+        /// <summary>
+        /// Whether the text has appeared since that mark, in any case of letters. Lines a command was typed
+        /// on do not count, so the command that names the text does not answer for the device.
+        /// </summary>
+        public bool PrintedSince(long line, int column, string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            lock (_sync)
+            {
+                if (_term.IsAlternateScreen) return false;
+                ScreenBuffer screen = _term.Screen;
+                long evicted = screen.ScrolledLines - screen.HistoryCount;
+                System.Collections.Generic.HashSet<long> typed = new System.Collections.Generic.HashSet<long>();
+                foreach (CommandEntry command in _term.Marks.Find(screen, evicted)) typed.Add(command.Abs);
+                int from = (int)Math.Max(0, line - evicted);
+                for (int abs = from; abs < screen.TotalLines; abs++)
+                {
+                    if (typed.Contains(abs)) continue;
+                    // A line that wrapped goes on in the next one.
+                    StringBuilder whole = new StringBuilder();
+                    int first = abs;
+                    while (true)
+                    {
+                        Line part = screen.GetAbsolute(abs);
+                        whole.Append(screen.GetLineText(abs));
+                        if (!part.Wrapped || abs + 1 >= screen.TotalLines) break;
+                        abs++;
+                    }
+                    string value = whole.ToString();
+                    if (first == from && line - evicted >= 0) value = value.Length > column ? value.Substring(column) : "";
+                    if (value.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                }
+            }
+            return false;
+        }
+
         public void SetHighlights(System.Collections.Generic.IList<HighlightRule> rules)
         {
             Highlighter h = (rules == null || rules.Count == 0) ? null : new Highlighter(rules);
@@ -1260,6 +1429,8 @@ namespace PSTerm.Render
             }
 
             MapHighlights(line, cols);
+            MapSearch(abs);
+            MapSelectedNeedle(line, cols);
 
             // Pass 1: backgrounds, merged into runs.
             int c = 0;
@@ -1340,6 +1511,7 @@ namespace PSTerm.Render
                 Array.Copy(dxBuf, dx, nDx);
                 DrawRun(g, run.ToString(), start, y, fore, font, styleFlags, c - start, dx);
             }
+            RenderLineTime(g, row, abs, line, cols);
         }
 
         private void DrawRun(Graphics g, string text, int startCol, int y, Color fore, Font font,
@@ -1407,6 +1579,31 @@ namespace PSTerm.Render
                 HighlightRule rule = _highlighter.Rule(_rowMap[col]);
                 if (!rule.Fore.IsEmpty) fore = rule.Fore;
                 if (!rule.Back.IsEmpty) back = rule.Back;
+            }
+
+            if (_rowSpans != null)
+            {
+                for (int i = 0; i < _rowSpans.Count; i++)
+                {
+                    int[] span = _rowSpans[i];
+                    if (col < span[0] || col >= span[1]) continue;
+                    bool dark = TerminalPalette.Luminance(_palette.Background) < 0.5;
+                    if (span[2] == 1) { back = Color.FromArgb(255, 190, 40); fore = Color.Black; }
+                    else
+                    {
+                        back = dark ? Color.FromArgb(104, 86, 24) : Color.FromArgb(255, 232, 150);
+                        if (ContrastTooLow(fore, back)) fore = PickReadable(back);
+                    }
+                    break;
+                }
+            }
+
+            if (_selectedSpots != null && col < _selectedSpots.Length && _selectedSpots[col] == 1)
+            {
+                // Weaker than the selection itself.
+                Color own = _palette.Background, mark = _palette.SelectionBackground;
+                back = Color.FromArgb((own.R + mark.R) / 2, (own.G + mark.G) / 2, (own.B + mark.B) / 2);
+                if (ContrastTooLow(fore, back)) fore = PickReadable(back);
             }
 
             if (_hasSelection && IsSelected(abs, col))
@@ -1828,6 +2025,19 @@ namespace PSTerm.Render
                 return;
             }
 
+            // Ctrl + click opens the link under the pointer.
+            if (e.Button == MouseButtons.Left && (Control.ModifierKeys & System.Windows.Forms.Keys.Control) != 0)
+            {
+                string shown;
+                string url = LinkAt(e.Location, out shown);
+                if (url != null)
+                {
+                    EventHandler<TerminalLinkEventArgs> clicked = LinkClicked;
+                    if (clicked != null) clicked(this, new TerminalLinkEventArgs(url, shown));
+                    return;
+                }
+            }
+
             if (e.Button == MouseButtons.Middle)
             {
                 PasteClipboard();
@@ -1883,6 +2093,7 @@ namespace PSTerm.Render
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (e.Button == MouseButtons.None) HoverLink(e.Location);
 
             if (!_selecting)
             {
@@ -1956,6 +2167,108 @@ namespace PSTerm.Render
 
         /// <summary>Raised for a right click when RightClick is Menu.</summary>
         public event EventHandler<MouseEventArgs> MenuRequested;
+
+        // =====================================================================
+        // Links
+        // =====================================================================
+
+        /// <summary>Ctrl + click on a link.</summary>
+        public event EventHandler<TerminalLinkEventArgs> LinkClicked;
+        /// <summary>The pointer is over a link with Ctrl held (Url), or has left it (null).</summary>
+        public event EventHandler<TerminalLinkEventArgs> LinkHovered;
+        private string _hoverLink;
+
+        private static readonly System.Text.RegularExpressions.Regex WebAddress = new System.Text.RegularExpressions.Regex(
+            @"https?://[^\s<>""'`|]+", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// The web address at a point: one a program marked as a link, or one written out in the text.
+        /// Only http and https are ever returned - what a device prints must not start anything else.
+        /// <paramref name="shown"/> is the text on the screen, which for a marked link need not be the address.
+        /// </summary>
+        public string LinkAt(Point location, out string shown)
+        {
+            shown = null;
+            int col, row;
+            if (!TryHitTest(location, out col, out row)) return null;
+            lock (_sync)
+            {
+                ScreenBuffer screen = _term.Screen;
+                int abs = AbsRowFor(row);
+                if (abs < 0 || abs >= screen.TotalLines) return null;
+                Line line = screen.GetAbsolute(abs);
+                if (col >= line.Cells.Length) return null;
+
+                ushort id = line.Cells[col].LinkId;
+                if (id != 0)
+                {
+                    string uri = _term.GetLink(id);
+                    if (uri == null || !IsWebAddress(uri)) return null;
+                    int from = col, to = col + 1;
+                    while (from > 0 && line.Cells[from - 1].LinkId == id) from--;
+                    while (to < line.Cells.Length && line.Cells[to].LinkId == id) to++;
+                    shown = screen.GetText(abs, from, abs, to, false);
+                    return uri;
+                }
+
+                // An address written out, which may run over a wrapped line.
+                int first = abs, last = abs;
+                while (first > 0 && abs - first < 8 && screen.GetAbsolute(first - 1).Wrapped) first--;
+                while (last < screen.TotalLines - 1 && last - abs < 8 && screen.GetAbsolute(last).Wrapped) last++;
+                StringBuilder text = new StringBuilder();
+                int at = -1;
+                for (int i = first; i <= last; i++)
+                {
+                    Line part = screen.GetAbsolute(i);
+                    int limit = i < last ? part.WrapLength : part.TrimmedLength();
+                    for (int c = 0; c < limit; c++)
+                    {
+                        if (i == abs && c == col) at = text.Length;
+                        if ((part.Cells[c].Flags & CellFlags.WideTrail) == 0) text.Append(part.Cells[c].Ch == '\0' ? ' ' : part.Cells[c].Ch);
+                    }
+                }
+                if (at < 0) return null;
+                foreach (System.Text.RegularExpressions.Match m in WebAddress.Matches(text.ToString()))
+                {
+                    // Punctuation that ends a sentence or closes a bracket is not part of the address.
+                    string url = TrimAddress(m.Value);
+                    if (at >= m.Index && at < m.Index + url.Length && IsWebAddress(url)) { shown = url; return url; }
+                }
+            }
+            return null;
+        }
+
+        // Punctuation after an address ends the sentence; a bracket ends it only when the address did not open it.
+        private static string TrimAddress(string url)
+        {
+            while (url.Length > 0)
+            {
+                char last = url[url.Length - 1];
+                bool drop = ".,;:!?".IndexOf(last) >= 0;
+                int pair = ")]}".IndexOf(last);
+                if (pair >= 0) drop = url.Split("([{"[pair]).Length < url.Split(last).Length;
+                if (!drop) break;
+                url = url.Substring(0, url.Length - 1);
+            }
+            return url;
+        }
+
+        private static bool IsWebAddress(string url)
+        {
+            Uri parsed;
+            return Uri.TryCreate(url, UriKind.Absolute, out parsed) && (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps);
+        }
+
+        private void HoverLink(Point location)
+        {
+            string url = null, shown = null;
+            if ((Control.ModifierKeys & System.Windows.Forms.Keys.Control) != 0) url = LinkAt(location, out shown);
+            if (url == _hoverLink) return;
+            _hoverLink = url;
+            Cursor = url == null ? Cursors.IBeam : Cursors.Hand;
+            EventHandler<TerminalLinkEventArgs> h = LinkHovered;
+            if (h != null) h(this, new TerminalLinkEventArgs(url, shown));
+        }
 
         /// <summary>Characters treated as part of a word for double-click selection.</summary>
         public string WordCharacters = "_-.:/\\~?=&%+@#";
@@ -2057,6 +2370,17 @@ namespace PSTerm.Render
             }
         }
 
+        /// <summary>The scrollback and the screen as text, wrapped lines joined; the selection is left alone.</summary>
+        public string GetAllText()
+        {
+            lock (_sync)
+            {
+                ScreenBuffer screen = _term.Screen;
+                if (screen.TotalLines == 0) return string.Empty;
+                return screen.GetText(0, 0, screen.TotalLines - 1, int.MaxValue, false).TrimEnd();
+            }
+        }
+
         public void CopySelection()
         {
             string text = GetSelectedText();
@@ -2107,7 +2431,7 @@ namespace PSTerm.Render
                 if (text[text.Length - 1] == '\r') lines--;
 
                 EventHandler<TerminalPasteEventArgs> confirm = PasteRequested;
-                if (lines > 1 && confirm != null)
+                if ((lines > 1 || OddCharacters.IsMatch(text)) && confirm != null)
                 {
                     TerminalPasteEventArgs args = new TerminalPasteEventArgs(text, lines);
                     confirm(this, args);
@@ -2139,33 +2463,222 @@ namespace PSTerm.Render
         // Search
         // =====================================================================
 
-        /// <summary>
-        /// Find text in the scrollback, searching upward from the current view.
-        /// Returns the absolute line number, or -1.
-        /// </summary>
-        public int FindInScrollback(string needle, int fromAbs, bool forward, bool matchCase)
-        {
-            if (string.IsNullOrEmpty(needle)) return -1;
-            StringComparison cmp = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        // Where the matches are: for each row (counted from the first line ever), from, to and whether
+        // it is the one the search stands on.
+        private Dictionary<long, List<int[]>> _searchRows;
+        private string _searchNeedle;
+        private bool _searchCase;
+        private bool _searchRegex;
+        private volatile bool _searchStale;
+        private int _searchMarked;
+        private List<int[]> _rowSpans;
+        private long _searchKey;
+        private int _searchCol;
+        private bool _searchStands;
+        private int _searchCount;
+        private int _searchPosition;
+        private string _searchError = string.Empty;
 
+        /// <summary>How many matches the last search found.</summary>
+        public int SearchCount { get { return _searchCount; } }
+        /// <summary>Which of them is shown, counted from the oldest; 0 when none is.</summary>
+        public int SearchPosition { get { return _searchPosition; } }
+        /// <summary>Why the last search could not be made, or empty.</summary>
+        public string SearchError { get { return _searchError; } }
+
+        /// <summary>
+        /// Mark every match and go to the next one older or newer than the one shown, round the
+        /// ends. With <paramref name="restart"/> the search begins again: at the newest match when
+        /// going older, at the oldest when going newer. False when there is no match.
+        /// </summary>
+        public bool SearchStep(string needle, bool matchCase, bool regex, bool older, bool restart)
+        {
+            List<TextMatch> hits;
+            string error;
+            long evicted;
             lock (_sync)
             {
-                ScreenBuffer screen = _term.Screen;
-                int total = screen.TotalLines;
-                if (total == 0) return -1;
+                hits = ScrollbackSearch.FindAll(_term.Screen, needle, matchCase, regex, out error);
+                evicted = EvictedLines();
+            }
+            if (hits.Count == 0)
+            {
+                ClearSearch();
+                _searchError = error ?? string.Empty;
+                return false;
+            }
+            _searchError = error ?? string.Empty;
+            _searchNeedle = needle; _searchCase = matchCase; _searchRegex = regex;
 
-                int step = forward ? 1 : -1;
-                int abs = fromAbs;
-                for (int n = 0; n < total; n++)
+            int index = older ? hits.Count - 1 : 0;
+            if (!restart && _searchStands)
+            {
+                for (int n = 0; n < hits.Count; n++)
                 {
-                    abs += step;
-                    if (abs < 0) abs = total - 1;
-                    if (abs >= total) abs = 0;
-
-                    if (screen.GetLineText(abs).IndexOf(needle, cmp) >= 0) return abs;
+                    int i = older ? hits.Count - 1 - n : n;
+                    long key = hits[i].StartAbs + evicted;
+                    int order = key != _searchKey ? key.CompareTo(_searchKey) : hits[i].StartCol.CompareTo(_searchCol);
+                    if (older ? order < 0 : order > 0) { index = i; break; }
                 }
             }
-            return -1;
+
+            Mark(hits, evicted, index);
+
+            int history, visible;
+            lock (_sync)
+            {
+                history = _term.IsAlternateScreen ? 0 : _term.Primary.HistoryCount;
+                visible = _term.Rows;
+            }
+            int top = history - Math.Min(_scrollOffset, history);
+            if (hits[index].StartAbs < top || hits[index].StartAbs >= top + visible) ScrollToLine(hits[index].StartAbs);
+            else InvalidateAll();
+            return true;
+        }
+
+        private void Mark(List<TextMatch> hits, long evicted, int index)
+        {
+            _searchStands = true;
+            _searchKey = hits[index].StartAbs + evicted;
+            _searchCol = hits[index].StartCol;
+            _searchCount = hits.Count;
+            _searchPosition = index + 1;
+
+            Dictionary<long, List<int[]>> rows = new Dictionary<long, List<int[]>>();
+            for (int i = 0; i < hits.Count; i++)
+            {
+                TextMatch hit = hits[i];
+                for (int abs = hit.StartAbs; abs <= hit.EndAbs; abs++)
+                {
+                    List<int[]> spans;
+                    if (!rows.TryGetValue(abs + evicted, out spans)) rows[abs + evicted] = spans = new List<int[]>(1);
+                    spans.Add(new int[] { abs == hit.StartAbs ? hit.StartCol : 0, abs == hit.EndAbs ? hit.EndCol : int.MaxValue, i == index ? 1 : 0 });
+                }
+            }
+            _searchRows = rows;
+            _searchStale = false;
+            _searchMarked = Environment.TickCount;
+        }
+
+        // The same search over the text as it is now, staying on the match shown (or the one before it).
+        private void RefreshMarks()
+        {
+            List<TextMatch> hits;
+            string error;
+            long evicted;
+            lock (_sync)
+            {
+                hits = ScrollbackSearch.FindAll(_term.Screen, _searchNeedle, _searchCase, _searchRegex, out error);
+                evicted = EvictedLines();
+            }
+            if (hits.Count == 0)
+            {
+                _searchRows.Clear();
+                _searchCount = 0;
+                _searchPosition = 0;
+                _searchStale = false;
+                _searchMarked = Environment.TickCount;
+            }
+            else
+            {
+                int index = 0;
+                for (int i = hits.Count - 1; i >= 0; i--)
+                {
+                    long key = hits[i].StartAbs + evicted;
+                    if (key < _searchKey || (key == _searchKey && hits[i].StartCol <= _searchCol)) { index = i; break; }
+                }
+                Mark(hits, evicted, index);
+            }
+            InvalidateAll();
+        }
+
+        /// <summary>Take the marks of a search away.</summary>
+        public void ClearSearch()
+        {
+            bool marked = _searchRows != null;
+            _searchRows = null;
+            _searchStands = false;
+            _searchCount = 0;
+            _searchPosition = 0;
+            _searchError = string.Empty;
+            if (marked) InvalidateAll();
+        }
+
+        private void MapSearch(int abs)
+        {
+            _rowSpans = null;
+            Dictionary<long, List<int[]>> rows = _searchRows;
+            if (rows != null) rows.TryGetValue(abs + EvictedLines(), out _rowSpans);
+        }
+
+        // =====================================================================
+        // Commands
+        // =====================================================================
+
+        /// <summary>The commands in the scrollback, oldest first. Lines are numbers into the buffer as it
+        /// is now, so use them at once.</summary>
+        public CommandEntry[] GetCommands()
+        {
+            lock (_sync)
+            {
+                if (_term.IsAlternateScreen) return new CommandEntry[0];
+                return _term.Marks.Find(_term.Primary, EvictedLines()).ToArray();
+            }
+        }
+
+        /// <summary>The command whose line or output is at this point of the control, or null.</summary>
+        public CommandEntry CommandAt(Point location)
+        {
+            CommandEntry[] commands = GetCommands();
+            if (commands.Length == 0 || _cellHeight <= 0) return null;
+            int abs;
+            lock (_sync) { abs = AbsRowFor(Math.Max(0, Math.Min(_term.Rows - 1, location.Y / _cellHeight))); }
+            for (int i = commands.Length - 1; i >= 0; i--)
+                if (abs >= commands[i].Abs && abs < commands[i].EndAbs) return commands[i];
+            return null;
+        }
+
+        /// <summary>What a command printed, without the prompt after it.</summary>
+        public string GetCommandOutput(CommandEntry command)
+        {
+            if (command == null || command.EndAbs <= command.OutputAbs) return string.Empty;
+            lock (_sync)
+            {
+                // A full scrollback drops lines at the top while a menu is open: the numbers move with it.
+                long moved = Math.Max(0, EvictedLines() - command.Evicted);
+                int from = (int)Math.Max(0, command.OutputAbs - moved);
+                int to = (int)Math.Max(-1, command.EndAbs - moved - 1);
+                if (to < from) return string.Empty;
+                return _term.Screen.GetText(from, 0, to, int.MaxValue, false).TrimEnd();
+            }
+        }
+
+        /// <summary>
+        /// Scroll to the command above the top of the view, or below it, and return it. Going newer
+        /// past the last one goes to the end of the output and returns null.
+        /// </summary>
+        public CommandEntry JumpToCommand(bool older)
+        {
+            CommandEntry[] commands = GetCommands();
+            if (commands.Length == 0) return null;
+            int history;
+            lock (_sync) { history = _term.Primary.HistoryCount; }
+            int top = history - Math.Min(_scrollOffset, history);
+            CommandEntry target = null;
+            if (older)
+            {
+                for (int i = commands.Length - 1; i >= 0; i--) if (commands[i].Abs < top) { target = commands[i]; break; }
+                if (target == null) return null;
+            }
+            else
+            {
+                for (int i = 0; i < commands.Length; i++) if (commands[i].Abs > top) { target = commands[i]; break; }
+            }
+            // A command already on the last screen cannot be brought to the top: the end is shown.
+            _scrollOffset = target == null ? 0 : Math.Max(0, history - target.Abs);
+            UpdateScrollBar();
+            InvalidateAll();
+            return target;
         }
 
         /// <summary>Scroll so that the given absolute line is visible.</summary>

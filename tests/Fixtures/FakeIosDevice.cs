@@ -153,6 +153,12 @@ public class FakeIosDevice : ITerminalBackend
                 if (text == "no" || text == "yes") { _stage = "reload-confirm"; o.Append("Reload scheduled in a few minutes by console\r\nProceed with reload? [confirm]"); }
                 else o.Append("% Please answer 'yes' or 'no'.\r\nSystem configuration has been modified. Save? [yes/no]: ");
                 return;
+            case "question":
+                _stage = ""; o.Append(Prompt);
+                return;
+            case "banner":
+                if (text.IndexOf('^') >= 0) { _stage = ""; o.Append(Prompt); }
+                return;
             case "reload-confirm":
                 _stage = "";
                 if (text.Length == 0) { ReloadArmed = true; o.Append(Prompt); }
@@ -180,6 +186,8 @@ public class FakeIosDevice : ITerminalBackend
             ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(1500); Emit(Prompt); });
             return;
         }
+        if (cmd == "confirm-me") { _stage = "question"; o.Append("Clear counters on this interface [confirm]"); return; }
+        if (cmd == "banner") { _stage = "banner"; o.Append("Enter TEXT message.  End with the character '^'.\r\n"); return; }
         if (cmd == "enable" && _mode == "user") { _stage = "enable-pw"; o.Append("Password: "); return; }
         if (cmd == "terminal" && w.Length == 3 && w[1] == "length") { PageLength = int.Parse(w[2]); o.Append(Prompt); return; }
 

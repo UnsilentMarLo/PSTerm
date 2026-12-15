@@ -58,6 +58,32 @@ function Find-PSTermRiskyLine {
     }
 }
 
+function Find-PSTermOddCharacter {
+    <#
+    .SYNOPSIS
+        Lines with characters that look like ordinary ones, or like nothing, but are not: curly quotes,
+        long dashes, non-breaking and invisible spaces. Documents and chat programs put them in.
+    .OUTPUTS
+        Objects with LineNumber (1-based) and What.
+    #>
+    [CmdletBinding()]
+    param([AllowNull()][AllowEmptyString()][string]$Text)
+
+    if ([string]::IsNullOrEmpty($Text)) { return }
+    $kinds = @(
+        @{ Rx = '[\u2018\u2019\u201A\u201C\u201D\u201E]'; What = 'curly quotes' }
+        @{ Rx = '[\u2013\u2014\u2212]'; What = 'a long dash instead of a hyphen' }
+        @{ Rx = '[\u00A0\u202F\u2007]'; What = 'a non-breaking space' }
+        @{ Rx = '[\u200B-\u200F\u2060\u00AD\uFEFF\u202A-\u202E\u2066-\u2069]'; What = 'an invisible character' }
+    )
+    $number = 0
+    foreach ($line in ($Text -split "`r`n|`n|`r")) {
+        $number++
+        $found = @($kinds | Where-Object { $line -match $_.Rx } | ForEach-Object { $_.What })
+        if ($found.Count) { [pscustomobject]@{ LineNumber = $number; What = $found -join ', ' } }
+    }
+}
+
 function Get-PSTermPasteWarning {
     <#
     .SYNOPSIS
@@ -66,9 +92,18 @@ function Get-PSTermPasteWarning {
     [CmdletBinding()]
     param([AllowNull()][AllowEmptyString()][string]$Text, [int]$Show = 4)
 
+    $parts = @()
     $found = @(Find-PSTermRiskyLine -Text $Text)
-    if ($found.Count -eq 0) { return '' }
-    $lines = @($found | Select-Object -First $Show | ForEach-Object { "  line $($_.LineNumber): $($_.Text)  ($($_.Reason))" })
-    $more = $(if ($found.Count -gt $Show) { "`r`n  and $($found.Count - $Show) more" } else { '' })
-    "Careful - this paste contains commands that can interrupt service:`r`n" + ($lines -join "`r`n") + $more
+    if ($found.Count) {
+        $lines = @($found | Select-Object -First $Show | ForEach-Object { "  line $($_.LineNumber): $($_.Text)  ($($_.Reason))" })
+        $more = $(if ($found.Count -gt $Show) { "`r`n  and $($found.Count - $Show) more" } else { '' })
+        $parts += "Careful - this paste contains commands that can interrupt service:`r`n" + ($lines -join "`r`n") + $more
+    }
+    $odd = @(Find-PSTermOddCharacter -Text $Text)
+    if ($odd.Count) {
+        $lines = @($odd | Select-Object -First $Show | ForEach-Object { "  line $($_.LineNumber): $($_.What)" })
+        $more = $(if ($odd.Count -gt $Show) { "`r`n  and $($odd.Count - $Show) more lines" } else { '' })
+        $parts += "Some characters are not the ones they look like, and a device may refuse or misread them:`r`n" + ($lines -join "`r`n") + $more
+    }
+    $parts -join "`r`n`r`n"
 }

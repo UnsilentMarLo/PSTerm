@@ -489,6 +489,179 @@ Test-Case 'the noise pattern recognises the forms of a log line, and not ordinar
     foreach ($no in 'sw1#show version', 'Cisco IOS Software, Version 15.2(7)E3', 'Nov 18 is a date', '% Invalid input detected at marker.', 'GigabitEthernet0/1 is up') { Assert-True (-not $rx.IsMatch($no)) "taken for noise: $no" }
 }
 
+Test-Case 'a paced paste does not answer the device''s question with its next line' {
+    $t = New-PasteSession
+    $t.Session.SendPaced("show version`rconfirm-me`rshow version`rshow version`r")
+    Wait-NotPacing $t.Session
+    Assert-Equal 'show version|confirm-me' (@($t.Device.Sent) -join '|') 'the paste went on into [confirm]'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a paste waiting behind one that stopped at a question is not sent, one behind a good one is' {
+    $t = New-PasteSession
+    $t.Session.SendPaced("show version`rconfirm-me`rshow version`r")
+    $t.Session.SendPaced("show clock`rshow users`r")
+    Wait-NotPacing $t.Session
+    Assert-Equal 'show version|confirm-me' (@($t.Device.Sent) -join '|') 'the waiting paste was typed into the question'
+    $t.Session.Dispose()
+
+    $t = New-PasteSession
+    $t.Session.SendPaced("show version`rslow`r")
+    $t.Session.SendPaced("show clock`r")
+    $t.Session.SendPaced("show users`rshow version`r")
+    Wait-NotPacing $t.Session
+    Assert-Equal 'show version|slow|show clock|show users|show version' (@($t.Device.Sent) -join '|') 'the waiting pastes, in their order'
+    $t.Session.Dispose()
+}
+
+Test-Case 'a cancelled paste takes the waiting one with it' {
+    $t = New-PasteSession
+    $t.Session.SendPaced("slow`rslow`rslow`r")
+    $t.Session.SendPaced("show clock`r")
+    Start-Sleep -Milliseconds 100
+    $t.Session.CancelPaced()
+    Wait-NotPacing $t.Session
+    Assert-True (@($t.Device.Sent) -notcontains 'show clock') (@($t.Device.Sent) -join '|')
+    $t.Session.Dispose()
+}
+
+Test-Case 'only an invitation to go on counts as asking for Return' {
+    $term = New-Object PSTerm.Vt.TerminalEmulator(80, 10, 100)
+    $session = New-Object PSTerm.TerminalSession((New-Object FakeIosDevice), (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    foreach ($line in 'Press RETURN to get started!', 'Please press Enter to activate this console.', 'Press any key to continue') {
+        $term.Write("`r`n$line"); Assert-True ($session.AsksForReturn()) $line
+    }
+    foreach ($line in 'Press any key to stop autoboot: 3', 'Press enter to interrupt the boot', 'Press any key to enter setup') {
+        $term.Write("`r`n$line"); Assert-True (-not $session.AsksForReturn()) "Enter would be pressed into: $line"
+    }
+    $session.Dispose()
+}
+
+Test-Case 'a paced paste goes on into a question when the next line can only be an answer' {
+    $t = New-PasteSession
+    $t.Session.SendPaced("confirm-me`ry`rshow version`r")
+    Wait-NotPacing $t.Session
+    Assert-Equal 'confirm-me|y|show version' (@($t.Device.Sent) -join '|')
+    $t.Session.Dispose()
+}
+
+Test-Case 'a paced paste stops at a line the device refuses' {
+    $t = New-PasteSession
+    $t.Device.Refuse = 'interface Gi9/9'
+    $t.Session.SendPaced("show version`rinterface Gi9/9`rshutdown`r")
+    Wait-NotPacing $t.Session
+    Assert-Equal 'show version|interface Gi9/9' (@($t.Device.Sent) -join '|')
+    $t.Session.Dispose()
+}
+
+Test-Case 'banner text, which has no prompt after each line, is not held up or taken for a question' {
+    $t = New-PasteSession
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $t.Session.SendPaced("banner motd ^`rWho goes there?`rAuthorised staff only:`r^`rshow version`r")
+    Wait-NotPacing $t.Session 30000
+    Assert-Equal 5 @($t.Device.Sent).Count 'lines that arrived'
+    Assert-True ($sw.Elapsed.TotalSeconds -lt 10) "the banner took $([int]$sw.Elapsed.TotalSeconds) s"
+    $t.Session.Dispose()
+}
+
+Test-Case 'a command prompt is told from a login, a password and a question' {
+    $prompts = 'Router>', 'sw1#', 'sw1(config-if)#', 'ciscoasa/ctx# ', '<HUAWEI>', '[HUAWEI]', '[HUAWEI-GigabitEthernet0/0/1]', 'user@host:~$ ', '[root@host ~]# ', 'root@host:~/my dir# ', 'user@host ~ % ', 'C:\Users\me>', 'PS C:\Program Files> ', '[admin@MikroTik] > ', 'FGT # ', '$ ', 'vyos@vyos# '
+    foreach ($line in $prompts) { Assert-True ([PSTerm.TerminalSession]::IsCommandPromptLine($line)) "not a prompt: $line" }
+    $others = 'Password:', 'Username: ', 'login: ', 'Enter passphrase for key ''x'': ', 'Proceed with reload? [confirm]', '[confirm]', '[y/n]', '[yes/no]', 'Are you sure (y/n)', 'Destination filename [startup-config]?', 'How many bits in the modulus [512]: ', '########', '***', ' 45%', 'Press RETURN to get started.', ''
+    foreach ($line in $others) { Assert-True (-not [PSTerm.TerminalSession]::IsCommandPromptLine($line)) "taken for a prompt: $line" }
+    foreach ($line in 'Password:', 'Proceed with reload? [confirm]', '[confirm]', 'Destination filename [startup-config]?', 'How many bits in the modulus [512]: ') { Assert-True ([PSTerm.TerminalSession]::IsQuestionLine($line)) "not a question: $line" }
+    foreach ($line in 'sw1#', '[HUAWEI]', 'Building configuration...', '--More--') { Assert-True (-not [PSTerm.TerminalSession]::IsQuestionLine($line)) "taken for a question: $line" }
+}
+
+# ---- commands sent after connecting (the window's own timer, without the window)
+Add-Type -AssemblyName System.Windows.Forms
+. (Join-Path $root 'src\Ui\Connections.ps1')
+
+function Wait-Pumping([int]$ms, [scriptblock]$Until) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $ms) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 30
+        if ($Until -and (& $Until)) { return }
+    }
+}
+
+function New-AutoInputTab($session, [string]$type) {
+    [pscustomobject]@{ Session = $session; Closed = $false; Profile = [pscustomobject]@{ type = $type } }
+}
+
+Test-Case 'commands after connecting are not typed into the password prompt, or while the password is checked' {
+    $device = New-Object FakeIosDevice
+    $device.RequireLoginPassword = $true
+    $device.AuthDelayMs = 2000
+    $term = New-Object PSTerm.Vt.TerminalEmulator(120, 40, 1000)
+    $session = New-Object PSTerm.TerminalSession($device, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    $session.Connect()
+    Start-PSTermAutoInput -Tab (New-AutoInputTab $session 'SSH') -Lines @('show clock', 'show users')
+    Wait-Pumping 6000
+    Assert-Equal 0 @($device.Sent).Count 'something was typed at the password prompt'
+    $session.Send("loginpw`r")
+    Wait-Pumping 1500
+    Assert-Equal 1 @($device.Sent).Count 'something was typed while the password was checked'
+    Wait-Pumping 6000 { @($device.Sent).Count -ge 3 }
+    Assert-Equal 'loginpw|show clock|show users' (@($device.Sent) -join '|')
+    $session.Dispose()
+}
+
+Test-Case 'a silent serial console is woken with one Enter, then sent the commands at its prompt' {
+    $device = New-Object FakeIosDevice
+    $device.StartDelayMs = 600000      # says nothing of its own
+    $term = New-Object PSTerm.Vt.TerminalEmulator(120, 40, 1000)
+    $session = New-Object PSTerm.TerminalSession($device, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    $session.Connect()
+    Start-PSTermAutoInput -Tab (New-AutoInputTab $session 'Serial') -Lines @('show clock')
+    Wait-Pumping 9000 { @($device.Sent).Count -ge 2 }
+    Assert-Equal '|show clock' (@($device.Sent) -join '|')
+    $session.Dispose()
+}
+
+Test-Case 'a local shell takes the commands at any quiet line, and gets no Enter of its own' {
+    $term = New-Object PSTerm.Vt.TerminalEmulator(80, 10, 100)
+    $device = New-Object FakeIosDevice
+    $device.StartDelayMs = 600000
+    $session = New-Object PSTerm.TerminalSession($device, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    $session.Connect()
+    $term.Write('~ ' + [char]0x276F + ' ')
+    Start-PSTermAutoInput -Tab (New-AutoInputTab $session 'Shell') -Lines @('git status')
+    Wait-Pumping 3000 { @($device.Sent).Count -ge 1 }
+    Assert-Equal 'git status' (@($device.Sent) -join '|')
+    $session.Dispose()
+}
+
+Test-Case 'commands after connecting are given up, not typed blind, when no prompt appears' {
+    $device = New-Object FakeIosDevice
+    $device.RequireLoginPassword = $true
+    $term = New-Object PSTerm.Vt.TerminalEmulator(120, 40, 1000)
+    $session = New-Object PSTerm.TerminalSession($device, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    $session.Connect()
+    Start-PSTermAutoInput -Tab (New-AutoInputTab $session 'Telnet') -Lines @('show clock') -GiveUpMs 2000
+    Wait-Pumping 3000
+    $session.Send("loginpw`r")
+    Wait-Pumping 2000
+    Assert-Equal 'loginpw' (@($device.Sent) -join '|')
+    $session.Dispose()
+}
+
+Test-Case 'a session counts as logged in at a command prompt, not at the password prompt' {
+    $device = New-Object FakeIosDevice
+    $device.RequireLoginPassword = $true
+    $term = New-Object PSTerm.Vt.TerminalEmulator(120, 40, 1000)
+    $session = New-Object PSTerm.TerminalSession($device, (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    $session.Connect()
+    Start-Sleep -Milliseconds 600
+    Assert-True (-not $session.LooksLoggedIn(1000)) 'logged in at Password:'
+    Assert-True (-not $session.LooksLoggedIn(60000)) 'logged in at Password: after a minute'
+    $session.Send("loginpw`r")
+    Start-Sleep -Milliseconds 700
+    Assert-True ($session.LooksLoggedIn(1000)) 'not logged in at the prompt'
+    $session.Dispose()
+}
+
 Test-Case 'a block size of zero or less means line by line' {
     $t = New-PasteSession
     $t.Session.SendPaced("show version`rslow`rshow version`r", 0)
@@ -605,6 +778,88 @@ finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyCon
 . (Join-Path $PSScriptRoot 'Fixtures\UpdateTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\HostKeyChangeTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\ModuleTests.ps1')
+
+Write-Host "`nCopying a file to a device" -ForegroundColor Yellow
+
+$copyFile = Join-Path ([System.IO.Path]::GetTempPath()) "pst-copy-$([Guid]::NewGuid().ToString('N')).bin"
+[System.IO.File]::WriteAllText($copyFile, 'abc')      # MD5 900150983cd24fb0d6963f7d28e17f72
+$copyName = Split-Path -Leaf $copyFile
+$copyProfile = New-PSTermProfile -Name 'sw'; $copyProfile.ssh.host = '10.0.0.2'; $copyProfile.ssh.localForwards = @('1:h:2')
+$copyLogin = [pscustomobject]@{ User = 'admin'; Password = 'pw'; HostName = ''; TrustHostKey = $false }
+
+function Invoke-TestCopy {
+    <# A device that answers from a table; what it was asked and what was uploaded are recorded. #>
+    param([hashtable]$Answers, [string]$Prompt = 'sw1#', [string]$Destination = 'flash:')
+    $seen = @{ Commands = (New-Object System.Collections.ArrayList); Uploads = (New-Object System.Collections.ArrayList) }
+    $open = {
+        # A closure takes the locals of where it is made, so the ones the method needs are made local here.
+        $seen = $seen; $Answers = $Answers
+        $s = [pscustomobject]@{ Prompt = $Prompt }
+        $s | Add-Member -MemberType ScriptMethod -Name Dispose -Value { }
+        $s | Add-Member -MemberType ScriptMethod -Name Invoke -Value {
+            param($command, $ms, $confirm, $yesno)
+            [void]$seen.Commands.Add($command)
+            $key = @($Answers.Keys | Where-Object { $command -like "$_*" })[0]
+            [pscustomobject]@{ Succeeded = $true; TimedOut = $false; Error = ''; Lines = @($(if ($key) { $Answers[$key] })) }
+        }.GetNewClosure()
+        $s
+    }.GetNewClosure()
+    $upload = { param($options, $path, $remote) [void]$seen.Uploads.Add("$($options.User)@$($options.Host) $remote") }.GetNewClosure()
+    $problem = ''; $result = $null
+    try { $result = Copy-PSTermDeviceFile -Profile $copyProfile -Login $copyLogin -Driver (Get-PSTermDriver -Name 'cisco-ios') -Path $copyFile -Destination $Destination -OpenSession $open -Upload $upload }
+    catch { $problem = $_.Exception.Message }
+    [pscustomobject]@{ Result = $result; Problem = $problem; Commands = @($seen.Commands); Uploads = @($seen.Uploads) }
+}
+$md5Line = 'verify /md5 (flash:/x) = 900150983cd24fb0d6963f7d28e17f72'
+$dirFree = @('Directory of flash:/', '    1  drw-        4096  Oct 14 2021 10:00:00 +00:00  .installer', '1000000 bytes total (5000 bytes free)')
+$scpOn = @('ip scp server enable')
+
+Test-Case 'a file is copied after the space and the SCP server are checked, then verified' {
+    $r = Invoke-TestCopy -Answers @{ 'dir' = $dirFree; 'show running-config' = $scpOn; 'verify /md5' = @('.....Done!', $md5Line) }
+    Assert-Equal '' $r.Problem
+    Assert-Equal "admin@10.0.0.2 flash:/$copyName" ($r.Uploads -join ',')
+    Assert-True ($r.Result.Copied -and $r.Result.Md5 -eq '900150983cd24fb0d6963f7d28e17f72') $r.Result.Message
+    Assert-Equal "dir flash:|show running-config | include ip scp server|verify /md5 flash:/$copyName" ($r.Commands -join '|')
+}
+Test-Case 'a file already there with the same size is only verified' {
+    $listing = $dirFree + "    2  -rw-           3   Dec 1 2026 10:00:00 +00:00  $copyName"
+    $r = Invoke-TestCopy -Answers @{ 'dir' = $listing; 'verify /md5' = @($md5Line) }
+    Assert-True (-not $r.Problem -and -not $r.Result.Copied -and $r.Uploads.Count -eq 0) "$($r.Problem) $($r.Uploads)"
+}
+Test-Case 'nothing is copied without room, without the SCP server, or from an unprivileged prompt' {
+    $r = Invoke-TestCopy -Answers @{ 'dir' = @('100 bytes total (2 bytes free)') }
+    Assert-True ($r.Problem -match 'Not enough space' -and $r.Uploads.Count -eq 0) $r.Problem
+    $r = Invoke-TestCopy -Answers @{ 'dir' = $dirFree; 'show running-config' = @() }
+    Assert-True ($r.Problem -match 'ip scp server enable' -and $r.Uploads.Count -eq 0) $r.Problem
+    $r = Invoke-TestCopy -Answers @{ 'dir' = $dirFree } -Prompt 'sw1>'
+    Assert-True ($r.Problem -match 'privileged' -and $r.Commands.Count -eq 0) $r.Problem
+}
+Test-Case 'a checksum that differs is reported, and a destination that is not one is refused' {
+    $r = Invoke-TestCopy -Answers @{ 'dir' = $dirFree; 'show running-config' = $scpOn; 'verify /md5' = @('verify /md5 (flash:/x) = 00000000000000000000000000000000') }
+    Assert-True ($r.Problem -match 'damaged') $r.Problem
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-TestCopy -Answers @{} -Destination ('flash:' + ('a' * 40) + ' x')
+    Assert-True ($r.Problem -match 'not a place' -and $clock.Elapsed.TotalSeconds -lt 5) "$($r.Problem) after $([int]$clock.Elapsed.TotalSeconds) s"
+    $r = Invoke-TestCopy -Answers @{} -Destination 'flash: ; reload'
+    Assert-True ($r.Problem -match 'not a place' -and $r.Commands.Count -eq 0) $r.Problem
+}
+Test-Case 'through a jump host the device password answers only a question that names the device' {
+    foreach ($case in @(@('lab@jump.example', $false), @('lab@sw.example', $true))) {
+        # cmd stands in for scp: it asks as ssh does and says what it was given.
+        $line = 'cmd.exe /v /c "set /p x=' + $case[0] + '''s password: & echo got !x!"'
+        $scp = New-Object PSTerm.Automation.ScpUpload($line, 'device-secret', '', 'sw.example')
+        try {
+            $scp.Start()
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            while (-not $scp.Done -and $clock.ElapsedMilliseconds -lt 8000) { Start-Sleep -Milliseconds 50 }
+            Start-Sleep -Milliseconds 300
+            if ($case[1]) { Assert-True ($scp.Output -match 'got device-secret') "not answered: $($scp.Output) $($scp.Problem)" }
+            else { Assert-True ($scp.Problem -match 'was not sent' -and $scp.Output -notmatch 'device-secret') "$($scp.Problem) $($scp.Output)" }
+        }
+        finally { $scp.Dispose() }
+    }
+}
+Remove-Item -LiteralPath $copyFile -Force
 
 Write-Host ""
 Write-Host ("-" * 60)

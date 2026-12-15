@@ -1,4 +1,4 @@
-#region File transfer (XMODEM, YMODEM)
+#region File transfer (XMODEM, YMODEM, SCP)
 
 # The windows for sending a file to a device and receiving one from it over the connection of the active
 # tab. The protocol code is in src\Core\Io\FileTransfer.cs; the transfer runs on its own thread and takes
@@ -52,7 +52,169 @@ function Show-PSTermTransferMenu {
         $item.ToolTipText = $(if ($why) { $why } else { $p.Tip })
         $item.Add_Click({ Start-PSTermTransfer -State $State -Direction $p.Direction -Protocol $p.Key }.GetNewClosure())
     }
+    [void]$menu.Items.Add('-')
+    $cannot = Test-PSTermDeviceCopyPossible -Tab $tab
+    $copy = $menu.Items.Add('Copy a file to the device with SCP...')
+    $copy.Enabled = ($cannot -eq '')
+    $copy.ToolTipText = $(if ($cannot) { $cannot } else { 'For Cisco IOS and IOS XE: checks the free space, copies the file and compares its MD5. PSTerm opens a connection of its own for it.' })
+    $copy.Add_Click({ Start-PSTermDeviceCopy -State $State }.GetNewClosure())
     $menu.Show([System.Windows.Forms.Control]$State.Form, $Location)
+}
+
+function Test-PSTermDeviceCopyPossible {
+    <# Why a file cannot be copied with SCP to this tab's device, or an empty string. The tab need not be connected. #>
+    param($Tab)
+
+    if (-not $Tab) { return 'Open the connection to the device first.' }
+    if ([string]$Tab.Profile.type -ne 'SSH') { return 'SCP needs an SSH connection.' }
+    if ((Get-PSTermProfilePreset -Profile $Tab.Profile) -ne 'cisco-ios') { return 'This is built for Cisco IOS and IOS XE; the connection is set up as another kind of device.' }
+    ''
+}
+
+function Start-PSTermDeviceCopy {
+    <#
+    .SYNOPSIS
+        Ask for the file and the place on the device, then copy it in a thread of its own.
+    .PARAMETER Path
+        For the tests: the file, instead of asking.
+    .PARAMETER NoDialog
+        For the tests: return the job without showing the progress window.
+    #>
+    param([Parameter(Mandatory)]$State, [string]$Path = '', [string]$Destination = '', [switch]$NoConfirm, [switch]$NoDialog)
+
+    $theme = $State.Theme
+    $tab = Get-PSTermActiveTab -State $State
+    $why = Test-PSTermDeviceCopyPossible -Tab $tab
+    if ($why) { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Copy a file' -Message $why -Level Warning); return }
+
+    $profile = $tab.Profile
+    $enable = ''
+    if ($profile.autoEnable.enabled) {
+        $cred = Get-PSTermCredentialById -Store $State.Store -Id ([string]$profile.autoEnable.credentialId)
+        if ($cred) { $enable = [string]$cred.name }
+    }
+    try { $login = Resolve-PSTermDeviceLogin -Profile $profile -Store $State.Store -Root $State.Root -EnableCredential $enable }
+    catch { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Copy a file' -Message $_.Exception.Message -Level Warning); return }
+    # "Connect as" and a name typed for the tab count here too.
+    if ($tab.User) { $login.User = [string]$tab.User }
+    if (-not $login.User -or (-not $login.Password -and -not $profile.ssh.identityFile)) {
+        [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Copy a file' -Level Warning `
+            -Message 'PSTerm needs the user name and the password (or a key file) saved for this connection, its folder or as the default login: it opens a connection of its own for the copy.')
+        return
+    }
+
+    if (-not $Path) {
+        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+        $dlg.Title = 'File to copy to the device'
+        try { if ($dlg.ShowDialog($State.Form) -ne 'OK') { return }; $Path = $dlg.FileName } finally { $dlg.Dispose() }
+    }
+    if (-not $Destination) {
+        $answer = Show-PSTermInputDialog -State $State -Title 'Copy a file' -Prompt 'Where on the device (a file system, optionally with a folder):' -Value 'flash:'
+        if (-not $answer -or -not ([string]$answer.Value).Trim()) { return }
+        $Destination = ([string]$answer.Value).Trim()
+    }
+    $name = [System.IO.Path]::GetFileName($Path)
+    if (-not $NoConfirm) {
+        $size = Format-PSTermBytes (Get-Item -LiteralPath $Path).Length
+        $text = "Copy '$name' ($size) to $Destination on $($profile.name)?`r`n`r`nPSTerm checks the free space and that the SCP server is on, copies, and compares the MD5. A file of the same name on the device is replaced. Nothing is configured."
+        if ((Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Copy a file' -Buttons YesNo -YesText 'Copy' -NoText 'Cancel' -Message $text) -ne 'Yes') { return }
+    }
+
+    $job = Start-PSTermDeviceCopyJob -Profile (Get-PSTermConnectProfile -Store $State.Store -Profile $profile -Settings (Import-PSTermSettings -Root $State.Root)) `
+        -Login $login -Driver (Get-PSTermDriver -Name 'cisco-ios' -Root $State.Root) -Path $Path -Destination $Destination
+    if ($NoDialog) { return $job }
+    Show-PSTermDeviceCopyProgress -State $State -Job $job -Title "Copying $name to $($profile.name)"
+}
+
+function Start-PSTermDeviceCopyJob {
+    param([Parameter(Mandatory)]$Profile, [Parameter(Mandatory)]$Login, [Parameter(Mandatory)]$Driver,
+        [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Destination)
+
+    $status = [hashtable]::Synchronized(@{ Step = 'Starting'; Percent = -1; Cancel = $false; Done = $false; Error = ''; Result = $null; Session = $null; Upload = $null })
+    $runspace = [runspacefactory]::CreateRunspace((New-PSTermWorkerState))
+    $runspace.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $runspace
+    [void]$ps.AddScript({
+        param($Profile, $Login, $Driver, $Path, $Destination, $Status)
+        try { $Status.Result = Copy-PSTermDeviceFile -Profile $Profile -Login $Login -Driver $Driver -Path $Path -Destination $Destination -Status $Status }
+        catch { $Status.Error = $(if ($Status.Cancel) { 'Cancelled.' } else { $_.Exception.Message }) }
+        finally { $Status.Done = $true }
+    }.ToString())
+    foreach ($argument in $Profile, $Login, $Driver, $Path, $Destination, $status) { [void]$ps.AddArgument($argument) }
+    [pscustomobject]@{ Status = $status; PowerShell = $ps; Runspace = $runspace; Handle = $ps.BeginInvoke() }
+}
+
+function Stop-PSTermDeviceCopyJob {
+    <# Ask it to stop, and close what it is waiting for so it notices. #>
+    param([Parameter(Mandatory)]$Job)
+    $Job.Status.Cancel = $true
+    foreach ($thing in 'Upload', 'Session') {
+        $held = $Job.Status[$thing]
+        if ($held) { try { if ($thing -eq 'Upload') { $held.Cancel() } else { $held.Dispose() } } catch { } }
+    }
+}
+
+function Close-PSTermDeviceCopyJob {
+    param([Parameter(Mandatory)]$Job)
+    try { [void]$Job.PowerShell.EndInvoke($Job.Handle) } catch { }
+    $Job.PowerShell.Dispose()
+    $Job.Runspace.Dispose()
+}
+
+function Show-PSTermDeviceCopyProgress {
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Job, [Parameter(Mandatory)][string]$Title)
+
+    $theme = $State.Theme
+    $status = $Job.Status
+    $shell = New-PSTermDialogShell -State $State -Title 'Copy a file' -Width 560 -Height 190 -OkText 'Close' -CancelText 'Cancel'
+    $form = $shell.Form; $scale = $shell.Scale
+    $shell.Ok.Visible = $false
+
+    $head = New-Object System.Windows.Forms.Label
+    $head.Dock = 'Top'; $head.Height = [int]($form.Font.Height * 1.8); $head.AutoEllipsis = $true; $head.Text = $Title
+    $line = New-Object System.Windows.Forms.Label
+    $line.Dock = 'Top'; $line.Height = [int]($form.Font.Height * 3.2); $line.ForeColor = $theme.TextMuted; $line.Tag = 'muted'
+    $line.Text = 'Starting...'
+    $track = New-Object System.Windows.Forms.Panel
+    $track.Dock = 'Top'; $track.Height = [int](12 * $scale); $track.BackColor = $theme.Field; $track.Tag = 'progress-track'; $track.Visible = $false
+    $fill = New-Object System.Windows.Forms.Panel
+    $fill.Dock = 'Left'; $fill.Width = 0; $fill.BackColor = $theme.Accent; $fill.Tag = 'progress-fill'
+    $track.Controls.Add($fill)
+    $gap = New-Object System.Windows.Forms.Panel; $gap.Dock = 'Top'; $gap.Height = [int](8 * $scale)
+    $shell.Body.Controls.Add($line)
+    $shell.Body.Controls.Add($gap)
+    $shell.Body.Controls.Add($track)
+    $shell.Body.Controls.Add($head)
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 200
+    $timer.Add_Tick({
+        if ($status.Done) { $timer.Stop(); $form.DialogResult = 'OK'; $form.Close(); return }
+        $line.Text = $(if ($status.Cancel) { 'Cancelling...' } else { "$($status.Step)$(if ($status.Percent -ge 0) { ": $($status.Percent)%" })" })
+        if ($status.Percent -ge 0) { $track.Visible = $true; $fill.Width = [int]($track.ClientSize.Width * $status.Percent / 100.0) }
+        else { $track.Visible = $false }
+    }.GetNewClosure())
+
+    $shell.Cancel.DialogResult = 'None'
+    $shell.Cancel.Add_Click({ Stop-PSTermDeviceCopyJob -Job $Job }.GetNewClosure())
+    $form.Add_FormClosing({
+        param($s, $e)
+        if (-not $status.Done) { Stop-PSTermDeviceCopyJob -Job $Job; $e.Cancel = $true }
+    }.GetNewClosure())
+    $timer.Start()
+    try { [void](Show-PSTermDialogShell -Shell $shell -State $State) }
+    finally { $timer.Dispose() }
+
+    Close-PSTermDeviceCopyJob -Job $Job
+    if ($status.Error) {
+        Set-PSTermStatusMessage -State $State -Message "Copy failed: $($status.Error)" -Level Warning
+        [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Copy a file' -Level Warning -Message $status.Error)
+    }
+    else {
+        Set-PSTermStatusMessage -State $State -Message $status.Result.Message
+        [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Copy a file' -Message "$($status.Result.Message)`r`n`r`nMD5 $($status.Result.Md5)")
+    }
 }
 
 function Start-PSTermTransfer {
