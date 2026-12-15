@@ -139,14 +139,15 @@ put on a share or a USB stick.
   folded the next time.
 - `<` at the left of the top bar (or `Ctrl+B`) folds the session list away.
 - **Folder settings**: right-click a folder. Every new connection created in it
-  starts with that folder's user, device kind, ports, terminal, logging and
-  auto-enable settings; existing connections are not rewritten. Four things follow
-  the folder instead, into subfolders too, and also for connections that were already
-  there or were imported: its user name and password, wherever nothing nearer sets
-  them (a subfolder with settings of its own passes on what it leaves empty),
-  *Accept new host keys automatically*, and its logging: a connection that does not
-  log itself logs the way the nearest folder with logging on says (untick *Log like the
-  folder* on the Logging page to leave one out). A folder's password is only used with that
+  starts with that folder's user, device kind, ports, terminal behaviour (encoding,
+  scrollback, keys, font), auto-enable and commands after connecting; existing connections
+  are not rewritten. Some settings follow the folder instead, into subfolders too, and
+  also for connections that were already there or were imported, until the connection
+  sets its own: user name and password (wherever nothing nearer sets them; a subfolder
+  with settings of its own passes on what it leaves empty), *Accept new host keys
+  automatically*, the DNS domain, colours, highlighting and terminal width, and logging.
+  A connection that does not log itself logs the way the nearest folder with logging
+  on says; untick *Log like the folder* on its Logging page to leave one out. A folder's password is only used with that
   folder's user. The editor marks what comes **from folder** and what is the **same
   as folder**.
 - **Serial ports appear by themselves**: plug in a console cable and its COM port is

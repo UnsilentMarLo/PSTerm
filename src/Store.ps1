@@ -265,7 +265,8 @@ function New-PSTermProfileInFolder {
         A new connection that starts from its folder's default settings.
     .DESCRIPTION
         The defaults are copied, not linked: changing a folder's settings later does
-        not rewrite connections that already exist. What is left out is what makes a
+        not rewrite connections that already exist. Logging is the exception while a folder
+        has it on: it is not copied, the connection follows it. What is left out is what makes a
         connection itself - its name, address and port name - and trusting new host
         keys, which is not copied because it follows the folder (Get-PSTermHostKeyTrustFolder).
     #>
@@ -289,7 +290,10 @@ function New-PSTermProfileInFolder {
                 $profile.$section.($prop.Name) = $prop.Value
             }
         }
+        # Logging follows the folder (Get-PSTermLoggingProfile) while a folder has it on: a copy would stop following.
+        $followsLogging = [bool](Get-PSTermLoggingFolder -Store $Store -Path $Folder)
         foreach ($section in 'terminal', 'logging', 'autoEnable') {
+            if ($section -eq 'logging' -and $followsLogging) { continue }
             foreach ($prop in $copy.$section.PSObject.Properties) {
                 # Colours and highlighting are not copied: they follow the folder (Get-PSTermTerminalLook).
                 # The width too: Fit or a number set on the folder later reaches the connections in it.

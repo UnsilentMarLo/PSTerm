@@ -757,8 +757,17 @@ Test-Case 'logging set on a folder reaches the connections in it and in subfolde
     Assert-Equal 'Logs\mine.log' (Get-PSTermLoggingProfile -Store $store -Profile $own).logging.pathTemplate
     $out = New-PSTermProfile -Name 'out'; $out.folder = 'Cloud'; $out.logging.useFolder = $false
     Assert-True (-not (Get-PSTermLoggingProfile -Store $store -Profile $out).logging.enabled) 'opting out did not hold'
+    # A new connection in the folder follows it instead of taking a copy that would stay behind.
+    $fresh = New-PSTermProfileInFolder -Store $store -Folder 'Cloud/Site' -Name 'new1'
+    Assert-True (-not $fresh.logging.enabled) 'the folder''s logging was copied into the new connection'
+    Assert-Equal 'Timestamped' (Get-PSTermLoggingProfile -Store $store -Profile $fresh).logging.format
+    $rec.defaults.logging.format = 'Raw'
+    Assert-Equal 'Raw' (Get-PSTermLoggingProfile -Store $store -Profile $fresh).logging.format 'a later change did not reach it'
     $rec.defaults.logging.enabled = $false
     Assert-True (-not (Get-PSTermLoggingProfile -Store $store -Profile $p).logging.enabled) 'still logging after it was switched off'
+    # With logging off on the folder its other logging settings are still copied, as before.
+    $rec.defaults.logging.pathTemplate = 'Logs\ready.log'
+    Assert-Equal 'Logs\ready.log' (New-PSTermProfileInFolder -Store $store -Folder 'Cloud' -Name 'new2').logging.pathTemplate
 }
 
 Test-Case 'the session list sorts naturally, by address or by hand, keeps to each side of a separator, and saves it' {

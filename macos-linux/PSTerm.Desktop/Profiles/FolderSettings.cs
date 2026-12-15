@@ -74,8 +74,10 @@ public static class FolderSettings
                 foreach (var (key, value) in from.ToList())
                     if (key != keep[section]) profile.Section(section)[key] = value?.DeepClone();
         var followed = new HashSet<string> { "theme", "scheme", "foreground", "background", "cursor", "highlight", "columns" };
+        // Logging follows the folder (LoggingProfile) while a folder has it on: a copy would stop following.
+        bool followsLogging = LoggingFolder(store, folder).Length > 0;
         foreach (var section in new[] { "terminal", "logging", "autoEnable" })
-            if (copy[section] is JsonObject from)
+            if (!(section == "logging" && followsLogging) && copy[section] is JsonObject from)
                 foreach (var (key, value) in from.ToList())
                     if (section != "terminal" || !followed.Contains(key)) profile.Section(section)[key] = value?.DeepClone();
         profile.Node["autoInput"] = copy["autoInput"] is JsonArray input ? input.DeepClone() : new JsonArray();
