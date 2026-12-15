@@ -76,7 +76,7 @@ public sealed class PluginWindow : Window
         _store = store;
         _allTargets = targets;
         Kit.Style(this, "Plugins", 1100, 680);
-        MinWidth = 860;
+        MinWidth = 980;
         MinHeight = 540;
         var t = ChromeTheme.Current;
 
@@ -171,7 +171,13 @@ public sealed class PluginWindow : Window
         right.Children.Add(actions);
         right.Children.Add(output);
 
+        // The splitter may not squeeze either side below what its controls need: the device list holds the
+        // All shown / None / picked row, the output holds the buttons. Past that, the sides would overlap.
         var columns = new Grid { ColumnDefinitions = new ColumnDefinitions("300,Auto,236,Auto,*") };
+        columns.ColumnDefinitions[2].MinWidth = 236;
+        columns.ColumnDefinitions[4].MinWidth = 380;
+        mid.ClipToBounds = true;
+        right.ClipToBounds = true;
         var split = new GridSplitter { Width = 14, Background = Brushes.Transparent, ResizeDirection = GridResizeDirection.Columns };
         ToolTip.SetTip(split, "Drag to make the device list wider or narrower.");
         Grid.SetColumn(leftScroll, 0);
