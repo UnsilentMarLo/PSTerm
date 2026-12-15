@@ -222,7 +222,7 @@ public sealed class TerminalTab
         try { AddAutomation(session, login); }
         catch (Exception ex) { View.WriteLocal("\x1b[0;33m[Automatic login is off for this session: " + ex.Message + "]\x1b[0m\r\n"); }
 
-        _logger = SessionFactory.CreateLogger(Profile, out string? logFailure);
+        _logger = SessionFactory.CreateLogger(FolderSettings.LoggingProfile(Store, Profile), out string? logFailure);
         if (logFailure != null) View.WriteLocal("\x1b[0;33m[Logging could not start: " + logFailure + "]\x1b[0m\r\n");
         session.Logger = _logger;
         _session = session;

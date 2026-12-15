@@ -299,12 +299,15 @@ function New-PSTermFolderMarks {
         [bool]$HiddenPassword,
         # Editing the settings of this folder: only what it takes from the folders above is marked.
         [string]$FolderModePath = '',
-        [Parameter(Mandatory)]$Hint
+        [Parameter(Mandatory)]$Hint,
+        # The logging page: what a folder above makes of it.
+        $LogEnabledBox, $LogFollowBox, $LogHint
     )
 
     $marks = @{
         State = $State; Theme = $Theme; Tips = $Tips; Fields = $Fields; UserBox = $UserBox; PasswordPanels = @($PasswordPanels); LoginBoxes = @($LoginBoxes)
         TrustBox = $TrustBox; OwnTrust = $OwnTrust; FolderBox = $FolderBox; FolderModePath = $FolderModePath; Hint = $Hint; HiddenPassword = $HiddenPassword
+        LogEnabledBox = $LogEnabledBox; LogFollowBox = $LogFollowBox; LogHint = $LogHint
         DriverList = $DriverList; Factory = (Get-PSTermEditorValues -Profile (New-PSTermProfile) -Store $State.Store -DriverList $DriverList)
         Labels = @{}; Grids = @{}; Busy = $false; Width = 0
     }
@@ -335,7 +338,7 @@ function New-PSTermFolderMarks {
     foreach ($grid in $held.Values) { $grid.ResumeLayout($true) }
 
     $changed = { Update-PSTermFolderMarks -Marks $marks }.GetNewClosure()
-    $watch = @($Fields.Values | ForEach-Object { if ($_[1] -is [System.Windows.Forms.TableLayoutPanel]) { $_[1].Tag } else { $_[1] } }) + @($UserBox, $TrustBox, $FolderBox) + @($marks.PasswordPanels | ForEach-Object { $_.Tag }) + $marks.LoginBoxes
+    $watch = @($Fields.Values | ForEach-Object { if ($_[1] -is [System.Windows.Forms.TableLayoutPanel]) { $_[1].Tag } else { $_[1] } }) + @($UserBox, $TrustBox, $FolderBox) + @($marks.PasswordPanels | ForEach-Object { $_.Tag }) + $marks.LoginBoxes + @($LogFollowBox)
     foreach ($control in ($watch | Where-Object { $_ })) {
         if ($control -is [System.Windows.Forms.CheckBox]) { $control.Add_CheckedChanged($changed) }
         else {
@@ -408,6 +411,18 @@ function Update-PSTermFolderMarks {
             $folder = $(if ($unset -and $dns.From) { [string]$dns.From } else { '' })
             Set-PSTermFolderMark -Marks $Marks -Key 'dnsDomain' -Live -Folder $folder
             if ($folder) { $followedFolder = $folder }
+        }
+
+        # Logging set on a folder holds for the connections in it that do not log themselves.
+        if ($Marks.LogHint) {
+            $logFolder = $(if ($folderMode) { '' } else { Get-PSTermLoggingFolder -Store $store -Path $path })
+            $text = ''
+            if ($logFolder -and -not $Marks.LogEnabledBox.Checked) {
+                $record = (Get-PSTermFolderRecord -Store $store -Path $logFolder).defaults.logging
+                $text = $(if ($Marks.LogFollowBox.Checked) { "The folder '$logFolder' has logging on: this connection logs the same way, to $($record.pathTemplate)." } else { "The folder '$logFolder' has logging on; this connection is left out." })
+            }
+            $Marks.LogHint.Text = $text
+            $Marks.LogHint.Visible = [bool]$text
         }
 
         # Accepting new host keys: on for as long as a folder says so.
@@ -709,6 +724,13 @@ function Invoke-PSTermEditProfile {
     $logMask = Add-PSTermField $logGrid '' (New-PSTermCheckField 'Mask passwords' ([bool]$Profile.logging.maskPasswords)) $theme -Tip 'Replace what is typed after a password prompt with asterisks.'
     $logAppend = Add-PSTermField $logGrid '' (New-PSTermCheckField 'Append rather than overwrite' ([bool]$Profile.logging.append)) $theme -Tip 'Add to an existing log file instead of starting it again.'
     $logRotate = Add-PSTermField $logGrid 'Roll over at (bytes, 0 = never)' (New-PSTermTextField $Profile.logging.maxBytes) $theme -Tip 'Start a new log file once this size is reached. 0 never rolls over.'
+    $logFollowOwn = if ($Profile.logging.PSObject.Properties['useFolder']) { [bool]$Profile.logging.useFolder } else { $true }
+    $logFollow = Add-PSTermField $logGrid '' (New-PSTermCheckField 'Log like the folder while this connection does not log itself' $logFollowOwn) $theme -Tip 'When a folder above has logging on, its connections write logs the way the folder says, also ones that were there before. Untick to leave this connection out. Logging switched on here always uses the settings on this page.'
+    if ($FolderMode) { $logFollow.Visible = $false }
+    $logFromFolder = New-PSTermLabel -Text '' -Theme $theme
+    $logFromFolder.Tag = 'muted'
+    $logFromFolder.MaximumSize = New-Object System.Drawing.Size([int](500 * $scale), 0)
+    $logFromFolder.Visible = $false
 
     $logHint = New-PSTermLabel -Text 'Supports {name}, {host}, {user}, {port}, {date}, {time} and {datetime}, so each device can write its own dated file. Relative paths go under the PSTerm folder.' -Theme $theme
     $logHint.ForeColor = $theme.TextMuted
@@ -790,7 +812,7 @@ function Invoke-PSTermEditProfile {
         @{ Title = 'SSH advanced'; Page = (New-PSTermDialogPage @($advNotSsh, $advGrid, $advHint)) }
         @{ Title = 'Forwarding';   Page = (New-PSTermDialogPage @($fwdNotSsh, $fwdGrid, $fwdHint)) }
         @{ Title = 'Terminal';   Page = (New-PSTermDialogPage @($termGrid, $backspaceHint)) }
-        @{ Title = 'Logging';    Page = (New-PSTermDialogPage @($logGrid, $logHint)) }
+        @{ Title = 'Logging';    Page = (New-PSTermDialogPage @($logFromFolder, $logGrid, $logHint)) }
         @{ Title = 'Automation'; Page = (New-PSTermDialogPage @($autoGrid, $autoHint, $enableGrid)) }
     )
 
@@ -927,7 +949,7 @@ function Invoke-PSTermEditProfile {
     }
     $marks = New-PSTermFolderMarks -State $State -Theme $theme -Tips $tips -DriverList $driverList -Fields $markFields `
         -UserBox $sshUser -PasswordPanels @($sshPasswordPanel, $telnetPasswordPanel) -LoginBoxes @($sshLogin, $telnetLogin) -TrustBox $sshAccept -OwnTrust ([bool]$Profile.ssh.autoAcceptHostKey) `
-        -FolderBox $folderBox -FolderModePath $(if ($FolderMode) { $FolderPath } else { '' }) -Hint $marksHint -HiddenPassword ([bool]$unreadableTip)
+        -FolderBox $folderBox -FolderModePath $(if ($FolderMode) { $FolderPath } else { '' }) -Hint $marksHint -HiddenPassword ([bool]$unreadableTip) -LogEnabledBox $logEnabled -LogFollowBox $logFollow -LogHint $logFromFolder
     & $applyLogin $sshLogin
     Update-PSTermFolderMarks -Marks $marks
     # The marks have a column of their own; the dialog grows by it rather than squeezing the fields.
@@ -1158,6 +1180,7 @@ function Invoke-PSTermEditProfile {
     $Profile.logging.includeInput = $logInput.Checked
     $Profile.logging.maskPasswords = $logMask.Checked
     $Profile.logging.append = $logAppend.Checked
+    Add-Member -InputObject $Profile.logging -NotePropertyName useFolder -NotePropertyValue $logFollow.Checked -Force
     $Profile.logging.maxBytes = ConvertTo-PSTermInt $logRotate.Text 0
 
     $Profile.autoInput = @($autoBox.Text -split "`r?`n" | Where-Object { $_.Trim() })

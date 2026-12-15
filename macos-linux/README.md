@@ -125,7 +125,7 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
   *enable*). A connection entered by address only is named after it, then from DNS or from the
   device's prompt once connected.
 - Folder settings (a folder's menu): new connections in the folder start with them; the colours,
-  highlighting, DNS domain, user name, password and accepting new host keys follow the folder for
+  highlighting, DNS domain, user name, password, accepting new host keys and logging follow the folder for
   every connection that sets none itself. The editor marks what comes from a folder, as on Windows.
 - Colour schemes (the eight of the Windows build) and keyword highlighting (down, err-disabled,
   % Invalid input, error counters; *View > Highlight Keywords* for all connections that do not decide).

@@ -1703,6 +1703,56 @@ try {
         Assert-Equal 2222 $saved.ssh.port
     }
 
+    Test-Case 'the editor says a folder''s logging reaches the connection, can leave it out, and saves the choice' {
+        Add-TrustingFolder
+        (Get-PSTermFolderRecord -Store $state.Store -Path 'Lab').defaults.logging.enabled = $true
+        $p = Add-TestProfile 'sw1' 'Lab'
+        $script:LogSeen = @{}
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
+            param($f)
+            $stack = New-Object System.Collections.Stack; $stack.Push($f); $strip = $null; $labels = @()
+            while ($stack.Count) { $c = $stack.Pop(); if ($c -is [PSTerm.Render.TabStrip]) { $strip = $c }; if ($c -is [System.Windows.Forms.Label]) { $labels += $c }; foreach ($k in $c.Controls) { $stack.Push($k) } }
+            $strip.SelectedIndex = 4   # Logging
+            $on = Find-Field $f 'Log this session to a file'
+            $follow = Find-Field $f 'Log like the folder while this connection does not log itself'
+            $hint = @($labels | Where-Object { $_.Text -like "The folder 'Lab' has logging on*" })
+            Assert-Equal 1 $hint.Count 'the page does not say the folder logs'
+            Assert-True $hint[0].Visible
+            Assert-True ($hint[0].Text -like '*this connection logs the same way*') $hint[0].Text
+            $follow.Checked = $false
+            Assert-True ($hint[0].Text -like '*left out*') $hint[0].Text
+            $follow.Checked = $true
+            $on.Checked = $true
+            Assert-True (-not $hint[0].Visible) 'the note stays while the connection logs itself'
+            $on.Checked = $false
+            $follow.Checked = $false
+        }
+        $saved = Get-PSTermProfileById -Store (Import-PSTermProfiles -Root $sandbox) -Id $p.id
+        Assert-True (-not $saved.logging.enabled) 'the folder''s logging was saved into the connection'
+        Assert-True (-not $saved.logging.useFolder) 'leaving the folder''s logging out was not saved'
+    }
+
+    Test-Case 'a tab in a folder with logging on writes a log, one that opted out does not' {
+        Reset-Store
+        $record = Add-PSTermFolder -Store $state.Store -Path 'Lab'
+        $d = New-PSTermProfile; $d.logging.enabled = $true; $d.logging.pathTemplate = 'Logs\folder-{name}.log'
+        $record.defaults = $d
+        $p = Add-TestProfile 'shell-in-folder' 'Lab'; $p.type = 'Shell'; $p.shell.commandLine = 'cmd.exe'
+        $q = Add-TestProfile 'shell-opted-out' 'Lab'; $q.type = 'Shell'; $q.shell.commandLine = 'cmd.exe'; $q.logging.useFolder = $false
+        Update-PSTermTree -State $state
+        $tab = New-PSTermSessionTab -State $state -Profile $p
+        Pump 500
+        $other = New-PSTermSessionTab -State $state -Profile $q
+        Pump 500
+        $path = [string]$tab.LogPath
+        $none = [string]$other.LogPath
+        Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force
+        Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force
+        Pump 200
+        Assert-True ($path -like '*folder-shell-in-folder.log') "the folder's logging did not start: '$path'"
+        Assert-Equal '' $none 'a connection that opted out logged'
+    }
+
     Test-Case 'a connection''s own host key setting can be switched off, and then the folder''s shows' {
         Add-TrustingFolder
         $p = Add-TestProfile 'sw1' 'Lab'; $p.ssh.autoAcceptHostKey = $true

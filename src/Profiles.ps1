@@ -147,6 +147,8 @@ function New-PSTermProfile {
             maskPasswords = $true
             maxBytes      = 0
             append        = $true
+            # Log the way the folder does while this connection does not log itself (Get-PSTermLoggingProfile).
+            useFolder     = $true
         }
 
         # Lines sent after connecting, as plain text in profiles.json. Never put a

@@ -701,7 +701,7 @@ public sealed class Profile
             ["logging"] = new JsonObject
             {
                 ["enabled"] = false, ["pathTemplate"] = "Logs\\{name}-{date}.log", ["format"] = "PlainText",
-                ["includeInput"] = false, ["maskPasswords"] = true, ["maxBytes"] = 0, ["append"] = true,
+                ["includeInput"] = false, ["maskPasswords"] = true, ["maxBytes"] = 0, ["append"] = true, ["useFolder"] = true,
             },
             ["autoInput"] = new JsonArray(),
             ["autoEnable"] = new JsonObject { ["enabled"] = false, ["command"] = "enable", ["delayMs"] = 500, ["credentialId"] = "", ["useUsername"] = false },

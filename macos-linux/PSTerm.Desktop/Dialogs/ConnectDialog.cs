@@ -175,6 +175,7 @@ public sealed class ConnectDialog : Window
     private readonly CheckBox _logMask = Check("Mask passwords");
     private readonly CheckBox _logAppend = Check("Append rather than overwrite");
     private readonly TextBox _logRotate = Text("0");
+    private readonly CheckBox _logFollow = Check("Log like the folder while this connection does not log itself");
 
     private readonly TextBox _autoInput = Lines(110);
     private readonly CheckBox _enableOn = Check("Enter privileged mode after login (Cisco \"enable\")");
@@ -335,6 +336,7 @@ public sealed class ConnectDialog : Window
         Field(logForm, "", _logMask, "Replace what is typed after a password prompt with asterisks.", "logMask");
         Field(logForm, "", _logAppend, "Add to an existing log file instead of starting it again.", "logAppend");
         Field(logForm, "Roll over at (bytes)", _logRotate, "Start a new log file once this size is reached. 0 never rolls over.", "logRotate");
+        Field(logForm, "", _logFollow, "When a folder above has logging on, its connections write logs the way the folder says, also ones that were there before. Untick to leave this connection out. Logging switched on here always uses the settings on this page.");
         var logging = PageOf(logForm.Grid, Hint("Supports {name}, {host}, {user}, {port}, {date}, {time} and {datetime}, so each device can write its own dated file. A relative path goes under " + DataPaths.Root + "."));
 
         // ---- Automation ----
@@ -535,7 +537,7 @@ public sealed class ConnectDialog : Window
             ["device"] = DeviceTypes.Label(DeviceTypes.Of(p)),
             ["termScrollback"] = Profile.Int(term, "scrollback", 10000).ToString(), ["termAltEscape"] = B(term, "altSendsEscape"), ["termCtrlC"] = B(term, "ctrlCAbort", true),
             ["logEnabled"] = B(log, "enabled"), ["logPath"] = Profile.Str(log, "pathTemplate"), ["logFormat"] = Profile.Str(log, "format", "PlainText"),
-            ["logInput"] = B(log, "includeInput"), ["logMask"] = B(log, "maskPasswords", true), ["logAppend"] = B(log, "append", true), ["logRotate"] = Profile.Int(log, "maxBytes", 0).ToString(),
+            ["logInput"] = B(log, "includeInput"), ["logMask"] = B(log, "maskPasswords", true), ["logAppend"] = B(log, "append", true), ["logRotate"] = Profile.Int(log, "maxBytes", 0).ToString(), ["logFollow"] = B(log, "useFolder", true),
             ["autoInput"] = string.Join("\n", Profile.StrList(p, "autoInput").Where(l => l.Trim().Length > 0)),
             ["enableOn"] = B(en, "enabled"), ["enableCmd"] = Profile.Str(en, "command", "enable"), ["enableDelay"] = Profile.Int(en, "delayMs", 500).ToString(),
             ["enableCred"] = cred != null ? Profile.Str(cred, "name") : "(none)", ["enableUser"] = B(en, "useUsername"),
@@ -637,6 +639,7 @@ public sealed class ConnectDialog : Window
         _logMask.IsChecked = v["logMask"] == "True";
         _logAppend.IsChecked = v["logAppend"] == "True";
         _logRotate.Text = v["logRotate"];
+        _logFollow.IsChecked = v["logFollow"] == "True";
 
         _autoInput.Text = v["autoInput"];
         _enableOn.IsChecked = v["enableOn"] == "True";
@@ -1017,6 +1020,7 @@ public sealed class ConnectDialog : Window
         log["maskPasswords"] = _logMask.IsChecked == true;
         log["append"] = _logAppend.IsChecked == true;
         log["maxBytes"] = Math.Max(0, Number(_logRotate.Text, 0));
+        log["useFolder"] = _logFollow.IsChecked == true;
 
         p["autoInput"] = new JsonArray((_autoInput.Text ?? "").Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.Trim().Length > 0).Select(l => (JsonNode?)JsonValue.Create(l)).ToArray());
 
