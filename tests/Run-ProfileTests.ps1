@@ -725,6 +725,63 @@ Test-Case 'trusting new host keys follows the folder: connections already there 
     Assert-True ([object]::ReferenceEquals($p, (Get-PSTermConnectProfile -Store $store -Profile $p))) 'copied for nothing'
 }
 
+Test-Case 'changing several connections at once touches only the settings given, and only the connections they fit' {
+    $store = New-TestStore
+    $a = New-PSTermProfile -Name 'sw1'; $a.ssh.host = '192.0.2.1'; $a.ssh.user = 'old'; $a.ssh.port = 22
+    $b = New-PSTermProfile -Name 'sw2'; $b.ssh.host = '192.0.2.2'; $b.ssh.user = 'other'; $b.ssh.port = 2222; $b.mark = 'Red'
+    $t = New-PSTermProfile -Name 'old-sw' -Type Telnet; $t.telnet.host = '192.0.2.3'; $t.telnet.port = 23
+    $c = New-PSTermProfile -Name 'console' -Type Serial
+    foreach ($x in $a, $b, $t, $c) { [void](Set-PSTermProfile -Store $store -Profile $x) }
+    $ids = @($a.id, $b.id, $t.id, $c.id)
+
+    # The values the window offers, from what they hold now.
+    Assert-Equal 'old' (Get-PSTermBulkValue -Profile $a -Key 'user')
+    Assert-Equal '23' (Get-PSTermBulkValue -Profile $t -Key 'port') 'Telnet has its own port'
+    Assert-True ($null -eq (Get-PSTermBulkValue -Profile $c -Key 'port')) 'a serial line has no port'
+    Assert-Equal 'Folder' (Get-PSTermBulkValue -Profile $a -Key 'logging') 'a new connection logs like its folder'
+
+    $count = Set-PSTermProfilesBulk -Store $store -Ids $ids -Changes @{ user = 'admin'; port = 830; mark = 'Green' }
+    Assert-Equal 4 $count 'every connection took the colour'
+    Assert-Equal 'admin' $a.ssh.user; Assert-Equal 'admin' $b.ssh.user
+    Assert-Equal 830 $a.ssh.port; Assert-Equal 830 $t.telnet.port 'the Telnet port'
+    Assert-Equal 23 $a.telnet.port 'the SSH connection''s unused Telnet port was changed'
+    Assert-Equal 'Green' $c.mark
+    Assert-Equal '' $c.ssh.user 'a serial line has no user'
+    Assert-Equal 'sw1' $a.name 'something that was not asked for changed'
+
+    # A port that is none is left out; everything else still applies.
+    Assert-Equal 2 (Set-PSTermProfilesBulk -Store $store -Ids @($a.id, $b.id) -Changes @{ port = 'many'; autoAcceptHostKey = $true })
+    Assert-Equal 830 $a.ssh.port 'a bad port was written'
+    Assert-True ([bool]$a.ssh.autoAcceptHostKey -and [bool]$b.ssh.autoAcceptHostKey) 'host key choice'
+
+    # The window hands over 'On' and 'Off' as text; 'Off' must not count as true.
+    [void](Set-PSTermProfilesBulk -Store $store -Ids @($a.id, $b.id) -Changes @{ autoAcceptHostKey = 'Off'; autoReconnect = 'Off' })
+    Assert-True (-not $a.ssh.autoAcceptHostKey -and -not $a.autoReconnect) 'Off was taken as On'
+    [void](Set-PSTermProfilesBulk -Store $store -Ids @($a.id) -Changes @{ autoAcceptHostKey = 'On'; autoReconnect = 'On' })
+    Assert-True ([bool]$a.ssh.autoAcceptHostKey -and [bool]$a.autoReconnect) 'On was not taken'
+
+    # Logging says outright what it is: on, off whatever the folder does, or like the folder.
+    [void](Set-PSTermProfilesBulk -Store $store -Ids @($a.id) -Changes @{ logging = 'Off' })
+    Assert-True (-not $a.logging.enabled -and -not $a.logging.useFolder) 'off'
+    Assert-Equal 'Off' (Get-PSTermBulkValue -Profile $a -Key 'logging')
+    [void](Set-PSTermProfilesBulk -Store $store -Ids @($a.id) -Changes @{ logging = 'On' })
+    Assert-Equal 'On' (Get-PSTermBulkValue -Profile $a -Key 'logging')
+    [void](Set-PSTermProfilesBulk -Store $store -Ids @($a.id) -Changes @{ logging = 'Folder' })
+    Assert-Equal 'Folder' (Get-PSTermBulkValue -Profile $a -Key 'logging')
+    Assert-True (-not $a.logging.enabled -and $a.logging.useFolder) 'like the folder'
+
+    # Moving to a folder creates it, and the order number of the old folder does not follow.
+    [void](Set-PSTermProfilesBulk -Store $store -Ids @($a.id, $b.id) -Changes @{ folder = 'Site/Floor 1' })
+    Assert-Equal 'Site/Floor 1' $a.folder
+    Assert-True ($null -ne (Get-PSTermFolderRecord -Store $store -Path 'Site/Floor 1')) 'the folder was not made'
+    [void](Set-PSTermProfilesBulk -Store $store -Ids @($a.id) -Changes @{ folder = '' })
+    Assert-Equal '' $a.folder
+
+    # Nothing to change, or a connection that is gone, is not an error.
+    Assert-Equal 0 (Set-PSTermProfilesBulk -Store $store -Ids @($a.id) -Changes @{})
+    Assert-Equal 0 (Set-PSTermProfilesBulk -Store $store -Ids @('nope') -Changes @{ user = 'x' })
+}
+
 Test-Case 'logging set on a folder reaches the connections in it and in subfolders, unless one logs itself or opts out' {
     $store = New-TestStore
     # Made by hand or imported before the folder had any settings, and one from before "useFolder" existed.

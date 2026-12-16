@@ -184,6 +184,7 @@ public sealed class MainWindow : Window
     private readonly TextBox _searchBox = new() { PlaceholderText = "Search sessions", Classes = { "chrome" } };
     private readonly Button _sidebarButton = new() { Classes = { "chrome", "glyph" } };
     private readonly Button _sidebarExpand = new() { Classes = { "chrome", "glyph" } };
+    private readonly Button _selectButton = new() { Classes = { "chrome", "glyph" } };
     private readonly SessionTreeView _tree = new();
     private readonly ScrollViewer _treeScroll = new();
     private readonly Button _newButton = new() { Content = "New", Classes = { "chrome" } };
@@ -313,15 +314,22 @@ public sealed class MainWindow : Window
         ToolTip.SetTip(_updateButton, "A newer PSTerm is out: what is new, and installing it.");
 
         // ---- session list ----
-        var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6," + row), Height = row, Margin = new Thickness(6) };
+        var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,4," + row + ",6," + row), Height = row, Margin = new Thickness(6) };
         _searchBox.Height = row;
         _sidebarButton.Width = row; _sidebarButton.Height = row;
         _sidebarButton.Content = IconBox("chevron-left");
-        Grid.SetColumn(_sidebarButton, 2);
+        Grid.SetColumn(_sidebarButton, 4);
+        _selectButton.Width = row; _selectButton.Height = row;
+        _selectButton.Content = IconBox("select");
+        Grid.SetColumn(_selectButton, 2);
         searchRow.Children.Add(_searchBox);
+        searchRow.Children.Add(_selectButton);
         searchRow.Children.Add(_sidebarButton);
         ToolTip.SetTip(_searchBox, "Filter the list by name, address or folder.");
         ToolTip.SetTip(_sidebarButton, "Hide the session list.");
+        ToolTip.SetTip(_selectButton, "Show tick boxes in the list to pick several connections: then open, change, move or delete them together. A box on a folder or a separator picks everything under it. " + Platform.CommandKeyName + "+click and Shift+click work without the boxes.");
+        UpdateSelectButton();
+        _selectButton.Click += (_, _) => ToggleSelectMode();
         Avalonia.Automation.AutomationProperties.SetName(_sidebarButton, "Hide the session list");
         Avalonia.Automation.AutomationProperties.SetName(_sidebarExpand, "Show the session list");
         Avalonia.Automation.AutomationProperties.SetName(_quickBox, "Connect to");
@@ -350,19 +358,28 @@ public sealed class MainWindow : Window
         }
         ToolTip.SetTip(_newButton, "New connection. If a folder is selected it is created inside it.");
         ToolTip.SetTip(_folderButton, "New folder (inside the selected folder, if there is one).");
-        ToolTip.SetTip(_editButton, "Edit the selected connection.");
-        ToolTip.SetTip(_pinButton, "Pin the selected connection to the top of the list, or unpin it.");
-        ToolTip.SetTip(_deleteButton, "Delete the selected connection or empty folder.");
+        ToolTip.SetTip(_editButton, "Edit the selected connection. With several picked: change settings on all of them at once.");
+        ToolTip.SetTip(_pinButton, "Pin the selected connection to the top of the list, or unpin it. With several picked: all of them.");
+        ToolTip.SetTip(_deleteButton, "Delete the selected connection or empty folder. With several picked: all of them, after one question.");
         _newButton.Click += (_, _) => _ = NewConnection(SelectedFolder());
         _folderButton.Click += (_, _) => _ = NewFolder(_tree.Selected?.Kind == NodeKind.Folder ? _tree.Selected.Value : "");
-        _editButton.Click += (_, _) => { if (_tree.Selected?.Profile is { } p) _ = Edit(p); };
-        _pinButton.Click += (_, _) => { if (_tree.Selected?.Profile is { } p) TogglePin(p); };
+        _editButton.Click += (_, _) =>
+        {
+            if (_tree.PickedCount > 1) _ = EditSelection();
+            else if (_tree.Selected?.Profile is { } p) _ = Edit(p);
+        };
+        _pinButton.Click += (_, _) =>
+        {
+            if (_tree.PickedCount > 1) PinSelection();
+            else if (_tree.Selected?.Profile is { } p) TogglePin(p);
+        };
         _deleteButton.Click += (_, _) => { if (_tree.Selected is { } n) _ = DeleteNode(n); };
 
         _treeScroll.Content = _tree;
         _treeScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
         _tree.Activated += Activate;
-        _tree.SelectionChanged += _ => UpdateTreeButtons();
+        _tree.SelectionSetChanged += UpdateTreeButtons;
+        _tree.EditRequested += () => _ = EditSelection();
         _tree.ButtonClicked += (node, button) =>
         {
             if (button == "add") _ = NewConnection(node.Value);
@@ -382,7 +399,9 @@ public sealed class MainWindow : Window
         {
             // While searching, the neighbours in a folder may be hidden: a place between them means nothing.
             if (Filtering && position != DropPosition.Into && target != null) return false;
-            return SessionMoves.CanDrop(_store, source, target, position);
+            // Several rows dragged together go where at least one of them may go.
+            var sources = _tree.DragSet.Count > 1 ? _tree.DragSet : new[] { source };
+            return sources.Any(s => SessionMoves.CanDrop(_store, s, target, position));
         };
         _tree.Dropped += OnTreeDrop;
         _tree.MoveRequested += (node, delta) => MoveTreeEntry(node, delta);
@@ -596,6 +615,7 @@ public sealed class MainWindow : Window
         _statusRight.Foreground = new SolidColorBrush(t.TextMuted);
         if (_statusLevel == 0) _statusLeft.Foreground = new SolidColorBrush(t.TextMuted);
         _ribbon.SetChecked("theme", false);
+        UpdateSelectButton();
     }
 
     // =====================================================================
@@ -1030,12 +1050,30 @@ public sealed class MainWindow : Window
 
     private void OnTreeDrop(SessionNode source, SessionNode? target, DropPosition position)
     {
-        if (!SessionMoves.CanDrop(_store, source, target, position)) return;
-        var (select, manual, oldFolder, newFolder) = SessionMoves.Drop(_store, source, target, position);
-        if (oldFolder != null && newFolder != null) MoveFoldState(oldFolder, newFolder);
+        // Several rows dragged together go in list order; dropped after a row they go in reverse, so they end up in list order.
+        var sources = _tree.DragSet.Count > 1 ? _tree.DragSet.ToList() : new List<SessionNode> { source };
+        if (position == DropPosition.After) sources.Reverse();
+        var moved = new List<string>();
+        string? select = null, manual = null;
+        foreach (var one in sources)
+        {
+            // A row that cannot go there stays where it is; the others go.
+            if (!SessionMoves.CanDrop(_store, one, target, position)) continue;
+            var (picked, byHand, oldFolder, newFolder) = SessionMoves.Drop(_store, one, target, position);
+            if (oldFolder != null && newFolder != null) MoveFoldState(oldFolder, newFolder);
+            moved.Add(picked ?? one.Tag);
+            select ??= picked;
+            manual ??= byHand;
+        }
+        if (moved.Count == 0) return;
         SaveStore();
         RefreshTree();
-        if (select != null && Find(_tree.Roots, select, true) is { } node) _tree.Select(node);
+        if (sources.Count > 1)
+        {
+            var nodes = moved.Select(tag => Find(_tree.Roots, tag, true)).OfType<SessionNode>().ToList();
+            if (nodes.Count > 0) _tree.SetPicked(nodes, nodes[^1]);
+        }
+        else if (select != null && Find(_tree.Roots, select, true) is { } node) _tree.Select(node);
         if (manual != null) ShowArrangedByHand(manual);
     }
 
@@ -1078,6 +1116,275 @@ public sealed class MainWindow : Window
         SaveStore();
         RefreshTree();
         SelectProfile(p);
+    }
+
+    // =====================================================================
+    // Several connections at once (SessionTree.ps1, "Several rows at once")
+    // =====================================================================
+    // Ctrl+click (Cmd on a Mac) and Shift+click (a range, as in a file manager) pick rows; with the tick boxes on,
+    // a box on a folder or a separator picks the connections under it. What is picked is held by the list
+    // (SessionTreeView.Picked); the commands here read it as connections, folders and separators.
+
+    /// <summary>What is picked in the list, as the commands need it.</summary>
+    private sealed class TreeSelection
+    {
+        public List<SessionNode> Nodes = new();
+        /// <summary>Every connection picked or inside a picked folder.</summary>
+        public List<string> ProfileIds = new();
+        /// <summary>The connections picked themselves, not inside a picked folder.</summary>
+        public List<string> DirectIds = new();
+        /// <summary>The picked folders that are not inside another picked one.</summary>
+        public List<string> Folders = new();
+        public List<string> Separators = new();
+    }
+
+    private static void ProfileIdsBelow(SessionNode node, Action<string> add)
+    {
+        foreach (var child in node.Children)
+        {
+            if (child.Kind == NodeKind.Profile) add(child.Value);
+            else if (child.Kind == NodeKind.Folder) ProfileIdsBelow(child, add);
+        }
+    }
+
+    private TreeSelection PickedSelection()
+    {
+        var sel = new TreeSelection();
+        sel.Nodes = _tree.Picked.Where(SessionTreeView.IsPickable).ToList();
+        var folderTags = sel.Nodes.Where(n => n.Kind == NodeKind.Folder).Select(n => n.Tag).ToHashSet(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seenDirect = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in sel.Nodes)
+        {
+            bool inside = false;
+            for (var up = node.Parent; up != null; up = up.Parent) if (folderTags.Contains(up.Tag)) { inside = true; break; }
+            switch (node.Kind)
+            {
+                case NodeKind.Profile:
+                    if (seen.Add(node.Value)) sel.ProfileIds.Add(node.Value);
+                    if (!inside && seenDirect.Add(node.Value)) sel.DirectIds.Add(node.Value);
+                    break;
+                case NodeKind.Folder:
+                    if (!inside) sel.Folders.Add(node.Value);
+                    ProfileIdsBelow(node, id => { if (seen.Add(id)) sel.ProfileIds.Add(id); });
+                    break;
+                case NodeKind.Separator:
+                    sel.Separators.Add(node.Value);
+                    break;
+            }
+        }
+        return sel;
+    }
+
+    /// <summary>"12 connections, 2 folders selected".</summary>
+    private static string SelectionText(TreeSelection sel)
+    {
+        var parts = new List<string>();
+        if (sel.ProfileIds.Count > 0) parts.Add(sel.ProfileIds.Count + " connection" + (sel.ProfileIds.Count != 1 ? "s" : ""));
+        if (sel.Folders.Count > 0) parts.Add(sel.Folders.Count + " folder" + (sel.Folders.Count != 1 ? "s" : ""));
+        if (sel.Separators.Count > 0) parts.Add(sel.Separators.Count + " separator" + (sel.Separators.Count != 1 ? "s" : ""));
+        return parts.Count == 0 ? "Nothing selected" : string.Join(", ", parts) + " selected";
+    }
+
+    private List<Profile> ProfilesOf(IEnumerable<string> ids)
+        => ids.Select(id => _store.Profiles.FirstOrDefault(p => p.Id == id)).OfType<Profile>().ToList();
+
+    private string _selectionNote = "";
+
+    /// <summary>A line in the status bar saying how many rows are picked while it is more than one.</summary>
+    private void UpdateSelectionNote()
+    {
+        if (_tree.PickedCount > 1)
+        {
+            string text = SelectionText(PickedSelection());
+            SetStatusMessage(text);
+            _selectionNote = text;
+        }
+        else if (_selectionNote.Length > 0)
+        {
+            if (_statusLeft.Text == _selectionNote) SetStatusMessage("Ready");
+            _selectionNote = "";
+        }
+    }
+
+    /// <summary>The tick boxes before the rows: on, off. What is picked stays picked.</summary>
+    private void ToggleSelectMode()
+    {
+        _tree.CheckMode = !_tree.CheckMode;
+        UpdateSelectButton();
+        if (_tree.CheckMode) SetStatusMessage("Tick connections to pick them. A box on a folder or a separator picks everything under it. " + Platform.CommandKeyName + "+click and Shift+click work too.");
+        else if (_selectionNote.Length == 0) SetStatusMessage("Ready");
+        _tree.Focus();
+    }
+
+    /// <summary>The button looks pressed while the tick boxes are on.</summary>
+    private void UpdateSelectButton()
+    {
+        var t = ChromeTheme.Current;
+        if (_tree.CheckMode)
+        {
+            _selectButton.Background = new SolidColorBrush(t.Selection);
+            _selectButton.BorderBrush = new SolidColorBrush(t.Accent);
+        }
+        else
+        {
+            _selectButton.ClearValue(Button.BackgroundProperty);
+            _selectButton.ClearValue(Button.BorderBrushProperty);
+        }
+        Avalonia.Automation.AutomationProperties.SetName(_selectButton, _tree.CheckMode ? "Hide the tick boxes" : "Show tick boxes to pick several connections");
+    }
+
+    /// <summary>Open every picked connection, each in a tab of its own.</summary>
+    private async Task ConnectSelection()
+    {
+        RefreshFromDisk();
+        var profiles = ProfilesOf(PickedSelection().ProfileIds);
+        if (profiles.Count == 0) { SetStatusMessage("Pick connections to open.", 1); return; }
+        if (profiles.Count > 10)
+        {
+            int answer = await Ask.Show(this, "Connect", "Open " + profiles.Count + " connections at once?\n\nEach gets a tab of its own and logs in.", null, "Cancel", "Open " + profiles.Count);
+            if (answer != 1) return;
+        }
+        foreach (var p in profiles) Open(p);
+        SetStatusMessage("Opened " + profiles.Count + " connection" + (profiles.Count != 1 ? "s" : "") + ".");
+    }
+
+    /// <summary>Change settings on every picked connection: only the settings ticked in the window are touched.</summary>
+    private async Task EditSelection()
+    {
+        RefreshFromDisk();
+        var ids = PickedSelection().ProfileIds.Where(id => _store.Profiles.Any(p => p.Id == id)).ToList();
+        if (ids.Count == 0) { SetStatusMessage("Pick connections to change.", 1); return; }
+        var dlg = new BulkEditWindow(_store, ProfilesOf(ids));
+        await dlg.ShowDialog(this);
+        if (dlg.Changes == null) return;
+        if (dlg.Changes.Count == 0) { SetStatusMessage("Nothing was ticked, so nothing was changed."); return; }
+        // What another computer saved while the window was open is kept: the change is made on the list as it is now.
+        RefreshFromDisk();
+        int count = BulkChanges.Set(_store, ids, dlg.Changes);
+        SaveStore();
+        RefreshTree();
+        foreach (var t in _tabs.Where(t => ids.Contains(t.Profile.Id))) UpdateTab(t);
+        UpdateLooks();
+        SetStatusMessage("Changed " + string.Join(", ", dlg.Captions.Select(c => c.ToLowerInvariant())) + " on " + count + " connection" + (count != 1 ? "s" : "") + ".");
+    }
+
+    /// <summary>Pin the picked connections, or unpin them when all of them are pinned already.</summary>
+    private void PinSelection()
+    {
+        var ids = PickedSelection().ProfileIds.Where(id => _store.Profiles.Any(p => p.Id == id)).ToList();
+        if (ids.Count == 0) return;
+        bool all = ids.All(id => _store.IsPinned(id));
+        foreach (var id in ids) _store.SetPinned(id, !all);
+        SaveStore();
+        RefreshTree();
+    }
+
+    /// <summary>Put the picked connections in a folder ("" is the top level).</summary>
+    private void MoveSelectionToFolder(string path)
+    {
+        var ids = PickedSelection().ProfileIds;
+        int moved = 0;
+        foreach (var id in ids) if (SessionMoves.MoveProfileToFolder(_store, id, path)) moved++;
+        SaveStore();
+        RefreshTree();
+        SetStatusMessage("Moved " + moved + " connection" + (moved != 1 ? "s" : "") + " to " + (path.Length > 0 ? "'" + path + "'" : "the top level") + ".");
+    }
+
+    private void DuplicateSelection()
+    {
+        var profiles = ProfilesOf(PickedSelection().ProfileIds);
+        foreach (var p in profiles) DuplicateQuietly(p);
+        SaveStore();
+        RefreshTree();
+        SetStatusMessage("Duplicated " + profiles.Count + " connection" + (profiles.Count != 1 ? "s" : "") + ". Set their passwords if they need them.");
+    }
+
+    /// <summary>Delete every picked connection, folder (with what is in it) and separator, after one question.</summary>
+    private async Task DeleteSelection()
+    {
+        var sel = PickedSelection();
+        var folders = sel.Folders;
+        var direct = sel.DirectIds.Where(id => _store.Profiles.Any(p => p.Id == id)).ToList();
+        var separators = sel.Separators;
+        if (direct.Count + folders.Count + separators.Count == 0) { SetStatusMessage("Nothing is picked to delete.", 1); return; }
+
+        // Everything a picked folder holds goes with it, hidden by a search or not.
+        bool InFolder(string folder, string path) => folder.Equals(path, StringComparison.OrdinalIgnoreCase) || SessionMoves.IsBelow(folder, path);
+        var held = _store.Profiles.Where(p => folders.Any(path => InFolder(p.Folder, path))).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        var total = new HashSet<string>(direct, StringComparer.Ordinal);
+        total.UnionWith(held);
+
+        var what = new List<string>();
+        if (direct.Count > 0) what.Add(direct.Count + " connection" + (direct.Count != 1 ? "s" : ""));
+        if (folders.Count > 0)
+            what.Add(folders.Count + " folder" + (folders.Count != 1 ? "s" : "")
+                + (held.Count > 0 ? " with the " + held.Count + " connection" + (held.Count != 1 ? "s" : "") + " in " + (folders.Count != 1 ? "them" : "it") : ""));
+        if (separators.Count > 0) what.Add(separators.Count + " separator line" + (separators.Count != 1 ? "s" : ""));
+        var names = direct.Select(id => _store.Profiles.First(p => p.Id == id).Name).Concat(folders.Select(f => "folder " + f)).ToList();
+        string list = string.Join("\n", names.Take(8).Select(n => "  - " + n));
+        if (names.Count > 8) list += "\n  ... and " + (names.Count - 8) + " more";
+        string message = "Delete " + string.Join(", ", what) + "?";
+        if (list.Length > 0) message += "\n\n" + list;
+        message += "\n\nThis cannot be undone. Saved passwords of the connections go too.";
+        int answer = await Ask.Show(this, "Delete", message, null, "Keep", "Delete");
+        if (answer != 1) return;
+
+        var keys = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var id in total)
+            if (_store.Profiles.FirstOrDefault(p => p.Id == id) is { } doomed && Profile.Str(doomed.Node, "credentialKey") is { Length: > 0 } key) keys[id] = key;
+        // The folder records that go, for the passwords saved on them.
+        var folderRecords = _store.AllFolderPaths().Where(f => folders.Any(path => InFolder(f, path))).ToList();
+        foreach (var path in folders)
+        {
+            foreach (var p in _store.Profiles.Where(p => InFolder(p.Folder, path)).ToList()) _store.Remove(p);
+            _store.RemoveEmptyFolder(path);
+        }
+        foreach (var id in direct) if (_store.Profiles.FirstOrDefault(p => p.Id == id) is { } p) _store.Remove(p);
+        foreach (var id in separators) _store.RemoveSeparator(id);
+        if (SaveStoreQuiet() is { } problem) { await Ask.Show(this, "PSTerm", "The connection list could not be saved.", problem, "OK"); RefreshTree(); return; }
+        // A password goes only when its connection is really gone: one another computer changed meanwhile is kept.
+        foreach (var id in total)
+        {
+            if (_store.Profiles.Any(p => p.Id == id)) continue;
+            SecretStore.Remove("profile:" + id);
+            if (keys.TryGetValue(id, out var key) && key != "profile:" + id) SecretStore.Remove(key);
+        }
+        foreach (var path in folderRecords) if (_store.FolderRecord(path) == null) SecretStore.Remove("folder:" + path);
+        RefreshTree();
+        SetStatusMessage("Deleted " + string.Join(", ", what) + ".");
+    }
+
+    /// <summary>The right-click menu over several picked rows.</summary>
+    private void AddSelectionEntries(List<object> entries)
+    {
+        var sel = PickedSelection();
+        var ids = sel.ProfileIds.Where(id => _store.Profiles.Any(p => p.Id == id)).ToList();
+        bool any = ids.Count > 0;
+        int count = ids.Count;
+        string plural = count != 1 ? "s" : "";
+        entries.Add(new MenuItem { Header = SelectionText(sel), IsEnabled = false });
+        entries.Add(new Separator());
+        entries.Add(MenuEntry("Connect (" + count + ")", () => _ = ConnectSelection(), any, "Open the " + count + " connection" + plural + ", each in a tab of its own (Enter)."));
+        entries.Add(MenuEntry("Change settings...", () => _ = EditSelection(), any, "Change one setting, or several, on all of them at once. Only the settings you tick are touched (F2)."));
+        entries.Add(MenuEntry("Duplicate", DuplicateSelection, any, "Make a copy of each (without passwords)."));
+        bool allPinned = any && ids.All(id => _store.IsPinned(id));
+        entries.Add(MenuEntry(allPinned ? "Unpin" : "Pin to top", PinSelection, any, "Keep them in the Pinned list at the top, or take them out of it."));
+
+        var move = new MenuItem { Header = "Move to folder", IsEnabled = any && sel.Folders.Count == 0 };
+        ToolTip.SetTip(move, sel.Folders.Count > 0 ? "A folder is picked as well: drag the rows to move them." : "Put all of them in another folder. You can also drag them there.");
+        var folders = new List<object> { MenuEntry("(top level)", () => MoveSelectionToFolder("")) };
+        foreach (var f in _store.AllFolderPaths()) { string target = f; folders.Add(MenuEntry(f, () => MoveSelectionToFolder(target))); }
+        move.ItemsSource = folders;
+        entries.Add(move);
+
+        var dns = ProfilesOf(ids).Where(p => p.Type is "SSH" or "Telnet").ToList();
+        entries.Add(MenuEntry("Check names in DNS...", () => _ = CheckDns("", null, dns), dns.Count > 0,
+            "Look these connections up in DNS: offers the names DNS gives their addresses, new addresses for names that moved, and lists names DNS does not know."));
+        entries.Add(new Separator());
+        entries.Add(MenuEntry("Export...", () => _ = ExportSessions("Selection", string.Join(",", ids)), any, "Save these connections to a file you can share. Passwords are not included."));
+        entries.Add(MenuEntry("Select only this one", () => _tree.NarrowSelection(), true, "Back to the row with the focus (Esc)."));
+        entries.Add(MenuEntry("Delete...", () => _ = DeleteSelection(), true, "Delete everything picked, after one question (Del)."));
     }
 
     private async Task RenameFolder(string path)
@@ -1159,10 +1466,10 @@ public sealed class MainWindow : Window
     }
 
     /// <summary>Check the connections of a folder and its subfolders, or one connection, against DNS.</summary>
-    private async Task CheckDns(string folder, Profile? one = null)
+    private async Task CheckDns(string folder, Profile? one = null, IReadOnlyList<Profile>? many = null)
     {
         RefreshFromDisk();
-        var profiles = one != null ? new[] { one }
+        var profiles = many != null ? many.ToArray() : one != null ? new[] { one }
             : _store.Profiles.Where(p => p.Folder.Equals(folder, StringComparison.OrdinalIgnoreCase) || p.Folder.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase)).ToArray();
         var entries = DnsCheck.Entries(_store, profiles);
         if (entries.Count == 0) { SetStatusMessage("There are no SSH or Telnet connections here to check.", 1); return; }
@@ -1318,16 +1625,30 @@ public sealed class MainWindow : Window
 
     private void UpdateTreeButtons()
     {
+        if (_tree.PickedCount > 1)
+        {
+            // Several picked: the buttons act on all of them.
+            var sel = PickedSelection();
+            bool any = sel.ProfileIds.Count > 0;
+            _editButton.IsEnabled = any;
+            _pinButton.IsEnabled = any;
+            _pinButton.Content = any && sel.ProfileIds.All(id => _store.IsPinned(id)) ? "Unpin" : "Pin";
+            _deleteButton.IsEnabled = sel.DirectIds.Count + sel.Folders.Count + sel.Separators.Count > 0;
+            UpdateSelectionNote();
+            return;
+        }
         var n = _tree.Selected;
         bool profile = n?.Kind == NodeKind.Profile;
         _editButton.IsEnabled = profile;
         _pinButton.IsEnabled = profile;
         _pinButton.Content = profile && _store.IsPinned(n!.Value) ? "Unpin" : "Pin";
         _deleteButton.IsEnabled = profile || n?.Kind == NodeKind.Folder;
+        UpdateSelectionNote();
     }
 
     private void Activate(SessionNode node)
     {
+        if (_tree.PickedCount > 1 && _tree.IsPicked(node)) { _ = ConnectSelection(); return; }
         if (node.Profile != null) Open(node.Profile);
         else if (node.Kind == NodeKind.Port) OpenDetectedPort(node.Value, _settings.DetectedPortBaud);
     }
@@ -1344,7 +1665,8 @@ public sealed class MainWindow : Window
             return m;
         }
 
-        if (node?.Profile is { } p)
+        if (node != null && _tree.PickedCount > 1 && _tree.IsPicked(node)) AddSelectionEntries(entries);
+        else if (node?.Profile is { } p)
         {
             Entry("Connect", () => Open(p));
             if (p.Type is "SSH" or "Telnet") entries.Add(ConnectAsMenu(p));
@@ -1421,6 +1743,9 @@ public sealed class MainWindow : Window
             Entry("New folder...", () => _ = NewFolder(""));
             Entry("Collapse all folders", () => SetAllFolders(true), tip: "Fold every folder in the list.");
             Entry("Expand all folders", () => SetAllFolders(false), tip: "Open every folder in the list.");
+            entries.Add(new Separator());
+            Entry(_tree.CheckMode ? "Hide tick boxes" : "Select several", ToggleSelectMode, tip: "Show tick boxes in front of the rows to pick several connections, then open, change, move or delete them together.");
+            Entry("Select all connections", () => { _tree.PickAllConnections(); _tree.Focus(); }, tip: "Pick every connection in the list (" + Platform.CommandKeyName + "+A).");
             entries.Add(new Separator());
             entries.Add(SortMenu(""));
             Entry("Add separator", () => AddSeparator(""), !Filtering, "A line at the end of the top level, with a label if you like. Sorting keeps to each side of a line.");
@@ -1954,6 +2279,14 @@ public sealed class MainWindow : Window
 
     private void Duplicate(Profile profile)
     {
+        var copy = DuplicateQuietly(profile);
+        SaveStore();
+        RefreshTree();
+        SelectProfile(copy);
+    }
+
+    private Profile DuplicateQuietly(Profile profile)
+    {
         var copy = new Profile((System.Text.Json.Nodes.JsonObject)profile.Node.DeepClone());
         copy.Node["id"] = Guid.NewGuid().ToString("N");
         copy.Name = profile.Name + " (copy)";
@@ -1961,9 +2294,7 @@ public sealed class MainWindow : Window
         copy.Node["credentialKey"] = "";
         copy.Node.Remove("order");
         _store.Add(copy);
-        SaveStore();
-        RefreshTree();
-        SelectProfile(copy);
+        return copy;
     }
 
     private void TogglePin(Profile profile)
@@ -1989,6 +2320,7 @@ public sealed class MainWindow : Window
 
     private async Task DeleteNode(SessionNode node)
     {
+        if (_tree.PickedCount > 1 && _tree.IsPicked(node)) { await DeleteSelection(); return; }
         if (node.Profile is { } p)
         {
             int answer = await Ask.Show(this, "Delete connection", "Delete '" + p.Name + "' from the connection list?", null, "Cancel", "Delete");
@@ -2324,6 +2656,11 @@ public sealed class MainWindow : Window
         var n = _tree.Selected;
         if (n?.Kind == NodeKind.Folder) { string path = n.Value; entries.Add(MenuEntry("Folder '" + path + "'...", () => _ = ExportSessions("Folder", path))); }
         else if (n?.Profile is { } p && _store.Profiles.Contains(p)) { string id = p.Id; entries.Add(MenuEntry("Connection '" + p.Name + "'...", () => _ = ExportSessions("Profile", id))); }
+        if (_tree.PickedCount > 1)
+        {
+            var ids = PickedSelection().ProfileIds.Where(id => _store.Profiles.Any(x => x.Id == id)).ToList();
+            if (ids.Count > 1) entries.Add(MenuEntry("The " + ids.Count + " picked connections...", () => _ = ExportSessions("Selection", string.Join(",", ids))));
+        }
         return entries;
     }
 
@@ -2351,6 +2688,13 @@ public sealed class MainWindow : Window
             profiles = _store.Profiles.Where(p => p.Folder == target || p.Folder.StartsWith(target + "/", StringComparison.OrdinalIgnoreCase));
             folders.Add(target);
             name = SessionFiles.SafeFileName(target);
+        }
+        else if (scope == "Selection")
+        {
+            // The ids of the picked connections, with commas between.
+            var ids = target.Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+            profiles = _store.Profiles.Where(p => ids.Contains(p.Id)).ToList();
+            name = "psterm-selection";
         }
         else if (scope == "Profile")
         {

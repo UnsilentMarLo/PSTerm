@@ -137,6 +137,17 @@ put on a share or a USB stick.
   connection for its pin. Folding a folder leaves the folders inside as they were,
   *Collapse all folders* (right-click) folds every one, and what you folded stays
   folded the next time.
+- **Several connections at once**: `Ctrl`+click picks rows one by one, `Shift`+click picks everything from
+  the row you clicked last to the one you click now (as in Explorer; `Ctrl`+`Shift` adds the range),
+  `Shift`+`Up`/`Down` stretch it, `Ctrl`+`A` picks every connection and `Esc` goes back to one. The button
+  beside the search box shows a **tick box** before each row instead: a box on a folder picks the
+  connections in it, a box on a separator picks the ones down to the next separator, and a partly ticked
+  box means some are picked. With several picked, Enter, the right-click menu and the buttons act on all of
+  them: **open** each in a tab (a question first above ten), **Change settings...** (credential, user
+  name, port, host-key acceptance, reconnect, device type, DNS domain, tab colour, colour scheme, logging,
+  folder - only the settings you tick are written, the rest stays as it is), duplicate, pin, move to a
+  folder, check names in DNS, export, and **delete** after one question that says how many connections,
+  folders and separators it takes. Dragging one of the picked rows moves them all.
 - `<` at the left of the top bar (or `Ctrl+B`) folds the session list away.
 - **Folder settings**: right-click a folder. Every new connection created in it
   starts with that folder's user, device kind, ports, terminal behaviour (encoding,

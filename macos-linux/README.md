@@ -115,6 +115,16 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
   folder by name, host name, IP address, type, or by hand; *By IP address* looks up connections entered by
   name. A separator line is added with *Add separator below* (or *Add separator* on the empty part of the
   list), renamed from its menu (or F2) and removed from its menu (or with Delete).
+- Selecting several connections: Cmd+click (Ctrl+click on Linux) picks one more, Shift+click picks everything
+  between the row last clicked and this one (Shift+Up and Down extend the range), Cmd+A (Ctrl+A) picks every
+  connection and Esc goes back to one. The button beside the search box shows tick boxes in the list (also
+  *Select several* on the empty part of the list): a box on a folder or a separator line picks the connections
+  under it. With several picked, Enter opens them (each in a tab of its own; more than ten are asked about
+  first), F2 or *Change settings...* opens one window to change a setting on all of them (only the settings
+  that are ticked are written; the folder, the user name, the port, host key trust, reconnecting, the device
+  type, the DNS domain, the tab colour, the colour scheme and the session log), and the right-click menu
+  duplicates, pins, moves, exports, checks in DNS and deletes them (after one question that lists what goes).
+  The picked rows can be dragged together. The Edit, Pin and Delete buttons act on all of them.
 - *Scan network for SSH...* (the empty part of the session list, a folder's menu, *Import*): looks for SSH
   servers in an address range, shows each one's name in DNS and its greeting, and adds the ticked ones to a
   folder. It connects and reads the greeting; nothing is logged in to. Only scan networks you are allowed to.

@@ -71,6 +71,9 @@ function New-PSTermMainWindow {
         # Folders the operator has folded; kept across rebuilds of the tree.
         Collapsed   = @{}
         TreeBuilding = $false
+        # The tick-boxes button of the session list, and what the status line said about several picked rows.
+        SelectButton = $null
+        SelectionNote = ''
         TreeFilter = ''
         SearchPause = $null
         StatusTab = $null
@@ -299,7 +302,19 @@ function New-PSTermMainWindow {
     $searchGap = New-Object PSTerm.Render.ThemedPanel
     $searchGap.Dock = 'Right'; $searchGap.Width = [int](6 * $scale)
     $searchHost.Controls.Add($searchGap)
+    # Tick boxes before the rows, to pick several connections: between the search box and the fold button.
+    $selectButton = & $newChevron
+    $selectButton.Dock = 'Right'
+    $selectButton.Width = $rowHeight
+    $selectButton.Text = $(if ($iconFamily) { ([string][char]0xE762) } else { 'Sel' })
+    $selectButton.AccessibleName = 'Pick several connections with tick boxes'
+    $state.SelectButton = $selectButton
+    $selectGap = New-Object PSTerm.Render.ThemedPanel
+    $selectGap.Dock = 'Right'; $selectGap.Width = [int](4 * $scale)
+    $searchHost.Controls.Add($selectButton)
+    $searchHost.Controls.Add($selectGap)
     $searchHost.Controls.Add($sidebarButton)
+    $tips.SetTip($selectButton, 'Show tick boxes in the list to pick several connections: then open, change, move or delete them together. A box on a folder or a separator picks everything under it. Ctrl+click and Shift+click work without the boxes.')
     $tips.SetTip($searchBox, 'Filter the list by name, address or folder (Ctrl+Shift+S). Enter opens the first hit, Down goes into the list, Esc clears.')
 
     # ThemedTreeView: TreeView paints its selection bar, expander glyphs and
@@ -350,9 +365,9 @@ function New-PSTermMainWindow {
 
     $tips.SetTip($newButton, 'New connection. If a folder is selected it is created inside it, with that folder''s default settings.')
     $tips.SetTip($folderButton, 'New folder (inside the selected folder, if there is one).')
-    $tips.SetTip($editButton, 'Edit the selected connection, or the selected folder''s default settings.')
-    $tips.SetTip($pinButton, 'Pin the selected connection to the top of the list, or unpin it.')
-    $tips.SetTip($deleteButton, 'Delete the selected connection or folder.')
+    $tips.SetTip($editButton, 'Edit the selected connection, or the selected folder''s default settings. With several picked: change settings on all of them at once.')
+    $tips.SetTip($pinButton, 'Pin the selected connection to the top of the list, or unpin it. With several picked: all of them.')
+    $tips.SetTip($deleteButton, 'Delete the selected connection or folder. With several picked: all of them, after one question.')
 
     # Order matters for docking: Fill is added first so Top and Bottom take their
     # space from the edges rather than overlapping it.
@@ -571,8 +586,19 @@ function New-PSTermMainWindow {
         }
     }.GetNewClosure())
 
+    $tree.Add_SelectionSetChanged({ Update-PSTermSelectionNote -State $state }.GetNewClosure())
+    $selectButton.Add_Click({ Switch-PSTermSelectMode -State $state }.GetNewClosure())
+
     $tree.Add_KeyDown({
         param($sender, $e)
+        # Several rows picked: Enter, Delete and F2 are about all of them.
+        if ($sender.SelectedCount -gt 1 -and -not $e.Alt) {
+            switch ($e.KeyCode) {
+                ([System.Windows.Forms.Keys]::Enter) { $e.SuppressKeyPress = $true; Invoke-PSTermConnectSelection -State $state; return }
+                ([System.Windows.Forms.Keys]::Delete) { $e.SuppressKeyPress = $true; Invoke-PSTermDeleteSelection -State $state; return }
+                ([System.Windows.Forms.Keys]::F2) { $e.SuppressKeyPress = $true; Invoke-PSTermEditSelection -State $state; return }
+            }
+        }
         $info = Get-PSTermNodeInfo -Node $sender.SelectedNode
         if (-not $info) { return }
         if ($e.Alt -and -not $e.Control -and $e.KeyCode -in @([System.Windows.Forms.Keys]::Up, [System.Windows.Forms.Keys]::Down) -and $info.Kind -in @('p', 'f', 's')) {
@@ -622,11 +648,16 @@ function New-PSTermMainWindow {
 
     $tree.Add_DropQuery({
         param($sender, $e)
-        $e.Allowed = Test-PSTermDrop -State $state -Source $e.Source -Target $e.Target -Position ([string]$e.Position)
+        # Several rows are dragged together: the drop is allowed when it would move at least one of them.
+        $allowed = $false
+        foreach ($one in @($e.Sources)) {
+            if (Test-PSTermDrop -State $state -Source $one -Target $e.Target -Position ([string]$e.Position)) { $allowed = $true; break }
+        }
+        $e.Allowed = $allowed
     }.GetNewClosure())
     $tree.Add_DropCompleted({
         param($sender, $e)
-        Complete-PSTermDrop -State $state -Source $e.Source -Target $e.Target -Position ([string]$e.Position)
+        Complete-PSTermDrop -State $state -Source $e.Source -Target $e.Target -Position ([string]$e.Position) -Sources @($e.Sources)
     }.GetNewClosure())
 
     $newButton.Add_Click({
@@ -642,6 +673,7 @@ function New-PSTermMainWindow {
     $sidebarExpand.Add_Click({ Set-PSTermSidebar -State $state -Visible $true }.GetNewClosure())
     $editButton.Add_Click({ Invoke-PSTermEditSelected -State $state }.GetNewClosure())
     $pinButton.Add_Click({
+        if ($state.Tree.SelectedCount -gt 1) { Switch-PSTermPinnedSelection -State $state; return }
         $info = Get-PSTermNodeInfo -Node $state.Tree.SelectedNode
         if ($info -and $info.Kind -eq 'p') { Switch-PSTermPinned -State $state -Id $info.Value }
     }.GetNewClosure())

@@ -604,6 +604,230 @@ try {
         Assert-True (-not (Test-PSTermDrop -State $state -Source (Get-Node 'pin:') -Target $null)) 'the Pinned heading was draggable'
     }
 
+    # ------------------------------------------------------- several rows --
+    Write-Host "`nSeveral rows at once" -ForegroundColor Yellow
+
+    # A click on a row as a real message to the list. The keys that are held cannot be pressed from a message, so
+    # the list is told which to take as held.
+    function Send-RowClick {
+        param($Node, [string]$Mods = '', [switch]$DownOnly, [int]$X = 120)
+        $tree = $state.Tree
+        $tree.ModifiersForTest = switch ($Mods) {
+            'Ctrl' { [System.Windows.Forms.Keys]::Control }
+            'Shift' { [System.Windows.Forms.Keys]::Shift }
+            'CtrlShift' { [System.Windows.Forms.Keys]'Control, Shift' }
+            default { [System.Windows.Forms.Keys]::None }
+        }
+        $y = [int]($Node.Bounds.Top + $tree.ItemHeight / 2)
+        $at = [IntPtr](($y -shl 16) -bor $X)
+        [void][T.W]::SendMessage($tree.Handle, 0x0201, [IntPtr]1, $at)
+        if (-not $DownOnly) { [void][T.W]::SendMessage($tree.Handle, 0x0202, [IntPtr]0, $at) }
+        $tree.ModifiersForTest = $null
+        Pump 60
+    }
+    function Send-RowRelease {
+        param($Node, [int]$X = 120)
+        $y = [int]($Node.Bounds.Top + $state.Tree.ItemHeight / 2)
+        [void][T.W]::SendMessage($state.Tree.Handle, 0x0202, [IntPtr]0, [IntPtr](($y -shl 16) -bor $X))
+        Pump 60
+    }
+    function Send-BoxClick {
+        param($Node)
+        $x = [int]($state.Tree.Indent * $Node.Level + $state.Tree.Indent + 4)
+        Send-RowClick $Node -X $x
+    }
+    function Get-PickedNames {
+        (@($state.Tree.SelectedNodes | ForEach-Object {
+            $tag = [string]$_.Tag
+            if ($tag.StartsWith('p:')) { (Get-PSTermProfileById -Store $state.Store -Id $tag.Substring(2)).name } else { $tag }
+        }) -join ',')
+    }
+    function Send-TreeKey {
+        param([System.Windows.Forms.Keys]$Keys)
+        $method = [System.Windows.Forms.Control].GetMethod('OnKeyDown', [System.Reflection.BindingFlags]'NonPublic,Instance')
+        $press = New-Object System.Windows.Forms.KeyEventArgs($Keys)
+        [void]$method.Invoke($state.Tree, [object[]]@(,$press.PSObject.BaseObject))
+        Pump 40
+    }
+    $script:RealShowMessage = ${function:Show-PSTermMessage}
+    $script:Asked = @()
+    function Show-PSTermMessage { param($Theme, $Owner, $Title, [string]$Message, $Buttons, $Level, $YesText, $NoText, [switch]$Monospace) $script:Asked += $Message; 'Yes' }
+
+    Test-Case 'Ctrl+click picks several rows, and Shift+click picks the range from the last click, as in Explorer' {
+        Reset-Store
+        $made = 1..6 | ForEach-Object { Add-TestProfile "sw$_" '' "10.0.0.$_" }
+        Update-PSTermTree -State $state
+        $row = { param($n) Get-Node "p:$($made[$n - 1].id)" }
+        $state.Tree.SelectedNode = (& $row 2)
+        Assert-Equal 'sw2' (Get-PickedNames) 'a plain selection is one row'
+        Send-RowClick (& $row 4) -Mods Ctrl
+        Assert-Equal 'sw2,sw4' (Get-PickedNames) 'Ctrl+click adds a row'
+        Send-RowClick (& $row 6) -Mods Shift
+        Assert-Equal 'sw4,sw5,sw6' (Get-PickedNames) 'Shift+click: from the row clicked last (sw4) to this one, the rest dropped'
+        Send-RowClick (& $row 3) -Mods Shift
+        Assert-Equal 'sw3,sw4' (Get-PickedNames) 'the range still starts at sw4, not where the last range ended'
+        Send-RowClick (& $row 6) -Mods CtrlShift
+        Assert-Equal 'sw3,sw4,sw5,sw6' (Get-PickedNames) 'Ctrl+Shift adds the range to what is picked'
+        Send-RowClick (& $row 5) -Mods Ctrl
+        Assert-Equal 'sw3,sw4,sw6' (Get-PickedNames) 'Ctrl+click on a picked row takes it out'
+        Assert-Equal 3 $state.Tree.SelectedCount
+        Assert-True ($state.StatusLeft.Text -like '*3 connections selected*') "status: $($state.StatusLeft.Text)"
+    }
+
+    Test-Case 'Shift+Down and Shift+Up grow and shrink the range; Ctrl+A picks every connection; Esc goes back to one' {
+        Reset-Store
+        $made = 1..5 | ForEach-Object { Add-TestProfile "sw$_" '' "10.0.0.$_" }
+        Update-PSTermTree -State $state
+        $state.Tree.SelectedNode = Get-Node "p:$($made[1].id)"
+        Send-TreeKey ([System.Windows.Forms.Keys]'Down, Shift')
+        Send-TreeKey ([System.Windows.Forms.Keys]'Down, Shift')
+        Assert-Equal 'sw2,sw3,sw4' (Get-PickedNames) 'two rows down'
+        Send-TreeKey ([System.Windows.Forms.Keys]'Up, Shift')
+        Assert-Equal 'sw2,sw3' (Get-PickedNames) 'one back up'
+        Send-TreeKey ([System.Windows.Forms.Keys]'A, Control')
+        Assert-Equal 'sw1,sw2,sw3,sw4,sw5' (Get-PickedNames) 'Ctrl+A'
+        Send-TreeKey ([System.Windows.Forms.Keys]::Escape)
+        Assert-Equal 1 $state.Tree.SelectedCount 'Esc narrows to one row'
+        Assert-True ($state.StatusLeft.Text -notlike '*selected*') "the count stayed in the status line: $($state.StatusLeft.Text)"
+    }
+
+    Test-Case 'a plain click on one of several picked rows keeps them until the button is released' {
+        Reset-Store
+        $made = 1..4 | ForEach-Object { Add-TestProfile "sw$_" '' "10.0.0.$_" }
+        Update-PSTermTree -State $state
+        $state.Tree.SelectedNode = Get-Node "p:$($made[0].id)"
+        Send-RowClick (Get-Node "p:$($made[2].id)") -Mods Shift
+        Assert-Equal 'sw1,sw2,sw3' (Get-PickedNames)
+        Send-RowClick (Get-Node "p:$($made[1].id)") -DownOnly
+        Assert-Equal 'sw1,sw2,sw3' (Get-PickedNames) 'narrowed on the press: the rows could not be dragged together'
+        Send-RowRelease (Get-Node "p:$($made[1].id)")
+        Assert-Equal 'sw2' (Get-PickedNames) 'a click that is not a drag picks that row alone'
+    }
+
+    Test-Case 'the picked rows survive the list being built again, also after a folder move' {
+        Reset-Store
+        $made = 1..4 | ForEach-Object { Add-TestProfile "sw$_" '' "10.0.0.$_" }
+        [void](Add-PSTermFolder -Store $state.Store -Path 'Site')
+        Update-PSTermTree -State $state
+        $state.Tree.SelectedNode = Get-Node "p:$($made[0].id)"
+        Send-RowClick (Get-Node "p:$($made[2].id)") -Mods Shift
+        Update-PSTermTree -State $state
+        Assert-Equal 'sw1,sw2,sw3' (Get-PickedNames) 'lost in a rebuild'
+        Complete-PSTermDrop -State $state -Source (Get-Node "p:$($made[0].id)") -Target (Get-Node 'f:Site') -Sources @($state.Tree.SelectedNodes)
+        Assert-Equal 'Site' $made[0].folder; Assert-Equal 'Site' $made[1].folder; Assert-Equal 'Site' $made[2].folder
+        Assert-Equal '' $made[3].folder 'the row that was not picked moved too'
+        Assert-Equal 'sw1,sw2,sw3' (Get-PickedNames) 'the moved rows are still the ones picked'
+    }
+
+    Test-Case 'with tick boxes, a box on a folder picks the connections in it; a separator picks down to the next line' {
+        Reset-Store
+        $a = Add-TestProfile 'a1' 'Lab' '10.0.1.1'; $b = Add-TestProfile 'a2' 'Lab' '10.0.1.2'; $c = Add-TestProfile 'a3' 'Lab' '10.0.1.3'
+        $x = Add-TestProfile 'x1' '' '10.0.2.1'; $y = Add-TestProfile 'x2' '' '10.0.2.2'; $z = Add-TestProfile 'x3' '' '10.0.2.3'
+        $line = Add-PSTermSeparator -Store $state.Store -Folder '' -AfterKind p -AfterValue $x.id
+        Update-PSTermTree -State $state
+        $state.Tree.CheckMode = $true
+        Pump 60
+        $checkState = [PSTerm.Render.ThemedTreeView].GetMethod('CheckStateOf', [System.Reflection.BindingFlags]'NonPublic,Instance')
+        $stateOf = { param($node) [int]$checkState.Invoke($state.Tree, [object[]]@(,$node)) }
+
+        $lab = Get-Node 'f:Lab'
+        Assert-Equal 0 (& $stateOf $lab)
+        Send-BoxClick $lab
+        Assert-Equal 'a1,a2,a3' (Get-PickedNames) 'the folder box'
+        Assert-True (-not $state.Tree.IsPicked($lab)) 'the folder row itself was picked: Delete would take the folder'
+        Assert-Equal 2 (& $stateOf $lab) 'all ticked'
+        Send-BoxClick (Get-Node "p:$($b.id)")
+        Assert-Equal 'a1,a3' (Get-PickedNames)
+        Assert-Equal 1 (& $stateOf $lab) 'a partial tick'
+        Send-BoxClick $lab
+        Assert-Equal 'a1,a2,a3' (Get-PickedNames) 'a partly ticked folder fills up'
+        Send-BoxClick $lab
+        Assert-Equal 0 $state.Tree.SelectedCount 'all ticked: the box clears them'
+
+        $rule = Get-Node "s:$($line.id)"
+        Send-BoxClick $rule
+        Assert-Equal 'x2,x3' (Get-PickedNames) 'the separator picks what is below it, down to the next line or the end'
+        Send-BoxClick (Get-Node "p:$($y.id)")
+        Assert-Equal 1 (& $stateOf $rule) 'a partial tick on the separator'
+        $state.Tree.CheckMode = $false
+    }
+
+    Test-Case 'Delete takes every picked row after one question: connections, folders with what is in them, separators' {
+        Reset-Store
+        $x1 = Add-TestProfile 'x1' '' '10.0.2.1'; $x2 = Add-TestProfile 'x2' '' '10.0.2.2'; $keep = Add-TestProfile 'k1' '' '10.0.2.3'
+        [void](Add-TestProfile 'l1' 'Lab' '10.0.1.1'); [void](Add-TestProfile 'l2' 'Lab' '10.0.1.2')
+        Update-PSTermTree -State $state
+        $state.Tree.SelectedNode = Get-Node "p:$($x1.id)"
+        Send-RowClick (Get-Node "p:$($x2.id)") -Mods Ctrl
+        Send-RowClick (Get-Node 'f:Lab') -Mods Ctrl
+        Assert-Equal 3 $state.Tree.SelectedCount
+        $script:Asked = @()
+        Invoke-PSTermDeleteSelected -State $state
+        Assert-Equal 1 @($script:Asked).Count 'one question'
+        Assert-True ($script:Asked[0] -like '*2 connections*1 folder*2 connections in it*') "question: $($script:Asked[0])"
+        Assert-Equal 'k1' (@($state.Store.profiles | ForEach-Object { $_.name }) -join ',') 'what was left'
+        Assert-True (-not (Get-PSTermFolderRecord -Store $state.Store -Path 'Lab')) 'the folder stayed'
+        $saved = Import-PSTermProfiles -Root $sandbox
+        Assert-Equal 1 @($saved.profiles).Count 'not saved'
+    }
+
+    Test-Case 'Enter opens, and the buttons follow, when several are picked; Pin pins all, then unpins all' {
+        Reset-Store
+        $made = 1..3 | ForEach-Object { Add-TestProfile "sw$_" '' "10.0.0.$_" }
+        Update-PSTermTree -State $state
+        $state.Tree.SelectedNode = Get-Node "p:$($made[0].id)"
+        Send-RowClick (Get-Node "p:$($made[2].id)") -Mods Shift
+        Assert-Equal 3 @((Get-PSTermTreeSelection -State $state).ProfileIds).Count
+        Switch-PSTermPinnedSelection -State $state
+        Assert-Equal 3 @($state.Store.pinned).Count 'pinned'
+        Assert-True ($state.Tree.SelectedCount -ge 3) "the rows were forgotten by the rebuild: $($state.Tree.SelectedCount)"
+        $pin = @($state.TreeHost.Parent.Controls | Where-Object { $_ -is [System.Windows.Forms.TableLayoutPanel] } | ForEach-Object { $_.Controls } | Where-Object { $_.Text -in 'Pin', 'Unpin' })[0]
+        Assert-Equal 'Unpin' $pin.Text 'all pinned: the button unpins'
+        Switch-PSTermPinnedSelection -State $state
+        Assert-Equal 0 @($state.Store.pinned | Where-Object { $_ }).Count 'unpinned'
+    }
+
+    Test-Case 'Change settings writes only the ticked settings, to every connection it fits' {
+        Reset-Store
+        $a = Add-TestProfile 'sw1' '' '10.0.0.1'; $b = Add-TestProfile 'sw2' '' '10.0.0.2'
+        $a.ssh.user = 'old'; $b.ssh.user = 'other'; $a.ssh.port = 22; $b.ssh.port = 2222
+        $serial = New-PSTermProfile -Name 'console' -Type Serial; [void](Set-PSTermProfile -Store $state.Store -Profile $serial)
+        Update-PSTermTree -State $state
+        $closer = New-Object System.Windows.Forms.Timer
+        $closer.Interval = 250
+        $script:BulkSeen = 0
+        $closer.Add_Tick({
+            $dialog = @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -like 'Change * connection*' })[0]
+            $script:BulkSeen++
+            if ($dialog -and $script:BulkSeen -lt 40) {
+                $closer.Stop()
+                $all = New-Object System.Collections.Generic.List[object]
+                $walk = { param($c) foreach ($k in $c.Controls) { $all.Add($k); & $walk $k } }
+                & $walk $dialog
+                $ticks = @($all | Where-Object { $_ -is [System.Windows.Forms.CheckBox] })
+                $user = $ticks | Where-Object { $_.Text -like 'User name*' }
+                $user.Checked = $true
+                $field = $all | Where-Object { $_ -is [System.Windows.Forms.TextBox] -and $_.AccessibleName -eq 'User name' } | Select-Object -First 1
+                $field.Text = 'admin'
+                $dialog.DialogResult = [System.Windows.Forms.DialogResult]::OK
+            }
+            elseif ($script:BulkSeen -ge 40) { $closer.Stop(); if ($dialog) { $dialog.DialogResult = [System.Windows.Forms.DialogResult]::Cancel } }
+        }.GetNewClosure())
+        $closer.Start()
+        # The list is in name order: console, sw1, sw2.
+        $state.Tree.SelectedNode = Get-Node "p:$($serial.id)"
+        Send-RowClick (Get-Node "p:$($b.id)") -Mods Shift
+        Assert-Equal 3 @((Get-PSTermTreeSelection -State $state).ProfileIds).Count
+        Invoke-PSTermEditSelected -State $state
+        $closer.Dispose()
+        Assert-Equal 'admin' (Get-PSTermProfileById -Store $state.Store -Id $a.id).ssh.user
+        Assert-Equal 'admin' (Get-PSTermProfileById -Store $state.Store -Id $b.id).ssh.user
+        Assert-Equal 2222 (Get-PSTermProfileById -Store $state.Store -Id $b.id).ssh.port 'a setting that was not ticked changed'
+        Assert-True ($state.StatusLeft.Text -like '*user name*') "status: $($state.StatusLeft.Text)"
+    }
+
+    ${function:Show-PSTermMessage} = $script:RealShowMessage
+
     # ----------------------------------------------------------------- tabs --
     Write-Host "`nTabs" -ForegroundColor Yellow
 

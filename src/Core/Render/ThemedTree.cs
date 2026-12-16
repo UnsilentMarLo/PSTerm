@@ -46,7 +46,13 @@ namespace PSTerm.Render
         public readonly TreeDropPosition Position;
         /// <summary>Set by the host in DropQuery: whether the drop would be accepted.</summary>
         public bool Allowed;
-        public TreeDropEventArgs(TreeNode source, TreeNode target, TreeDropPosition position) { Source = source; Target = target; Position = position; }
+        /// <summary>Everything being dragged, in list order: Source alone, or the whole selection when several rows are dragged.</summary>
+        public TreeNode[] Sources;
+        public TreeDropEventArgs(TreeNode source, TreeNode target, TreeDropPosition position)
+        {
+            Source = source; Target = target; Position = position;
+            Sources = new TreeNode[] { source };
+        }
     }
 
     public class TreeButtonEventArgs : EventArgs
@@ -128,6 +134,36 @@ namespace PSTerm.Render
         public event EventHandler<TreeDropEventArgs> DropQuery;
         public event EventHandler<TreeDropEventArgs> DropCompleted;
 
+        /// <summary>The set of selected rows changed (a click, a key, a tick in a box).</summary>
+        public event EventHandler SelectionSetChanged;
+
+        // ---- several rows at once ----
+        // TreeView knows one selected node. The rows picked are kept here, drawn here and handed out
+        // as SelectedNodes; SelectedNode stays the row that has the focus (the one the keys move).
+        // A click with Ctrl or Shift, and a click on a tick box, never reach the native control:
+        // it would select that one row and forget the rest.
+        private const int WM_LBUTTONDOWN = 0x0201;
+        private const int WM_LBUTTONDBLCLK = 0x0203;
+        private const int WM_LBUTTONUP = 0x0202;
+        private readonly HashSet<TreeNode> _picked = new HashSet<TreeNode>();
+        private TreeNode _anchor;            // where a Shift-click range starts: the last row clicked without Shift
+        private bool _applying;              // the selection is being set by this class, not by the user
+        private bool _keepOnSelect;          // a right click inside the selection must not narrow it
+        private TreeNode _pendingNarrow;     // a plain click on a picked row: narrows to it on release, unless dragged
+        private Point _pendingPoint;
+        private TreeNode[] _dragNodes;
+        private bool _checkMode;
+
+        /// <summary>For the tests: the keys to treat as held while a click arrives (real keys cannot be pressed from a message).</summary>
+        public Nullable<Keys> ModifiersForTest;
+
+        /// <summary>Show a tick box before every connection, folder and separator.</summary>
+        public bool CheckMode
+        {
+            get { return _checkMode; }
+            set { if (_checkMode == value) return; _checkMode = value; Invalidate(); }
+        }
+
         public ThemedTreeView()
         {
             DrawMode = TreeViewDrawMode.OwnerDrawAll;
@@ -164,6 +200,8 @@ namespace PSTerm.Render
 
         protected override void WndProc(ref Message m)
         {
+            if ((m.Msg == WM_LBUTTONDOWN || m.Msg == WM_LBUTTONDBLCLK) && HandleMultiClick(ref m)) return;
+            if (m.Msg == WM_LBUTTONUP) NarrowToPending();
             // TreeView takes every tooltip's "about to show" over a row for one of its own node
             // tips, so a themed tip there would never be sized and its second line would be cut
             // off. Hand it back to the tooltip that sent it, as any other control does.
@@ -227,6 +265,338 @@ namespace PSTerm.Render
             return t == "pin:" || t == "ports:";
         }
 
+        /// <summary>A row that can be one of several picked: a connection, a folder or a separator.</summary>
+        public static bool IsPickable(TreeNode node) { return IsProfile(node) || IsFolder(node) || IsSeparator(node); }
+
+        // =====================================================================
+        // Several rows at once
+        // =====================================================================
+
+        /// <summary>The rows picked, in list order. Hidden ones (inside a folded folder) count.</summary>
+        public TreeNode[] SelectedNodes
+        {
+            get
+            {
+                List<TreeNode> list = new List<TreeNode>();
+                if (_picked.Count > 0) CollectPicked(Nodes, list);
+                return list.ToArray();
+            }
+        }
+
+        public int SelectedCount
+        {
+            get
+            {
+                if (_picked.Count == 0) return 0;
+                int n = 0;
+                foreach (TreeNode node in _picked) if (node.TreeView == this) n++;
+                return n;
+            }
+        }
+
+        public bool IsPicked(TreeNode node) { return node != null && _picked.Contains(node); }
+
+        private void CollectPicked(TreeNodeCollection nodes, List<TreeNode> into)
+        {
+            foreach (TreeNode n in nodes)
+            {
+                if (_picked.Contains(n)) into.Add(n);
+                if (n.Nodes.Count > 0) CollectPicked(n.Nodes, into);
+            }
+        }
+
+        /// <summary>Forget what was picked, without a change of the focus row. For a list that is about to be rebuilt.</summary>
+        public void ClearPicked()
+        {
+            _picked.Clear();
+            _anchor = null;
+            _pendingNarrow = null;
+        }
+
+        /// <summary>Pick these rows and put the focus on one of them.</summary>
+        public void SetSelection(TreeNode[] nodes, TreeNode lead)
+        {
+            _picked.Clear();
+            if (nodes != null) foreach (TreeNode n in nodes) if (n != null) _picked.Add(n);
+            _anchor = lead;
+            MoveFocusTo(lead);
+            Invalidate();
+            RaiseSelectionSet();
+        }
+
+        private void MoveFocusTo(TreeNode node)
+        {
+            if (node == null || ReferenceEquals(SelectedNode, node)) return;
+            _applying = true;
+            try { SelectedNode = node; }
+            finally { _applying = false; }
+        }
+
+        private void RaiseSelectionSet()
+        {
+            EventHandler h = SelectionSetChanged;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
+        protected override void OnBeforeSelect(TreeViewCancelEventArgs e)
+        {
+            if (_keepOnSelect && !_applying) { e.Cancel = true; return; }
+            base.OnBeforeSelect(e);
+        }
+
+        protected override void OnAfterSelect(TreeViewEventArgs e)
+        {
+            // A selection that came from anywhere else (a plain click, the arrow keys, the host) is one row.
+            if (!_applying)
+            {
+                _picked.Clear();
+                if (e.Node != null) _picked.Add(e.Node);
+                _anchor = e.Node;
+                _pendingNarrow = null;
+            }
+            base.OnAfterSelect(e);
+            if (!_applying) RaiseSelectionSet();
+        }
+
+        private List<TreeNode> VisibleRows()
+        {
+            List<TreeNode> rows = new List<TreeNode>();
+            TreeNode n = Nodes.Count > 0 ? Nodes[0] : null;
+            while (n != null) { rows.Add(n); n = n.NextVisibleNode; }
+            return rows;
+        }
+
+        /// <summary>Ctrl-click: this row in or out, the others as they are. It becomes where a range starts.</summary>
+        private void TogglePick(TreeNode node)
+        {
+            if (!_picked.Remove(node)) _picked.Add(node);
+            _anchor = node;
+            MoveFocusTo(node);
+            Invalidate();
+            RaiseSelectionSet();
+        }
+
+        /// <summary>
+        /// Shift-click: every row from where the last plain click or Ctrl-click was to this one, as in Explorer. The
+        /// start stays put, so a second Shift-click further up or down changes the range, not where it begins.
+        /// With Ctrl as well, the range is added to what is picked already.
+        /// </summary>
+        private void PickRange(TreeNode to, bool add)
+        {
+            List<TreeNode> rows = VisibleRows();
+            TreeNode from = _anchor ?? SelectedNode ?? to;
+            int a = rows.IndexOf(from);
+            int b = rows.IndexOf(to);
+            if (b < 0) return;
+            if (a < 0) a = b;                       // the start is folded away: begin at this row
+            if (a > b) { int t = a; a = b; b = t; }
+            if (!add) _picked.Clear();
+            for (int i = a; i <= b; i++) if (IsPickable(rows[i])) _picked.Add(rows[i]);
+            if (_anchor == null) _anchor = from;
+            MoveFocusTo(to);
+            Invalidate();
+            RaiseSelectionSet();
+        }
+
+        /// <summary>Every connection in the list (the second row of a pinned one left out).</summary>
+        public void PickAllConnections()
+        {
+            _picked.Clear();
+            AddConnections(Nodes);
+            if (_anchor == null) _anchor = SelectedNode;
+            Invalidate();
+            RaiseSelectionSet();
+        }
+
+        private void AddConnections(TreeNodeCollection nodes)
+        {
+            foreach (TreeNode n in nodes)
+            {
+                if (IsProfile(n)) _picked.Add(n);
+                if (n.Nodes.Count > 0 && !IsSection(n)) AddConnections(n.Nodes);
+            }
+        }
+
+        /// <summary>A plain click on one of several picked rows, released without a drag: that row alone.</summary>
+        private void NarrowToPending()
+        {
+            if (_pendingNarrow == null) return;
+            TreeNode only = _pendingNarrow;
+            _pendingNarrow = null;
+            Capture = false;
+            _picked.Clear();
+            _picked.Add(only);
+            _anchor = only;
+            MoveFocusTo(only);
+            Invalidate();
+            RaiseSelectionSet();
+        }
+
+        /// <summary>Back to one picked row: the one with the focus, or the first that is picked.</summary>
+        public void NarrowSelection()
+        {
+            TreeNode keep = SelectedNode;
+            if (keep == null || !_picked.Contains(keep))
+            {
+                TreeNode[] all = SelectedNodes;
+                keep = all.Length > 0 ? all[0] : null;
+            }
+            _picked.Clear();
+            if (keep != null) _picked.Add(keep);
+            _anchor = keep;
+            MoveFocusTo(keep);
+            Invalidate();
+            RaiseSelectionSet();
+        }
+
+        // ---- the tick boxes: a folder or a separator stands for the connections under it ----
+
+        private static void AddProfilesBelow(TreeNode node, List<TreeNode> into)
+        {
+            foreach (TreeNode child in node.Nodes)
+            {
+                if (IsProfile(child)) into.Add(child);
+                else if (IsFolder(child)) AddProfilesBelow(child, into);
+            }
+        }
+
+        /// <summary>The connections a tick box on this row stands for: a folder's, or a separator's down to the next one.</summary>
+        private List<TreeNode> ConnectionsUnder(TreeNode node)
+        {
+            List<TreeNode> list = new List<TreeNode>();
+            if (IsFolder(node)) AddProfilesBelow(node, list);
+            else if (IsSeparator(node))
+            {
+                TreeNodeCollection siblings = node.Parent != null ? node.Parent.Nodes : Nodes;
+                for (int i = node.Index + 1; i < siblings.Count; i++)
+                {
+                    TreeNode s = siblings[i];
+                    if (IsSeparator(s)) break;
+                    if (IsProfile(s)) list.Add(s);
+                    else if (IsFolder(s)) AddProfilesBelow(s, list);
+                }
+            }
+            return list;
+        }
+
+        /// <summary>0 none picked, 1 some, 2 all: for what a tick box shows.</summary>
+        private int CheckStateOf(TreeNode node)
+        {
+            if (IsProfile(node)) return _picked.Contains(node) ? 2 : 0;
+            List<TreeNode> under = ConnectionsUnder(node);
+            if (under.Count == 0) return _picked.Contains(node) ? 2 : 0;
+            int n = 0;
+            foreach (TreeNode c in under) if (_picked.Contains(c)) n++;
+            return n == 0 ? 0 : (n == under.Count ? 2 : 1);
+        }
+
+        private void ToggleChecked(TreeNode node)
+        {
+            List<TreeNode> under = IsProfile(node) ? null : ConnectionsUnder(node);
+            if (under == null || under.Count == 0) { TogglePick(node); return; }
+            bool all = CheckStateOf(node) == 2;
+            foreach (TreeNode c in under) { if (all) _picked.Remove(c); else _picked.Add(c); }
+            // The tick stands for the connections; the folder or line itself is not picked with them.
+            _picked.Remove(node);
+            _anchor = node;
+            MoveFocusTo(node);
+            Invalidate();
+            RaiseSelectionSet();
+        }
+
+        private Rectangle CheckRect(TreeNode node)
+        {
+            int size = Math.Max(12, ItemHeight / 2);
+            return new Rectangle(Indent * node.Level + Indent, node.Bounds.Top + (ItemHeight - size) / 2, size, size);
+        }
+
+        private int CheckSpace(TreeNode node)
+        {
+            return (_checkMode && IsPickable(node)) ? CheckRect(node).Width + 6 : 0;
+        }
+
+        private bool CheckHit(TreeNode node, Point p)
+        {
+            if (!_checkMode || !IsPickable(node)) return false;
+            Rectangle r = CheckRect(node);
+            r.Inflate(4, 3);
+            return r.Contains(p);
+        }
+
+        private void DrawCheck(Graphics g, TreeNode node, int state, bool onSelection)
+        {
+            Rectangle r = CheckRect(node);
+            SmoothingMode saved = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = Round(r, 3))
+            {
+                if (state == 0)
+                {
+                    using (Pen pen = new Pen(onSelection ? _theme.Text : _theme.TextMuted, 1.4f)) g.DrawPath(pen, path);
+                }
+                else
+                {
+                    using (SolidBrush fill = new SolidBrush(_theme.Accent)) g.FillPath(fill, path);
+                    using (Pen ink = new Pen(Color.White, Math.Max(1.6f, r.Width / 7f)))
+                    {
+                        ink.StartCap = LineCap.Round; ink.EndCap = LineCap.Round; ink.LineJoin = LineJoin.Round;
+                        if (state == 2)
+                            g.DrawLines(ink, new PointF[] {
+                                new PointF(r.Left + r.Width * 0.24f, r.Top + r.Height * 0.54f),
+                                new PointF(r.Left + r.Width * 0.43f, r.Top + r.Height * 0.72f),
+                                new PointF(r.Left + r.Width * 0.77f, r.Top + r.Height * 0.30f) });
+                        else
+                            g.DrawLine(ink, r.Left + r.Width * 0.27f, r.Top + r.Height * 0.5f, r.Left + r.Width * 0.73f, r.Top + r.Height * 0.5f);
+                    }
+                }
+            }
+            g.SmoothingMode = saved;
+        }
+
+        /// <summary>
+        /// The clicks that pick several rows are handled here, before the native control sees them: a tick box,
+        /// a click with Ctrl or Shift, and a plain click on a row that is already one of several (which must not
+        /// narrow the selection until the button is released, or the rows could not be dragged together).
+        /// </summary>
+        private bool HandleMultiClick(ref Message m)
+        {
+            int l = unchecked((int)(long)m.LParam);
+            Point p = new Point((short)(l & 0xFFFF), (short)((l >> 16) & 0xFFFF));
+            TreeNode node = NodeAtRow(p);
+            if (node == null || !IsPickable(node)) return false;
+            // The tick box first: the chevron's click area reaches into it.
+            if (CheckHit(node, p))
+            {
+                _tips.Hide(this);
+                Focus();
+                ToggleChecked(node);
+                return true;
+            }
+            if (node.Nodes.Count > 0 && ChevronHit(node, p)) return false;
+            if (ButtonFor(node) != null && ButtonVisible(node) && ButtonRect(node).Contains(p)) return false;
+
+            Keys held = ModifiersForTest.HasValue ? ModifiersForTest.Value : ModifierKeys;
+            bool ctrl = (held & Keys.Control) != 0;
+            bool shift = (held & Keys.Shift) != 0;
+            if (ctrl || shift)
+            {
+                _tips.Hide(this);
+                Focus();
+                if (shift) PickRange(node, ctrl); else TogglePick(node);
+                return true;
+            }
+            if (m.Msg == WM_LBUTTONDOWN && _picked.Count > 1 && _picked.Contains(node))
+            {
+                _tips.Hide(this);
+                Focus();
+                _pendingNarrow = node;
+                _pendingPoint = p;
+                Capture = true;
+                return true;
+            }
+            return false;
+        }
+
         // =====================================================================
         // Geometry
         // =====================================================================
@@ -276,7 +646,7 @@ namespace PSTerm.Render
             TreeNode node = e.Node;
             Rectangle row = new Rectangle(0, e.Bounds.Top, VisibleRight, e.Bounds.Height);
 
-            bool selected = (e.State & TreeNodeStates.Selected) != 0;
+            bool selected = _picked.Contains(node);
             bool hot = ReferenceEquals(node, _hotNode);
             bool folder = IsFolder(node);
             bool section = IsSection(node);
@@ -291,17 +661,25 @@ namespace PSTerm.Render
             // A separator: a line across, with its label (if any) in the middle of it.
             if (IsSeparator(node))
             {
+                // The line starts after the tick box, not under it.
+                int lineLeft = textLeft - Indent / 2;
+                if (CheckSpace(node) > 0)
+                {
+                    DrawCheck(g, node, CheckStateOf(node), selected);
+                    textLeft += CheckSpace(node);
+                    lineLeft = textLeft - 2;
+                }
                 int mid = row.Top + row.Height / 2;
                 Color line = selected ? _theme.Text : _theme.Border;
                 int lineRight = VisibleRight - 8;
                 using (Pen pen = new Pen(line, 1f))
                 {
-                    if (node.Text.Length == 0) g.DrawLine(pen, textLeft - Indent / 2, mid, lineRight, mid);
+                    if (node.Text.Length == 0) g.DrawLine(pen, lineLeft, mid, lineRight, mid);
                     else
                     {
                         Size size = TextRenderer.MeasureText(g, node.Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix);
                         int labelWidth = Math.Min(size.Width, Math.Max(10, lineRight - textLeft - 24));
-                        g.DrawLine(pen, textLeft - Indent / 2, mid, textLeft + 8, mid);
+                        g.DrawLine(pen, lineLeft, mid, textLeft + 8, mid);
                         TextRenderer.DrawText(g, node.Text, Font, new Rectangle(textLeft + 12, row.Top, labelWidth, row.Height),
                             selected ? _theme.Text : _theme.TextMuted,
                             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
@@ -324,6 +702,12 @@ namespace PSTerm.Render
 
             if (node.Nodes.Count > 0)
                 DrawChevron(g, ChevronRect(node), node.IsExpanded, selected ? _theme.Text : _theme.TextMuted);
+
+            if (CheckSpace(node) > 0)
+            {
+                DrawCheck(g, node, CheckStateOf(node), selected);
+                textLeft += CheckSpace(node);
+            }
 
             // A leading glyph for the special sections.
             if (section)
@@ -485,9 +869,29 @@ namespace PSTerm.Render
             return GetNodeAt(0, p.Y);
         }
 
+        /// <summary>The button was let go somewhere else (another window took the mouse): nothing is pending.</summary>
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (_pendingNarrow != null && !Capture) _pendingNarrow = null;
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (_pendingNarrow != null)
+            {
+                Size drag = SystemInformation.DragSize;
+                if ((MouseButtons & MouseButtons.Left) != 0
+                    && (Math.Abs(e.X - _pendingPoint.X) >= drag.Width / 2 || Math.Abs(e.Y - _pendingPoint.Y) >= drag.Height / 2))
+                {
+                    TreeNode start = _pendingNarrow;
+                    _pendingNarrow = null;
+                    Capture = false;
+                    BeginDrag(start);
+                    return;
+                }
+            }
             TreeNode node = NodeAtRow(e.Location);
             string button = null;
             if (node != null && ButtonFor(node) != null && ButtonVisible(node) && ButtonRect(node).Contains(e.Location))
@@ -531,6 +935,8 @@ namespace PSTerm.Render
 
             if (node != null && e.Button == MouseButtons.Right)
             {
+                // A right click inside several picked rows is about all of them.
+                if (_picked.Count > 1 && _picked.Contains(node)) { _keepOnSelect = true; base.OnMouseDown(e); return; }
                 SelectedNode = node;
                 base.OnMouseDown(e);
                 return;
@@ -584,6 +990,8 @@ namespace PSTerm.Render
         {
             base.OnMouseUp(e);
             _blockToggle = false;
+            _keepOnSelect = false;
+            NarrowToPending();
 
             if (e.Button == MouseButtons.Right)
             {
@@ -606,9 +1014,47 @@ namespace PSTerm.Render
             // A pinned connection is that connection's second row: it is moved from its own place.
             if (node.Parent != null && IsSection(node.Parent)) return;
 
-            SelectedNode = node;
-            DoDragDrop(node, DragDropEffects.Move);
+            BeginDrag(node);
+        }
+
+        /// <summary>Pick the row up; when it is one of several picked rows, all of them go.</summary>
+        private void BeginDrag(TreeNode node)
+        {
+            _dragNodes = null;
+            if (_picked.Count > 1 && _picked.Contains(node)) _dragNodes = DraggableSelection();
+            else
+            {
+                _applying = true;
+                try { SelectedNode = node; }
+                finally { _applying = false; }
+                _picked.Clear();
+                _picked.Add(node);
+                _anchor = node;
+                RaiseSelectionSet();
+            }
+            try { DoDragDrop(node, DragDropEffects.Move); }
+            finally { _dragNodes = null; _keepOnSelect = false; }
             SetDropTarget(null);
+        }
+
+        /// <summary>The picked rows that can be moved, without any whose folder is moved with them anyway.</summary>
+        private TreeNode[] DraggableSelection()
+        {
+            List<TreeNode> list = new List<TreeNode>();
+            foreach (TreeNode n in SelectedNodes)
+            {
+                if (!IsPickable(n)) continue;
+                if (n.Parent != null && IsSection(n.Parent)) continue;
+                bool inside = false;
+                for (TreeNode up = n.Parent; up != null; up = up.Parent) if (_picked.Contains(up)) { inside = true; break; }
+                if (!inside) list.Add(n);
+            }
+            return list.ToArray();
+        }
+
+        private TreeNode[] SourcesFor(TreeNode source)
+        {
+            return (_dragNodes != null && _dragNodes.Length > 0) ? _dragNodes : new TreeNode[] { source };
         }
 
         protected override void OnDragOver(DragEventArgs e)
@@ -624,6 +1070,7 @@ namespace PSTerm.Render
             TreeNode target = NodeAtRow(client);
             TreeDropPosition position = PositionAt(target, client);
             TreeDropEventArgs args = new TreeDropEventArgs(source, target, position);
+            args.Sources = SourcesFor(source);
             EventHandler<TreeDropEventArgs> query = DropQuery;
             if (query != null) query(this, args);
 
@@ -684,6 +1131,7 @@ namespace PSTerm.Render
             if (source == null) return;
 
             TreeDropEventArgs args = new TreeDropEventArgs(source, target, PositionAt(target, client));
+            args.Sources = SourcesFor(source);
             EventHandler<TreeDropEventArgs> query = DropQuery;
             if (query != null) query(this, args);
             if (!args.Allowed) return;
@@ -711,6 +1159,47 @@ namespace PSTerm.Render
             int edge = ItemHeight;
             if (client.Y < edge) SendMessage(Handle, WM_VSCROLL, (IntPtr)0, IntPtr.Zero);          // SB_LINEUP
             else if (client.Y > ClientSize.Height - edge) SendMessage(Handle, WM_VSCROLL, (IntPtr)1, IntPtr.Zero);   // SB_LINEDOWN
+        }
+
+        // =====================================================================
+        // Keys
+        // =====================================================================
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            TreeNode lead = SelectedNode;
+            if (e.KeyCode == Keys.A && e.Control && !e.Shift && !e.Alt)
+            {
+                PickAllConnections();
+                e.Handled = true; e.SuppressKeyPress = true;
+                return;
+            }
+            if (e.Shift && !e.Control && !e.Alt && (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down) && lead != null)
+            {
+                List<TreeNode> rows = VisibleRows();
+                int at = rows.IndexOf(lead);
+                int to = at + (e.KeyCode == Keys.Up ? -1 : 1);
+                if (at >= 0 && to >= 0 && to < rows.Count)
+                {
+                    PickRange(rows[to], false);
+                    rows[to].EnsureVisible();
+                }
+                e.Handled = true; e.SuppressKeyPress = true;
+                return;
+            }
+            if (e.KeyCode == Keys.Escape && _picked.Count > 1)
+            {
+                NarrowSelection();
+                e.Handled = true; e.SuppressKeyPress = true;
+                return;
+            }
+            if (e.KeyCode == Keys.Space && lead != null && IsPickable(lead) && (e.Control || _checkMode))
+            {
+                if (_checkMode) ToggleChecked(lead); else TogglePick(lead);
+                e.Handled = true; e.SuppressKeyPress = true;
+                return;
+            }
+            base.OnKeyDown(e);
         }
 
         // =====================================================================

@@ -26,6 +26,7 @@ public static class Icons
         Add("duplicate", "M8.5 8.5 H19.5 V19.5 H8.5 Z M5 15.5 V4.5 H15.5");
         Add("close", "M6 6 L18 18 M18 6 L6 18");
         Add("paste", "M8.5 5 H5.5 V21 H18.5 V5 H15.5 M9 3 H15 V7 H9 Z");
+        Add("select", "M4 4 H20 V20 H4 Z M8 12.5 L11 15.5 L16.5 8.5");
         Add("selectall", "M4 8 V4 H8 M16 4 H20 V8 M20 16 V20 H16 M8 20 H4 V16 M8.5 8.5 H15.5 V15.5 H8.5 Z");
         Add("find", "M4 10.5 A6.5 6.5 0 1 0 17 10.5 A6.5 6.5 0 1 0 4 10.5 M15.2 15.2 L20.5 20.5");
         Add("clear", "M3 20.5 H21 M6.5 16.5 L15 8 L19.5 12.5 L13.5 18.5 H8.5 Z M10.5 12 L15 16.5");
