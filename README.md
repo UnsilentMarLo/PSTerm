@@ -121,12 +121,19 @@ put on a share or a USB stick.
   and the theme. Every button and every field has a tooltip.
 - Tabs with a close button, a connection-state dot, a `+` that opens the connection
   editor, and a **colour mark** (right-click a tab) to flag how important it is.
-- **Split view** (*Layout* on the toolbar, or right-click a tab): two tabs side by side, two one
-  above the other, or four at once. A click on a tab puts it in the active pane, the one with the
-  coloured line; a click into a pane makes its tab the current one, which the toolbar and the keys
-  act on. Drag the gap between panes to give one more room (a double-click puts it back in the
-  middle). In the tab row, a tab on screen in another pane has a fainter line. The layout is kept
-  for the next start, and *Settings > Keys* can put each layout and *Next pane* on a key.
+- **Split view** (*Layout* on the toolbar, or right-click a tab): as many tabs on screen at once as
+  you like, arranged freely. *Layout* offers ready-made arrangements with a picture each (two side by
+  side or one above the other, three, four, six, nine, one large with two small ones) and *Split this
+  pane to the right / downwards*, *Close this pane* and *Equal sizes* to build your own. Pick up a pane
+  by its title bar, or a tab from the tab row, and put it down: the side of a pane makes room for it
+  there (a tinted area shows where), the middle of a pane swaps or replaces. Drag a tab along the row to
+  move it. Drag the gap between panes to give one more room (a double-click puts the two panes beside
+  it back to equal shares); with many panes the gap shows a line and the panes follow when you let go.
+  A click on a tab puts it in the active pane, the one with the coloured line; a click into a pane makes
+  its tab the current one, which the toolbar and the keys act on. The tabs on screen are gathered in the
+  tab row and framed as one group. The arrangement, with the gaps where you left them, is kept for the
+  next start, and *Settings > Keys* can put the layouts, splitting, closing and moving between panes
+  on keys.
 - Quick-connect bar: type `admin@switch1`, `host:2222`, `telnet ts1 2004`,
   `COM3:115200` or `cmd` and press Enter.
 - Command palette on `Ctrl+Shift+P`.

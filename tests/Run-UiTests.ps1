@@ -968,6 +968,262 @@ try {
         }
     }
 
+    Test-Case 'the split view takes any number of panes, closes them again, and remembers the arrangement' {
+        $ph = $state.PaneHost
+        try {
+            Set-PSTermPaneLayout -State $state -Layout Columns -NoSave
+            Assert-Equal 2 $ph.PaneCount
+            Add-PSTermSplitPane -State $state -Edge Bottom -Index 1
+            Assert-Equal 3 $ph.PaneCount
+            Assert-Equal 'c(p,r(p,p))' $ph.LayoutSpec
+            Assert-Equal 2 $ph.ActivePane 'the new pane is the active one'
+            Assert-Equal 'c(p,r(p,p))' ([string](Import-PSTermSettings -Root $state.Root).paneLayout) 'the arrangement was not remembered'
+            foreach ($i in 1..4) { Add-PSTermSplitPane -State $state -Edge Right }
+            Assert-Equal 7 $ph.PaneCount
+            Remove-PSTermPane -State $state -Index 0
+            Assert-Equal 6 $ph.PaneCount
+            Set-PSTermPaneLayout -State $state -Layout Grid9 -NoSave
+            Assert-Equal 9 $ph.PaneCount
+            Set-PSTermPaneLayout -State $state -Layout Grid -NoSave
+            Assert-Equal 4 $ph.PaneCount 'the old name for four'
+            $threw = $false
+            try { Set-PSTermPaneLayout -State $state -Layout 'c(p' -NoSave } catch { $threw = $true }
+            Assert-True $threw 'a layout that cannot be read was taken'
+            $ph.LayoutSpec = 'rubbish'
+            Assert-Equal 4 $ph.PaneCount 'rubbish changed the layout'
+            Set-PSTermPaneLayout -State $state -Layout Single -NoSave
+            Remove-PSTermPane -State $state
+            Assert-Equal 1 $ph.PaneCount 'the last pane was closed'
+        }
+        finally { Set-PSTermPaneLayout -State $state -Layout Single }
+    }
+
+    Test-Case 'a gap between panes is dragged with the mouse and put back in the middle with a double click' {
+        $ph = $state.PaneHost
+        $result = $ph.GetType().GetMethod('Result', [System.Reflection.BindingFlags]'NonPublic, Instance')
+        $send = {
+            param($Msg, $Flags, [int]$X, [int]$Y)
+            [void][T.W]::SendMessage($ph.Handle, $Msg, [IntPtr]$Flags, [IntPtr](($Y -shl 16) -bor $X))
+            Pump 40
+        }
+        try {
+            Set-PSTermPaneLayout -State $state -Layout Columns -NoSave
+            Pump 100
+            $d = @($result.Invoke($ph, @()).Dividers)[0]
+            $x = [int]($d.Bounds.X + $d.Bounds.Width / 2); $y = [int]($ph.ClientSize.Height / 2)
+            & $send 0x0201 1 $x $y
+            & $send 0x0200 1 ([int]($ph.ClientSize.Width * 0.3)) $y
+            & $send 0x0202 0 ([int]($ph.ClientSize.Width * 0.3)) $y
+            $spec = [string]$ph.LayoutSpec
+            Assert-True ($spec -match '^c\(p:0\.(2[5-9]|3[0-5])\d*,p:0\.(6[5-9]|7[0-5])\d*\)$') "the gap did not follow the mouse: $spec"
+            Assert-Equal $spec ([string](Import-PSTermSettings -Root $state.Root).paneLayout) 'where the gap was left was not remembered'
+            # A double click on the gap shares the room equally again.
+            $d = @($result.Invoke($ph, @()).Dividers)[0]
+            $x = [int]($d.Bounds.X + $d.Bounds.Width / 2)
+            $ph.GetType().GetMethod('OnMouseDoubleClick', [System.Reflection.BindingFlags]'NonPublic, Instance').Invoke($ph, @(
+                    [System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 2, $x, $y, 0)))
+            Assert-Equal 'c(p,p)' ([string]$ph.LayoutSpec) 'the double click did not put the gap back'
+
+            # With many panes the gap only shows a line while it is dragged, and the panes follow when it is let go.
+            Set-PSTermPaneLayout -State $state -Layout Grid9 -NoSave
+            Pump 100
+            $before = [string]$ph.LayoutSpec
+            $d = @($result.Invoke($ph, @()).Dividers | Where-Object { $_.Vertical })[0]
+            $x = [int]($d.Bounds.X + $d.Bounds.Width / 2); $y = [int]($d.Bounds.Y + $d.Bounds.Height / 2)
+            & $send 0x0201 1 $x $y
+            & $send 0x0200 1 ($x + 60) $y
+            Assert-Equal $before ([string]$ph.LayoutSpec) 'the panes were resized on every move'
+            & $send 0x0202 0 ($x + 60) $y
+            Assert-True ([string]$ph.LayoutSpec -ne $before) 'the gap did not move when it was let go'
+        }
+        finally { Set-PSTermPaneLayout -State $state -Layout Single }
+    }
+
+    Test-Case 'a pane picked up by its title bar is put down on the side of another pane, or swapped with it' {
+        $ph = $state.PaneHost
+        $bounds = $ph.GetType().GetMethod('PaneBounds', [System.Reflection.BindingFlags]'NonPublic, Instance')
+        # The mouse is pressed in code: a message cannot say which button is down, which a drag asks the control.
+        $press = {
+            param($Msg, [int]$X, [int]$Y)
+            $name = @{ 0x0201 = 'OnMouseDown'; 0x0200 = 'OnMouseMove'; 0x0202 = 'OnMouseUp' }[[int]$Msg]
+            $ph.GetType().GetMethod($name, [System.Reflection.BindingFlags]'NonPublic, Instance').Invoke($ph, @([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 1, $X, $Y, 0))) | Out-Null
+            Pump 40
+        }
+        $made = New-Object System.Collections.ArrayList
+        foreach ($n in 1..4) {
+            $p = Add-TestProfile "pick$n" ''
+            $p.type = 'Shell'; $p.shell.commandLine = 'cmd.exe'
+            [void]$made.Add((New-PSTermSessionTab -State $state -Profile $p))
+            Pump 150
+        }
+        $order = { (@($ph.Panes | ForEach-Object { $c = $_; $i = 0; foreach ($t in $made) { $i++; if ([object]::ReferenceEquals($t.Control, $c)) { "t$i" } } }) -join ',') }
+        $at = { param($i, $fx, $fy) $r = @($bounds.Invoke($ph, @()))[$i]; [System.Drawing.Point]::new([int]($r.Left + $r.Width * $fx), [int]($r.Top + $r.Height * $fy)) }
+        try {
+            Set-PSTermPaneLayout -State $state -Layout Grid -NoSave
+            Pump 200
+            $start = (& $order) -split ','
+            Assert-Equal 4 @($start | Select-Object -Unique).Count 'the tabs did not fill the four panes'
+            # Pane 0's title bar, down and over to the right edge of pane 3.
+            $from = & $at 0 0.5 0
+            $from = [System.Drawing.Point]::new($from.X, $from.Y + 5)
+            $to = & $at 3 0.95 0.5
+            & $press 0x0201 $from.X $from.Y
+            & $press 0x0200 ($from.X + 40) ($from.Y + 40)
+            & $press 0x0200 $to.X $to.Y
+            # While it is carried, the half of the pane it would take is tinted.
+            $overlay = $ph.GetType().GetField('_overlay', [System.Reflection.BindingFlags]'NonPublic, Instance').GetValue($ph)
+            Assert-True ($overlay -and $overlay.Visible) 'no tint was shown over the pane'
+            $target = $ph.RectangleToScreen(@($bounds.Invoke($ph, @()))[3])
+            Assert-Equal $target.Bottom $overlay.Bounds.Bottom 'the tint does not cover the pane'
+            Assert-Equal ([int]($target.Width / 2)) $overlay.Width 'the tint is not the right half'
+            Assert-Equal $target.Right $overlay.Bounds.Right 'the tint is not on the right side'
+            & $press 0x0202 $to.X $to.Y
+            Pump 200
+            Assert-True (-not $overlay.Visible) 'the tint stayed after the drop'
+            Assert-Equal 4 $ph.PaneCount 'a pane was lost'
+            Assert-Equal (($start[1], $start[2], $start[3], $start[0]) -join ',') (& $order) 'the first pane did not land at the right of the last'
+            Assert-True ([string]$ph.LayoutSpec -ne 'r(c(p,p),c(p,p))') 'the arrangement did not change'
+            Assert-Equal ([string]$ph.LayoutSpec) ([string](Import-PSTermSettings -Root $state.Root).paneLayout) 'the new arrangement was not remembered'
+
+            # The middle of another pane swaps the two.
+            Set-PSTermPaneLayout -State $state -Layout Columns -NoSave
+            Pump 200
+            $before = & $order
+            $from = & $at 0 0.5 0
+            $from = [System.Drawing.Point]::new($from.X, $from.Y + 5)
+            $to = & $at 1 0.5 0.5
+            & $press 0x0201 $from.X $from.Y
+            & $press 0x0200 ($from.X + 40) ($from.Y + 40)
+            & $press 0x0200 $to.X $to.Y
+            & $press 0x0202 $to.X $to.Y
+            Pump 200
+            $parts = $before -split ','
+            Assert-Equal ($parts[1] + ',' + $parts[0]) (& $order) 'the panes were not swapped'
+
+            # A click on a title bar without moving does not move anything.
+            $before = & $order
+            $from = & $at 0 0.5 0
+            $from = [System.Drawing.Point]::new($from.X, $from.Y + 5)
+            & $press 0x0201 $from.X $from.Y
+            & $press 0x0202 $from.X $from.Y
+            Assert-Equal $before (& $order) 'a click moved a pane'
+        }
+        finally {
+            Set-PSTermPaneLayout -State $state -Layout Single
+            while ($state.TabStrip.Count) { Close-PSTermTab -State $state -Index 0 -Force }
+            Pump 100
+        }
+    }
+
+    Test-Case 'a tab dragged along the tab row changes places; dragged out and dropped on the side of a pane it gets a pane of its own' {
+        $ph = $state.PaneHost
+        $strip = $state.TabStrip
+        $made = New-Object System.Collections.ArrayList
+        foreach ($n in 1..3) {
+            $p = Add-TestProfile "drag$n" ''
+            $p.type = 'Shell'; $p.shell.commandLine = 'cmd.exe'
+            [void]$made.Add((New-PSTermSessionTab -State $state -Profile $p))
+            Pump 150
+        }
+        $bounds = { param($tab) [System.Drawing.Rectangle]$tab.Item.GetType().GetField('Bounds', [System.Reflection.BindingFlags]'NonPublic, Instance').GetValue($tab.Item) }
+        $send = {
+            param($Msg, $Flags, [int]$X, [int]$Y)
+            $name = @{ 0x0201 = 'OnMouseDown'; 0x0200 = 'OnMouseMove'; 0x0202 = 'OnMouseUp' }[[int]$Msg]
+            $strip.GetType().GetMethod($name, [System.Reflection.BindingFlags]'NonPublic, Instance').Invoke($strip, @([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 1, $X, $Y, 0))) | Out-Null
+            Pump 40
+        }
+        try {
+            $strip.Refresh()
+            # Tab 3 dragged left over tab 1: it is the first now.
+            $third = & $bounds $made[2]; $first = & $bounds $made[0]
+            $y = [int]($strip.Height / 2)
+            & $send 0x0201 1 ($third.Left + 30) $y
+            & $send 0x0200 1 ($third.Left - 10) $y
+            & $send 0x0200 1 ($first.Left + 20) $y
+            & $send 0x0202 0 ($first.Left + 20) $y
+            Assert-True ([object]::ReferenceEquals($strip.Items[0], $made[2].Item)) 'the dragged tab did not take the first place'
+            Assert-Equal 3 $strip.Count 'a tab was lost'
+
+            # Out of the row and onto the right edge of a pane: a new pane with that tab in it.
+            Set-PSTermPaneLayout -State $state -Layout Single -NoSave
+            Pump 150
+            $one = & $bounds $made[0]
+            $screen = $ph.PointToScreen([System.Drawing.Point]::new([int]($ph.ClientSize.Width * 0.95), [int]($ph.ClientSize.Height * 0.5)))
+            $inStrip = $strip.PointToClient($screen)
+            & $send 0x0201 1 ($one.Left + 30) $y
+            & $send 0x0200 1 ($one.Left + 30) ($y + 60)
+            & $send 0x0200 1 $inStrip.X $inStrip.Y
+            & $send 0x0202 0 $inStrip.X $inStrip.Y
+            Assert-Equal 2 $ph.PaneCount 'the drop did not make a pane'
+            Assert-Equal 'c(p,p)' ([string]$ph.LayoutSpec)
+            Assert-Equal 1 $ph.IndexOfPane($made[0].Control) 'the dropped tab is not in the new pane on the right'
+            Assert-True ($ph.IndexOfPane($made[2].Control) -eq 0 -or $ph.IndexOfPane($made[1].Control) -eq 0) 'the pane it left was not filled again'
+        }
+        finally {
+            Set-PSTermPaneLayout -State $state -Layout Single
+            while ($state.TabStrip.Count) { Close-PSTermTab -State $state -Index 0 -Force }
+            Pump 100
+        }
+    }
+
+    Test-Case 'tabs shown together in the split view are gathered next to each other in the tab row' {
+        $strip = $state.TabStrip
+        $made = New-Object System.Collections.ArrayList
+        foreach ($n in 1..4) {
+            $p = Add-TestProfile "group$n" ''
+            $p.type = 'Shell'; $p.shell.commandLine = 'cmd.exe'
+            [void]$made.Add((New-PSTermSessionTab -State $state -Profile $p))
+            Pump 150
+        }
+        try {
+            # The last tab is selected; with two panes it is shown with the first, with two between them.
+            Set-PSTermPaneLayout -State $state -Layout Columns -NoSave
+            Pump 200
+            $shown = @($strip.Items | Where-Object { $_.Shown })
+            Assert-Equal 2 $shown.Count 'two tabs are on screen'
+            $positions = @($shown | ForEach-Object { $strip.IndexOf($_) })
+            Assert-Equal 1 ([Math]::Abs($positions[1] - $positions[0])) 'the tabs on screen are not next to each other'
+            Assert-Equal 4 $strip.Count 'a tab was lost'
+            $others = @($strip.Items | Where-Object { -not $_.Shown })
+            Assert-Equal 2 $others.Count
+            # With one pane nothing is grouped, and the order is left as it was.
+            $order = @($strip.Items | ForEach-Object { $strip.IndexOf($_) })
+            Set-PSTermPaneLayout -State $state -Layout Single -NoSave
+            Assert-Equal 0 @($strip.Items | Where-Object { $_.Shown }).Count 'a single pane marks a tab as shown with others'
+        }
+        finally {
+            Set-PSTermPaneLayout -State $state -Layout Single
+            while ($state.TabStrip.Count) { Close-PSTermTab -State $state -Index 0 -Force }
+            Pump 100
+        }
+    }
+
+    Test-Case 'the Layout menu shows a picture of each layout, ticks the one in use and splits or closes the pane' {
+        $ph = $state.PaneHost
+        try {
+            Set-PSTermPaneLayout -State $state -Layout Single -NoSave
+            $menu = New-PSTermMenu -Theme $state.Theme
+            $menu.ShowImageMargin = $true
+            Add-PSTermLayoutItems -State $state -Items $menu.Items
+            $presets = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Image })
+            Assert-Equal @(Get-PSTermPaneLayouts).Count $presets.Count 'a layout without a picture'
+            $ticked = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Checked })
+            Assert-Equal 1 $ticked.Count
+            Assert-Equal 'One tab' $ticked[0].Text
+            $close = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Close this pane' })[0]
+            Assert-True (-not $close.Enabled) 'the only pane can be closed'
+            @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Split this pane to the right' })[0].PerformClick()
+            Pump 100
+            Assert-Equal 2 $ph.PaneCount
+            $menu2 = New-PSTermMenu -Theme $state.Theme
+            Add-PSTermLayoutItems -State $state -Items $menu2.Items
+            Assert-Equal 'Two side by side' (@($menu2.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Checked })[0].Text) 'the layout made by splitting is not recognised'
+            @($menu2.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Close this pane' })[0].PerformClick()
+            Assert-Equal 1 $ph.PaneCount
+        }
+        finally { Set-PSTermPaneLayout -State $state -Layout Single }
+    }
+
     Test-Case 'the toolbar enables only what the current tab can do' {
         Update-PSTermStatus -State $state
         Assert-True (-not $state.Ribbon.Find('paste').Enabled) 'paste is enabled with no tab'

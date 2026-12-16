@@ -25,6 +25,7 @@ using PSTerm.Desktop.Dialogs;
 using PSTerm.Desktop.Profiles;
 using PSTerm.Desktop.Sessions;
 using PSTerm.Desktop.Terminal;
+using PSTerm.Layout;
 
 namespace PSTerm.Desktop;
 
@@ -43,7 +44,7 @@ public sealed class MacSettings
     public List<string> CollapsedFolders { get; set; } = new();
     public bool DetectSerialPorts { get; set; } = true;
     public int DetectedPortBaud { get; set; } = 9600;
-    /// <summary>How many tabs show at once: Single, Columns, Rows or Grid.</summary>
+    /// <summary>How the tabs show at once: a layout as PaneTree writes it ("p", "c(p,p)", "r(c(p,p):0.7,p:0.3)"), or one of the older names Single, Columns, Rows, Grid.</summary>
     public string PaneLayout { get; set; } = "Single";
 
     // ---- the Settings window (Show-PSTermSettings) ----
@@ -199,8 +200,6 @@ public sealed class MainWindow : Window
     private readonly TabStripControl _strip = new();
     private readonly Grid _terminals = new();
     private readonly PaneHost _paneHost = new();
-    /// <summary>The tab in each pane of the split view (null: an empty pane).</summary>
-    private TerminalTab?[] _paneTabs = new TerminalTab?[1];
     private readonly Border _empty;
 
     // Find in the scrollback
@@ -425,16 +424,33 @@ public sealed class MainWindow : Window
         _strip.SelectedChanged += item => ShowTab(item?.Tag as TerminalTab);
         _strip.CloseRequested += item => { if (item.Tag is TerminalTab t) _ = CloseTab(t); };
         _strip.NewTabRequested += () => _ = NewConnection("");
-        _strip.MenuRequested += ShowTabMenu;
+        _strip.MenuRequested += (item, at) => ShowTabMenu(item, at);
 
         _paneHost.Strip = _strip;
         _strip.Companion = _paneHost.Redraw;
-        if (Enum.TryParse<PaneLayout>(_settings.PaneLayout, out var layout)) _paneHost.Layout = layout;
+        // The saved arrangement: one of the old names (Single, Columns, Rows, Grid) or one written as PaneTree writes it.
+        if (PaneTree.Parse(_settings.PaneLayout) is { } saved) _paneHost.LayoutSpec = saved.ToSpec();
         _paneHost.PaneClicked += OnPaneClicked;
         _paneHost.PaneMenuRequested += (index, at) =>
         {
-            var tab = index < _paneTabs.Length ? _paneTabs[index] : null;
-            ShowTabMenu(tab != null && _items.TryGetValue(tab, out var item) ? item : null, at);
+            var tab = PaneTab(index);
+            ShowTabMenu(tab != null && _items.TryGetValue(tab, out var item) ? item : null, at, index);
+        };
+        // Tabs can be picked up: along the strip they change places, out of it they are dropped on a pane (a side of
+        // it makes a new pane there, the middle puts the tab in that pane).
+        _strip.AllowDrag = true;
+        _strip.TabDragMoved += (_, at) => _paneHost.ShowDropHint(_strip.TranslatePoint(at, _paneHost) ?? new Point(-1, -1));
+        _strip.TabDragEnded += _ => { _paneHost.HideDropHint(); SyncTabOrder(); };
+        _strip.TabDropped += (item, at) => _paneHost.DropTab(item, _strip.TranslatePoint(at, _paneHost) ?? new Point(-1, -1));
+        _paneHost.TabDropped += OnTabDropped;
+        // A pane added, closed or moved, or a gap dragged: the tabs are placed again and the arrangement remembered.
+        _paneHost.LayoutChanged += () =>
+        {
+            UpdatePanes();
+            _strip.GatherShown();
+            SyncTabOrder();
+            SavePaneLayout();
+            FocusTerminal();
         };
         _terminals.Children.Add(_paneHost);
         _terminals.Children.Add(_empty);
@@ -644,7 +660,7 @@ public sealed class MainWindow : Window
         _ribbon.Add("Sessions", "import", "Import", "import", "Import connections from a CSV file, a PSTerm session file, PuTTY, ssh_config, SecureCRT or MobaXterm.", dropDown: true);
         _ribbon.Add("Sessions", "export", "Export", "export", "Export connections to a PSTerm session file, for a backup or another PC (Windows too). Passwords are not included.", dropDown: true);
         _ribbon.Add("View", "sidebar", "Sessions", "sidebar", "Show or hide the session list.", toggle: true);
-        _ribbon.Add("View", "layout", "Layout", "layout", "Show two or four tabs at once: side by side, one above the other, or four. A click on a tab puts it in the pane marked as active.", dropDown: true);
+        _ribbon.Add("View", "layout", "Layout", "layout", "Show several tabs at once, side by side, one above the other or in a grid, and arrange them. A click on a tab puts it in the pane marked as active.", dropDown: true);
         _ribbon.Add("View", "theme", "Theme", "theme", "Switch between the dark and the light interface.");
         _ribbon.ItemClicked += OnRibbon;
     }
@@ -848,12 +864,24 @@ public sealed class MainWindow : Window
             Sub("Window", tabItems.Concat(new NativeMenuItemBase[]
             {
                 new NativeMenuItemSeparator(),
-                Cmd("layoutsingle", "Layout: One Tab", () => SetPaneLayout(PaneLayout.Single)),
-                Cmd("layoutcolumns", "Layout: Two Side by Side", () => SetPaneLayout(PaneLayout.Columns)),
-                Cmd("layoutrows", "Layout: Two, One Above the Other", () => SetPaneLayout(PaneLayout.Rows)),
-                Cmd("layoutgrid", "Layout: Four", () => SetPaneLayout(PaneLayout.Grid)),
+                Cmd("layoutsingle", "Layout: One Tab", () => SetPaneLayout("Single")),
+                Cmd("layoutcolumns", "Layout: Two Side by Side", () => SetPaneLayout("Columns")),
+                Cmd("layoutrows", "Layout: Two, One Above the Other", () => SetPaneLayout("Rows")),
+                Cmd("layoutgrid", "Layout: Four", () => SetPaneLayout("Grid")),
+                Item("Layout: Three Side by Side", () => SetPaneLayout("Columns3")),
+                Item("Layout: Six", () => SetPaneLayout("Grid6")),
+                Item("Layout: Nine", () => SetPaneLayout("Grid9")),
+                new NativeMenuItemSeparator(),
+                Cmd("splitright", "Split Pane to the Right", () => SplitActivePane(DockEdge.Right)),
+                Cmd("splitdown", "Split Pane Downwards", () => SplitActivePane(DockEdge.Bottom)),
+                Cmd("closepane", "Close Pane", () => ClosePaneAt(-1)),
+                new NativeMenuItemSeparator(),
                 Cmd("nextpane", "Next Pane", () => SelectNextPane(1)),
                 Cmd("prevpane", "Previous Pane", () => SelectNextPane(-1)),
+                Cmd("paneleft", "Pane on the Left", () => SelectPaneToward(DockEdge.Left)),
+                Cmd("paneright", "Pane on the Right", () => SelectPaneToward(DockEdge.Right)),
+                Cmd("paneup", "Pane Above", () => SelectPaneToward(DockEdge.Top)),
+                Cmd("panedown", "Pane Below", () => SelectPaneToward(DockEdge.Bottom)),
             }).ToArray()),
             Sub("Help",
                 Item("Check for Updates...", () => _ = CheckForUpdatesNow()),
@@ -2183,7 +2211,7 @@ public sealed class MainWindow : Window
         _seenRevision = 0;
         foreach (var tag in _settings.CollapsedFolders) _collapsed.Add(tag);
         ChromeTheme.Use(_settings.ChromeTheme());
-        if (Enum.TryParse<PaneLayout>(_settings.PaneLayout, out var layout) && _paneHost.Layout != layout) SetPaneLayout(layout);
+        if (PaneTree.Parse(_settings.PaneLayout) is { } layout && _paneHost.LayoutSpec != layout.ToSpec()) SetPaneLayout(_settings.PaneLayout);
         ApplySettings(true);
         string profile = _profileName = DataPaths.ProfileName;
         Title = WindowTitle(_active?.Title);
@@ -2477,7 +2505,7 @@ public sealed class MainWindow : Window
         return menu;
     }
 
-    private void ShowTabMenu(StripItem? item, Point at)
+    private void ShowTabMenu(StripItem? item, Point at, int paneIndex = -1)
     {
         var entries = new List<object>();
         MenuItem Entry(string header, Action action, bool enabled = true)
@@ -2522,7 +2550,9 @@ public sealed class MainWindow : Window
             Entry("Close tabs to the right", () => _ = CloseTabs(_tabs.Skip(index + 1).ToList()), index < _tabs.Count - 1);
         }
         entries.Add(new Separator());
-        entries.Add(new MenuItem { Header = "Layout", ItemsSource = LayoutEntries() });
+        var layoutMenu = new MenuItem { Header = "Layout", ItemsSource = LayoutEntries(paneIndex) };
+        ToolTip.SetTip(layoutMenu, "Show several tabs at once, and arrange them.");
+        entries.Add(layoutMenu);
         var menu = new ContextMenu { ItemsSource = entries, Placement = PlacementMode.Pointer };
         menu.Open(_strip);
     }
@@ -3026,6 +3056,15 @@ public sealed class MainWindow : Window
     /// <summary>In the split view every tab on screen is being looked at, not only the selected one.</summary>
     private bool OnScreen(TerminalTab tab) => tab == _active || _paneHost.IsShown(tab.View);
 
+    /// <summary>The tab shown in a pane of the split view (null: an empty pane). The host holds what each pane shows.</summary>
+    private TerminalTab? PaneTab(int index)
+    {
+        var panes = _paneHost.Panes;
+        return index >= 0 && index < panes.Length ? TabOf(panes[index]) : null;
+    }
+
+    private TerminalTab? TabOf(Control? view) => view == null ? null : _tabs.FirstOrDefault(t => ReferenceEquals(t.View, view));
+
     /// <summary>
     /// Decide which tab each pane shows (Update-PSTermPanes). The selected tab goes into the active pane, or,
     /// when it is on screen already, its pane becomes the active one (when the active pane is empty it moves
@@ -3034,10 +3073,11 @@ public sealed class MainWindow : Window
     /// </summary>
     private void UpdatePanes()
     {
-        int count = _paneHost.PaneCount;
+        var held = _paneHost.Panes;
+        int count = held.Length;
+        // What each pane shows is what the host holds: panes are added, closed and moved there.
         var panes = new TerminalTab?[count];
-        for (int i = 0; i < count && i < _paneTabs.Length; i++)
-            if (_paneTabs[i] is { } kept && _tabs.Contains(kept)) panes[i] = kept;
+        for (int i = 0; i < count; i++) panes[i] = TabOf(held[i]);
 
         var selected = _active;
         if (selected != null)
@@ -3058,7 +3098,6 @@ public sealed class MainWindow : Window
             if (item.Tag is TerminalTab tab && Array.IndexOf(panes, tab) < 0) panes[slot] = tab;
         }
 
-        _paneTabs = panes;
         _paneHost.SetPanes(panes.Select(t => (Control?)t?.View).ToArray(), panes.Select(t => t != null && _items.TryGetValue(t, out var it) ? it : null).ToArray());
         foreach (var t in panes)
             if (t != null && _items.TryGetValue(t, out var shown) && (shown.Activity || shown.Busy)) { shown.Activity = false; shown.Busy = false; _seenOutput[t] = t.View.OutputCount; }
@@ -3068,20 +3107,91 @@ public sealed class MainWindow : Window
     /// <summary>A click in a pane makes its tab the selected one, so the commands act on it.</summary>
     private void OnPaneClicked(int index)
     {
-        var tab = index < _paneTabs.Length ? _paneTabs[index] : null;
+        var tab = PaneTab(index);
         if (tab == null || !_items.TryGetValue(tab, out var item)) return;
         if (tab != _active) _strip.Select(item);
         // Its tab was the selected one already: a click on the title bar still puts the keys in its terminal.
         else if (!tab.View.IsFocused) Dispatcher.UIThread.Post(() => tab.View.Focus(), DispatcherPriority.Input);
     }
 
-    /// <summary>Show one, two or four tabs at once; remembered for the next start.</summary>
-    private void SetPaneLayout(PaneLayout layout)
+    /// <summary>The tabs of this window in the order the strip shows them (tabs can be dragged along it).</summary>
+    private void SyncTabOrder()
     {
-        _paneHost.Layout = layout;
+        var order = _strip.Items.Select(i => i.Tag as TerminalTab).OfType<TerminalTab>().ToList();
+        if (order.Count != _tabs.Count || order.SequenceEqual(_tabs)) return;
+        _tabs.Clear();
+        _tabs.AddRange(order);
+    }
+
+    /// <summary>Remember the arrangement of the split view for the next start.</summary>
+    private void SavePaneLayout()
+    {
+        string spec = _paneHost.LayoutSpec;
+        if (PaneTree.Parse(_settings.PaneLayout)?.ToSpec() == spec && _settings.PaneLayout == spec) return;
+        _settings.PaneLayout = spec;
+        _settings.Save();
+    }
+
+    /// <summary>Arrange the split view as a ready-made layout (or a written one); remembered for the next start.</summary>
+    private void SetPaneLayout(string layout)
+    {
+        var tree = PaneTree.Parse(layout);
+        if (tree == null) return;
+        _paneHost.LayoutSpec = tree.ToSpec();
         UpdatePanes();
+        _strip.GatherShown();
+        SyncTabOrder();
         if (_active != null) Dispatcher.UIThread.Post(() => _active?.View.Focus(), DispatcherPriority.Input);
-        if (_settings.PaneLayout != layout.ToString()) { _settings.PaneLayout = layout.ToString(); _settings.Save(); }
+        SavePaneLayout();
+    }
+
+    private const string PaneLimit = "No more than 64 panes.";
+
+    /// <summary>Make room for one more pane beside a pane (the active one unless told which). It fills with the next tab not on screen.</summary>
+    private void SplitActivePane(DockEdge edge, int index = -1)
+    {
+        if (index < 0) index = _paneHost.ActivePane;
+        if (!_paneHost.SplitPane(index, edge)) SetStatusMessage(PaneLimit, 1);
+    }
+
+    /// <summary>Take a pane out of the split view; the session in it stays open as a tab.</summary>
+    private void ClosePaneAt(int index)
+    {
+        if (index < 0) index = _paneHost.ActivePane;
+        _paneHost.ClosePane(index);
+    }
+
+    /// <summary>Bring the tab in the pane next to the active one, in a direction, forward.</summary>
+    private void SelectPaneToward(DockEdge direction)
+    {
+        int index = _paneHost.NeighbourOf(_paneHost.ActivePane, direction);
+        if (index < 0) return;
+        var tab = PaneTab(index);
+        _paneHost.ActivePane = index;
+        if (tab == null) return;
+        if (tab != _active) _strip.Select(_items[tab]);
+        else ShowTab(tab);
+    }
+
+    /// <summary>A tab let go over a pane: a side of it makes a new pane there, the middle puts the tab in that pane.</summary>
+    private void OnTabDropped(StripItem item, int pane, DockEdge edge)
+    {
+        if (item.Tag is not TerminalTab tab) return;
+        if (edge == DockEdge.Centre)
+        {
+            _paneHost.SetPane(pane, tab.View, item);
+            _paneHost.ActivePane = pane;
+        }
+        else if (!_paneHost.SplitPane(pane, edge, tab.View, item))
+        {
+            SetStatusMessage(PaneLimit, 1);
+            return;
+        }
+        if (_strip.SelectedItem != item) _strip.Select(item);
+        else ShowTab(tab);
+        _strip.GatherShown();
+        SyncTabOrder();
+        SavePaneLayout();
     }
 
     /// <summary>Bring the tab in the next pane forward (the next one that shows a tab).</summary>
@@ -3092,7 +3202,7 @@ public sealed class MainWindow : Window
         for (int step = 1; step <= count; step++)
         {
             int index = ((_paneHost.ActivePane + delta * step) % count + count) % count;
-            var tab = index < _paneTabs.Length ? _paneTabs[index] : null;
+            var tab = PaneTab(index);
             if (tab == null) continue;
             _paneHost.ActivePane = index;
             if (tab != _active) _strip.Select(_items[tab]);
@@ -3101,28 +3211,47 @@ public sealed class MainWindow : Window
         }
     }
 
-    private static readonly (PaneLayout Layout, string Text, string Tip)[] PaneLayouts =
+    /// <summary>The ready-made layouts of the split view: name (as PaneTree reads it), menu text, tooltip.</summary>
+    private static readonly (string Name, string Text, string Tip)[] PaneLayouts =
     {
-        (PaneLayout.Single, "One tab", "Show one tab at a time."),
-        (PaneLayout.Columns, "Two side by side", "Show two tabs next to each other."),
-        (PaneLayout.Rows, "Two, one above the other", "Show two tabs, one above the other: for long lines."),
-        (PaneLayout.Grid, "Four", "Show four tabs at once, one in each quarter."),
+        ("Single", "One tab", "Show one tab at a time."),
+        ("Columns", "Two side by side", "Show two tabs next to each other."),
+        ("Rows", "Two, one above the other", "Show two tabs, one above the other: for long lines."),
+        ("Grid", "Four", "Show four tabs at once, one in each quarter."),
+        ("Columns3", "Three side by side", "Show three tabs next to each other."),
+        ("Rows3", "Three, one above the other", "Show three tabs, one above the other."),
+        ("MainLeft", "One large, two small", "One large pane on the left and two small ones above each other on the right."),
+        ("MainTop", "One wide, two below", "One wide pane on top and two next to each other below."),
+        ("Grid6", "Six, three by two", "Show six tabs in two rows of three."),
+        ("Grid9", "Nine, three by three", "Show nine tabs in three rows of three."),
     };
 
-    /// <summary>The layouts, the one in use ticked, and Next pane (the ribbon's Layout menu and the tab menu).</summary>
-    private List<object> LayoutEntries()
+    /// <summary>
+    /// The layouts, the one in use framed, then the ways to change this one (the ribbon's Layout menu and the
+    /// tab menu's submenu). paneIndex: the pane the splitting and closing are about (-1: the active one).
+    /// </summary>
+    private List<object> LayoutEntries(int paneIndex = -1)
     {
         var entries = new List<object>();
-        foreach (var (layout, text, tip) in PaneLayouts)
+        string current = _paneHost.LayoutSpec;
+        foreach (var (name, text, tip) in PaneLayouts)
         {
-            var one = layout;
+            var one = name;
+            string spec = PaneTree.PresetSpec(name);
             var m = MenuEntry(text, () => SetPaneLayout(one), true, tip);
-            m.ToggleType = MenuItemToggleType.Radio;
-            m.IsChecked = _paneHost.Layout == layout;
+            m.Icon = new LayoutPicture(spec, PaneTree.Parse(spec)?.ToSpec() == current);
             entries.Add(m);
         }
         entries.Add(new Separator());
-        var next = MenuEntry("Next pane", () => SelectNextPane(1), _paneHost.PaneCount > 1, "Bring the tab in the next pane forward.");
+        int many = _paneHost.PaneCount;
+        bool more = many < PaneTree.MaxPanes;
+        int target = paneIndex < 0 ? _paneHost.ActivePane : paneIndex;
+        entries.Add(MenuEntry("Split this pane to the right", () => SplitActivePane(DockEdge.Right, target), more, "Make room for one more pane beside this one."));
+        entries.Add(MenuEntry("Split this pane downwards", () => SplitActivePane(DockEdge.Bottom, target), more, "Make room for one more pane under this one."));
+        entries.Add(MenuEntry("Close this pane", () => ClosePaneAt(target), many > 1, "Take this pane out of the view. Its session stays open as a tab."));
+        entries.Add(MenuEntry("Equal sizes", _paneHost.EqualisePanes, many > 1, "Give every pane the same room again. A double click on a gap does that for the two panes beside it."));
+        entries.Add(new Separator());
+        var next = MenuEntry("Next pane", () => SelectNextPane(1), many > 1, "Bring the tab in the next pane forward.");
         next.InputGesture = Platform.IsMac ? Platform.Shortcut(Key.OemCloseBrackets, KeyModifiers.Meta) : new KeyGesture(Key.OemCloseBrackets, KeyModifiers.Control | KeyModifiers.Alt);
         entries.Add(next);
         return entries;
@@ -3556,11 +3685,17 @@ public sealed class MainWindow : Window
             new("Toggle session list", K("sidebar", "Show or hide"), () => SetSidebar(!_sidebar.IsVisible)),
             new("Collapse all folders", "In the session list", () => SetAllFolders(true)),
             new("Expand all folders", "In the session list", () => SetAllFolders(false)),
-            new("Layout: one tab", K("layoutsingle", "One tab at a time"), () => SetPaneLayout(PaneLayout.Single)),
-            new("Layout: two side by side", K("layoutcolumns", "Split view"), () => SetPaneLayout(PaneLayout.Columns)),
-            new("Layout: two, one above the other", K("layoutrows", "Split view"), () => SetPaneLayout(PaneLayout.Rows)),
-            new("Layout: four", K("layoutgrid", "Four tabs at once"), () => SetPaneLayout(PaneLayout.Grid)),
+            new("Layout: one tab", K("layoutsingle", "One tab at a time"), () => SetPaneLayout("Single")),
+            new("Layout: two side by side", K("layoutcolumns", "Split view"), () => SetPaneLayout("Columns")),
+            new("Layout: two, one above the other", K("layoutrows", "Split view"), () => SetPaneLayout("Rows")),
+            new("Layout: four", K("layoutgrid", "Four tabs at once"), () => SetPaneLayout("Grid")),
             new("Next pane", K("nextpane", "In the split view"), () => SelectNextPane(1)),
+            new("Layout: three side by side", "Split view", () => SetPaneLayout("Columns3")),
+            new("Layout: six", "Split view, three by two", () => SetPaneLayout("Grid6")),
+            new("Layout: nine", "Split view, three by three", () => SetPaneLayout("Grid9")),
+            new("Split pane to the right", K("splitright", "One more pane beside this one"), () => SplitActivePane(DockEdge.Right)),
+            new("Split pane downwards", K("splitdown", "One more pane under this one"), () => SplitActivePane(DockEdge.Bottom)),
+            new("Close pane", K("closepane", "Take this pane out of the view"), () => ClosePaneAt(-1)),
             new("Settings...", K("settings", "Default user, DNS domain, reopening tabs"), () => _ = ShowSettings()),
             new("Terminal settings...", "Colours, paste, mouse, highlighting", () => _ = ShowSettings("Terminal")),
             new("Window colours...", "Theme and its colours", () => _ = ShowSettings("Window")),

@@ -264,7 +264,7 @@ function New-PSTermMainWindow {
     $sideItem = $ribbon.Add('View', 'sidebar', 'Sessions', ([string][char]0xE700), 'S', 'Show or hide the session list (Ctrl+B).')
     $sideItem.Toggle = $true
     $sideItem.Checked = [bool]$settings.sidebarVisible
-    $layoutItem = $ribbon.Add('View', 'layout', 'Layout', ([string][char]0xE8A9), 'L', 'Show two or four tabs at once: side by side, one above the other, or four. A click on a tab puts it in the pane marked as active.')
+    $layoutItem = $ribbon.Add('View', 'layout', 'Layout', ([string][char]0xE8A9), 'L', 'Show several tabs at once, side by side, one above the other or in a grid, and arrange them. A click on a tab puts it in the pane marked as active.')
     $layoutItem.DropDown = $true
     [void]$ribbon.Add('View', 'theme', 'Theme', ([string][char]0xE790), 'T', 'Switch between the dark and the light interface.')
 
@@ -404,14 +404,14 @@ function New-PSTermMainWindow {
     $tabRow.Controls.Add($tabs)
     $tabRow.Controls.Add($sidebarExpand)
 
-    # The terminals live in the pane host, which shows one, two or four of them (View > Layout).
+    # The terminals live in the pane host, which shows one or several of them, arranged as View > Layout says.
     $paneHost = New-Object PSTerm.Render.PaneHost
     $paneHost.Dock = 'Fill'
     $paneHost.Font = New-PSTermFont
     $paneHost.Strip = $tabs
     $tabs.Companion = $paneHost
     $state.PaneHost = $paneHost
-    if ([string]$settings.paneLayout -in @('Columns', 'Rows', 'Grid')) { $paneHost.PaneLayout = [PSTerm.Render.PaneLayout][string]$settings.paneLayout }
+    $paneHost.LayoutSpec = [string]$settings.paneLayout
 
     $tabHost.Controls.Add($tabRow)
     $tabHost.Controls.Add($paneHost)
@@ -494,7 +494,37 @@ function New-PSTermMainWindow {
     $paneHost.Add_PaneContextRequested({
         param($sender, $e)
         $tab = Get-PSTermPaneTab -State $state -Index $e.Index
-        Show-PSTermTabContext -State $state -Index $(if ($tab) { $state.TabStrip.IndexOf($tab.Item) } else { -1 }) -Location $e.ScreenLocation
+        Show-PSTermTabContext -State $state -Index $(if ($tab) { $state.TabStrip.IndexOf($tab.Item) } else { -1 }) -Location $e.ScreenLocation -PaneIndex $e.Index
+    }.GetNewClosure())
+    # Tabs can be picked up: along the strip they change places, out of it they are dropped on a pane (a side of it
+    # makes a new pane there, the middle puts the tab in that pane).
+    $tabs.AllowDrag = $true
+    $tabs.Add_TabDragMoved({ param($sender, $e) [void]$paneHost.ShowDropHint($e.ScreenLocation) }.GetNewClosure())
+    $tabs.Add_TabDragEnded({ $paneHost.HideDropHint() }.GetNewClosure())
+    $tabs.Add_TabDropped({ param($sender, $e) [void]$paneHost.DropTab($e.Item, $e.ScreenLocation) }.GetNewClosure())
+    $paneHost.Add_TabDropped({
+        param($sender, $e)
+        $tab = @($state.Tabs) | Where-Object { $_.Item -eq $e.Item } | Select-Object -First 1
+        if (-not $tab) { return }
+        if ($e.Edge -eq [PSTerm.Layout.DockEdge]::Centre) {
+            $paneHost.SetPane($e.Pane, $tab.Control, $tab.Item)
+            $paneHost.ActivePane = $e.Pane
+        }
+        elseif (-not $paneHost.SplitPane($e.Pane, $e.Edge, $tab.Control, $tab.Item)) {
+            Set-PSTermStatusMessage -State $state -Message "No more than $([PSTerm.Layout.PaneTree]::MaxPanes) panes."
+            return
+        }
+        $position = $state.TabStrip.IndexOf($tab.Item)
+        if ($state.TabStrip.SelectedIndex -ne $position) { $state.TabStrip.SelectedIndex = $position }
+        else { Show-PSTermTabContent -State $state }
+        $state.TabStrip.GatherShown()
+        Save-PSTermPaneLayout -State $state
+    }.GetNewClosure())
+    # A pane added, closed or moved, or a gap dragged: the tabs are placed again and the arrangement remembered.
+    $paneHost.Add_LayoutChanged({
+        Show-PSTermTabContent -State $state
+        $state.TabStrip.GatherShown()
+        Save-PSTermPaneLayout -State $state
     }.GetNewClosure())
 
     $sidebarButton.Add_Click({ Set-PSTermSidebar -State $state -Toggle }.GetNewClosure())
@@ -1184,6 +1214,13 @@ function Invoke-PSTermKeyAction {
         'layoutrows' { Set-PSTermPaneLayout -State $State -Layout Rows }
         'layoutgrid' { Set-PSTermPaneLayout -State $State -Layout Grid }
         'nextpane' { Select-PSTermNextPane -State $State }
+        'splitright' { Add-PSTermSplitPane -State $State -Edge Right }
+        'splitdown' { Add-PSTermSplitPane -State $State -Edge Bottom }
+        'closepane' { Remove-PSTermPane -State $State }
+        'paneleft' { Select-PSTermPaneToward -State $State -Direction Left }
+        'paneright' { Select-PSTermPaneToward -State $State -Direction Right }
+        'paneup' { Select-PSTermPaneToward -State $State -Direction Top }
+        'panedown' { Select-PSTermPaneToward -State $State -Direction Bottom }
     }
 }
 

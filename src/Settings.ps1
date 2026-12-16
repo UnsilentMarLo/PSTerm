@@ -469,6 +469,13 @@ function Get-PSTermKeyActions {
         @{ Name = 'layoutrows'; Label = 'Layout: two, one above the other'; Default = '' }
         @{ Name = 'layoutgrid'; Label = 'Layout: four'; Default = '' }
         @{ Name = 'nextpane'; Label = 'Next pane'; Default = '' }
+        @{ Name = 'splitright'; Label = 'Split the pane to the right'; Default = '' }
+        @{ Name = 'splitdown'; Label = 'Split the pane downwards'; Default = '' }
+        @{ Name = 'closepane'; Label = 'Close the pane'; Default = '' }
+        @{ Name = 'paneleft'; Label = 'Go to the pane on the left'; Default = '' }
+        @{ Name = 'paneright'; Label = 'Go to the pane on the right'; Default = '' }
+        @{ Name = 'paneup'; Label = 'Go to the pane above'; Default = '' }
+        @{ Name = 'panedown'; Label = 'Go to the pane below'; Default = '' }
         @{ Name = 'settings'; Label = 'Settings'; Default = '' }
     ) | ForEach-Object { [pscustomobject]$_ }
 }

@@ -584,6 +584,14 @@ namespace PSTerm.Render
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
         {
             Rectangle r = e.ImageRectangle;
+            // An item with a picture (the layouts) is marked by a frame round the picture instead.
+            ToolStripMenuItem pictured = e.Item as ToolStripMenuItem;
+            if (pictured != null && pictured.Image != null)
+            {
+                using (Pen frame = new Pen(_theme.Accent, 2f))
+                    e.Graphics.DrawRectangle(frame, r.X - 3, r.Y - 3, r.Width + 5, r.Height + 5);
+                return;
+            }
             IconFont.Draw(e.Graphics, "\uE73E", "v", r, e.Item.Enabled ? _theme.Accent : _theme.TextDisabled, r.Height * 0.8f);
         }
 

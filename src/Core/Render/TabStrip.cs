@@ -63,6 +63,13 @@ namespace PSTerm.Render
         public TabStripEventArgs(TabStripItem item, int index) { Item = item; Index = index; }
     }
 
+    public class TabDragEventArgs : EventArgs
+    {
+        public readonly TabStripItem Item;
+        public readonly Point ScreenLocation;
+        public TabDragEventArgs(TabStripItem item, Point screenLocation) { Item = item; ScreenLocation = screenLocation; }
+    }
+
     public sealed class TabStrip : Control
     {
         private readonly List<TabStripItem> _items = new List<TabStripItem>();
@@ -71,6 +78,10 @@ namespace PSTerm.Render
         private int _hoverCloseIndex = -1;
         private bool _hoverNewTab;
         private int _scrollOffset;
+        // A tab pressed with the button still down (a drag may start), and the one being dragged.
+        private int _pressIndex = -1;
+        private Point _pressPoint;
+        private int _dragIndex = -1;
 
         // Colours, set by the host from the application theme.
         public Color StripBackground = Color.FromArgb(24, 26, 32);
@@ -99,6 +110,8 @@ namespace PSTerm.Render
         public bool ShowStateDots = true;
         /// <summary>Repainted whenever the strip is (the split view's title bars).</summary>
         public Control Companion;
+        /// <summary>A tab can be dragged: along the strip to move it, or out of the strip to drop it somewhere else.</summary>
+        public bool AllowDrag = false;
         /// <summary>Size tabs to their widest label instead of filling the strip.</summary>
         public bool SizeToContent = false;
 
@@ -114,6 +127,12 @@ namespace PSTerm.Render
         public event EventHandler NewTabRequested;
         /// <summary>Right-click on a tab (Index) or on empty strip (Index -1).</summary>
         public event EventHandler<TabStripMenuEventArgs> ContextRequested;
+        /// <summary>A tab is being dragged; the point is where the pointer is, on the screen (over the strip it is only being moved).</summary>
+        public event EventHandler<TabDragEventArgs> TabDragMoved;
+        /// <summary>A tab was let go outside the strip.</summary>
+        public event EventHandler<TabDragEventArgs> TabDropped;
+        /// <summary>A drag of a tab is over, dropped or not: whatever it showed can go.</summary>
+        public event EventHandler<TabDragEventArgs> TabDragEnded;
 
         public TabStrip()
         {
@@ -225,6 +244,23 @@ namespace PSTerm.Render
             _selectedIndex = selected != null ? _items.IndexOf(selected) : -1;
             if (_selectedIndex >= 0) EnsureVisible(_selectedIndex);
             Invalidate();
+        }
+
+        /// <summary>
+        /// The tabs on screen together (Shown) are put next to each other, behind the first of them, keeping
+        /// their order, so they read as one group in the row. Tabs that are not in the view keep their places.
+        /// </summary>
+        public void GatherShown()
+        {
+            int first = -1;
+            int next = 0;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (!_items[i].Shown) continue;
+                if (first < 0) { first = i; next = i + 1; continue; }
+                if (i != next) MoveItem(i, next);
+                next++;
+            }
         }
 
         // =====================================================================
@@ -354,6 +390,7 @@ namespace PSTerm.Render
                 DrawTab(g, _items[i], i);
             }
 
+            DrawGroups(g, clip);
             g.Clip = saved;
 
             if (ShowNewTabButton) DrawNewTabButton(g);
@@ -363,6 +400,42 @@ namespace PSTerm.Render
 
             // The panes' title bars show the same titles and dots: whatever changed here changed there.
             if (Companion != null && !Companion.IsDisposed) Companion.Invalidate(false);
+        }
+
+        /// <summary>Tabs shown together that lie next to each other are framed as one group.</summary>
+        private void DrawGroups(Graphics g, Rectangle clip)
+        {
+            int i = 0;
+            while (i < _items.Count)
+            {
+                if (!_items[i].Shown) { i++; continue; }
+                int last = i;
+                while (last + 1 < _items.Count && _items[last + 1].Shown) last++;
+                if (last > i)
+                {
+                    Rectangle run = Rectangle.FromLTRB(_items[i].Bounds.Left + 1, 1, _items[last].Bounds.Right - 1, Height - 3);
+                    using (GraphicsPath path = RoundedRectangle(run, 6))
+                    using (SolidBrush tint = new SolidBrush(Color.FromArgb(22, AccentColor)))
+                    using (Pen frame = new Pen(Color.FromArgb(150, AccentColor), 1.5f))
+                    {
+                        g.FillPath(tint, path);
+                        g.DrawPath(frame, path);
+                    }
+                }
+                i = last + 1;
+            }
+        }
+
+        private static GraphicsPath RoundedRectangle(Rectangle r, int radius)
+        {
+            int d = radius * 2;
+            GraphicsPath path = new GraphicsPath();
+            path.AddArc(r.Left, r.Top, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
         }
 
         private void DrawTab(Graphics g, TabStripItem item, int index)
@@ -549,6 +622,40 @@ namespace PSTerm.Render
         {
             base.OnMouseMove(e);
 
+            if (_pressIndex >= 0 && (e.Button & MouseButtons.Left) != 0)
+            {
+                if (_dragIndex < 0)
+                {
+                    Size slop = SystemInformation.DragSize;
+                    if (Math.Abs(e.X - _pressPoint.X) >= slop.Width / 2 || Math.Abs(e.Y - _pressPoint.Y) >= slop.Height / 2)
+                    {
+                        _dragIndex = _pressIndex;
+                        _tips.Hide(this);
+                        _shownTip = "";
+                        Capture = true;
+                    }
+                }
+                if (_dragIndex >= 0)
+                {
+                    if (ClientRectangle.Contains(e.Location))
+                    {
+                        // Along the strip: the tab takes the place of the one it is over.
+                        bool ignored;
+                        int over = HitTest(e.Location, out ignored);
+                        if (over >= 0 && over != _dragIndex)
+                        {
+                            MoveItem(_dragIndex, over);
+                            _dragIndex = over;
+                            _pressIndex = over;
+                            Update();
+                        }
+                    }
+                    EventHandler<TabDragEventArgs> moved = TabDragMoved;
+                    if (moved != null) moved(this, new TabDragEventArgs(_items[_dragIndex], PointToScreen(e.Location)));
+                    return;
+                }
+            }
+
             bool onClose;
             int index = HitTest(e.Location, out onClose);
             bool onNewTab = NewTabBounds.Contains(e.Location);
@@ -615,6 +722,7 @@ namespace PSTerm.Render
 
             if (e.Button == MouseButtons.Left)
             {
+                if (AllowDrag) { _pressIndex = index; _pressPoint = e.Location; }
                 bool again = index == _selectedIndex;
                 SelectedIndex = index;
                 if (again)
@@ -623,6 +731,38 @@ namespace PSTerm.Render
                     if (clicked != null) clicked(this, new TabStripEventArgs(_items[index], index));
                 }
             }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            int dragged = _dragIndex;
+            _pressIndex = -1;
+            _dragIndex = -1;
+            if (dragged < 0) return;
+            Capture = false;
+            if (dragged >= _items.Count) return;
+            TabStripItem item = _items[dragged];
+            TabDragEventArgs args = new TabDragEventArgs(item, PointToScreen(e.Location));
+            if (!ClientRectangle.Contains(e.Location))
+            {
+                EventHandler<TabDragEventArgs> dropped = TabDropped;
+                if (dropped != null) dropped(this, args);
+            }
+            EventHandler<TabDragEventArgs> ended = TabDragEnded;
+            if (ended != null) ended(this, args);
+        }
+
+        // Another window taking the mouse ends a drag without dropping anything.
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (_dragIndex < 0) return;
+            int dragged = _dragIndex;
+            _pressIndex = -1;
+            _dragIndex = -1;
+            EventHandler<TabDragEventArgs> ended = TabDragEnded;
+            if (ended != null && dragged < _items.Count) ended(this, new TabDragEventArgs(_items[dragged], Point.Empty));
         }
 
         private void RaiseClose(int index)

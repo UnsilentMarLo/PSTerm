@@ -103,11 +103,18 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
   `~/.ssh/config`, SecureCRT's Sessions folder and MobaXterm exports. Passwords never travel, and
   what a shared file asks for that would run a command, reach a file or use a stored password here is
   left out (you are told what).
-- Split view (*Layout* in the ribbon, the tab menu or the Window menu): two tabs side by side, one
-  above the other, or four. A click on a tab puts it in the active pane, a click into a pane makes its
-  tab the current one, the gaps can be dragged (a double click centres them), and Cmd+] / Cmd+[
-  (Ctrl+Alt+] / [ on Linux) move to the next pane. The layout is kept for the next start; as on
-  Windows, the gaps start in the middle again.
+- Split view (*Layout* in the ribbon, the tab menu or the Window menu): as many tabs on screen at once as
+  you like. Ten ready-made layouts (one, two side by side or one above the other, three, four, six, nine,
+  one large with two small ones) and *Split this pane to the right / downwards*, *Close this pane* and
+  *Equal sizes* to build your own. Pick up a pane by its title bar, or a tab from the tab row, and put it
+  down: the side of a pane makes room for it there (a tinted area shows where), the middle of a pane
+  swaps or replaces. Drag a tab along the row to move it; tabs shown together sit next to each other and
+  are framed as a group. Every gap between panes can be dragged (a double click puts the two panes beside
+  it back to equal shares; with more than four panes the gap shows a line and the panes follow when you
+  let go). A click on a tab puts it in the active pane, a click into a pane makes its tab the current
+  one, and Cmd+] / Cmd+[ (Ctrl+Alt+] / [ on Linux) move to the next pane; *Settings > Keys* can put the
+  layouts, splitting, closing and moving between panes (left, right, up, down) on keys. The arrangement,
+  gap sizes included, is kept for the next start, in the same written form as on Windows.
 - Arranging the session list: drag connections, folders and separator lines into folders, between
   rows or onto *Pinned*; Option+Up and Down (Alt on Linux) move the selected entry one place. A move
   inside a sorted folder switches it to *By hand*; *Sort* on a folder's menu sorts it again. Folders can

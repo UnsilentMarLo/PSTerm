@@ -1,35 +1,58 @@
 // PSTerm for macOS and Linux - PaneHost.cs
-// Shows one, two or four terminals at once: side by side, one above the other, or in four quarters
+// Shows any number of terminals at once, arranged by a PaneTree (src/Core/Layout, shared with Windows):
+// side by side, one above the other, in a grid or in any mix, with every gap between panes draggable
 // (src/Core/Render/PaneHost.cs on Windows).
 //
 // The terminals stay children of this panel the whole time; the ones not in a pane are hidden, so
 // they keep receiving output exactly as a background tab always did. With more than one pane each has
-// a title bar, the active one is marked like the selected tab, and the gaps between panes can be
-// dragged (a double click puts a gap back in the middle). Like on Windows, the gaps start in the middle
-// at every start: where they were dragged to is not remembered.
+// a title bar, the active one is marked like the selected tab, and a title bar can be picked up and put
+// down on a side of another pane (it moves there) or on its middle (the two swap). A tab dragged out of
+// the strip lands the same way: a side makes a new pane, the middle replaces what that pane shows.
+// A double click on a gap shares the room of the two panes beside it equally again.
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using PSTerm.Layout;
 
 namespace PSTerm.Desktop.Chrome;
 
-public enum PaneLayout { Single, Columns, Rows, Grid }
-
 public sealed class PaneHost : Panel
 {
-    private PaneLayout _layout = PaneLayout.Single;
-    private Control?[] _panes = new Control?[1];
-    private StripItem?[] _items = new StripItem?[1];
-    private int _active;
-    private double _splitX = 0.5, _splitY = 0.5;
-    // 1: dragging the upright gap, 2: the level one.
-    private int _drag;
+    /// <summary>What a pane shows: the terminal, and the tab it belongs to (for the title bar).</summary>
+    private sealed class Slot
+    {
+        public Control? Control;
+        public StripItem? Item;
+    }
+
+    private PaneTree _tree = new();
+    private PaneNode _active;
+    private PaneLayoutResult? _result;
+    private int _resultWidth = -1, _resultHeight = -1;
+
+    // The divider being dragged: the split it belongs to and which gap of it.
+    private PaneNode? _dragParent;
+    private int _dragIndex = -1;
+    // With many panes a gap only shows a line until it is let go (resizing them all on every move is slow).
+    private bool _dragPreview;
+    private int _dragAt;
+    private bool _dragMoved;
     private int _hoverHeader = -1;
+    // A title bar pressed with the button down (a drag may start), and the pane being dragged by it.
+    private int _pressPane = -1;
+    private Point _pressPoint;
+    private int _dragPane = -1;
+
+    private static readonly Cursor WestEast = new(StandardCursorType.SizeWestEast);
+    private static readonly Cursor NorthSouth = new(StandardCursorType.SizeNorthSouth);
+    private static readonly Cursor MoveAll = new(StandardCursorType.SizeAll);
+    private static readonly Cursor Refuse = new(StandardCursorType.No);
 
     /// <summary>The tab strip whose items show which tabs are on screen.</summary>
     public TabStripControl? Strip;
@@ -40,6 +63,10 @@ public sealed class PaneHost : Panel
     public event Action<int>? PaneClicked;
     /// <summary>A right click on a pane's title bar or on an empty pane, with the point in this panel's coordinates.</summary>
     public event Action<int, Point>? PaneMenuRequested;
+    /// <summary>The arrangement changed: a pane was added, closed or moved, or a gap was dragged.</summary>
+    public event Action? LayoutChanged;
+    /// <summary>A tab was dropped on a pane (DropTab): the pane and the side of it (Centre: onto the pane itself).</summary>
+    public event Action<StripItem, int, DockEdge>? TabDropped;
 
     /// <summary>Draws the title bars and empty panes behind the terminals (a Panel cannot draw itself).</summary>
     private sealed class Backdrop : Control
@@ -49,7 +76,26 @@ public sealed class PaneHost : Panel
         public override void Render(DrawingContext ctx) => _owner.Draw(ctx);
     }
 
+    /// <summary>
+    /// The tinted area shown over a pane while something is dragged over it, where it would land. It lies
+    /// above the terminals, takes no clicks, and is no window of its own.
+    /// </summary>
+    private sealed class DropZone : Control
+    {
+        public Rect Zone;
+        public DropZone() { IsHitTestVisible = false; IsVisible = false; ZIndex = 1000; }
+        public override void Render(DrawingContext ctx)
+        {
+            if (Zone.Width <= 0 || Zone.Height <= 0) return;
+            var accent = ChromeTheme.Current.Accent;
+            ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(70, accent.R, accent.G, accent.B)), null, Zone);
+            var edge = new Rect(Zone.X + 2, Zone.Y + 2, Math.Max(0, Zone.Width - 4), Math.Max(0, Zone.Height - 4));
+            ctx.DrawRectangle(null, new Pen(new SolidColorBrush(Color.FromArgb(210, accent.R, accent.G, accent.B)), 4), edge);
+        }
+    }
+
     private readonly Backdrop _backdrop;
+    private readonly DropZone _zone = new();
 
     /// <summary>Redraw the title bars (the tab strip calls this when a title or state changes).</summary>
     public void Redraw() => _backdrop.InvalidateVisual();
@@ -58,147 +104,342 @@ public sealed class PaneHost : Panel
     {
         _backdrop = new Backdrop(this);
         Children.Add(_backdrop);
+        Children.Add(_zone);
+        _active = _tree.Leaves()[0];
+        _active.Content = new Slot();
         // Hit testing needs a background; the backdrop draws the real one.
         Background = Brushes.Transparent;
         ClipToBounds = true;
-        ChromeTheme.Changed += Redraw;
+        ChromeTheme.Changed += () => { Redraw(); _zone.InvalidateVisual(); };
         // A click into a terminal makes its pane (and tab) the current one; the terminal still gets the click.
         AddHandler(PointerPressedEvent, OnPressedAnywhere, RoutingStrategies.Tunnel, handledEventsToo: true);
     }
 
-    public PaneLayout Layout
+    private bool IsChrome(Control child) => ReferenceEquals(child, _backdrop) || ReferenceEquals(child, _zone);
+
+    private static Slot SlotOf(PaneNode leaf) => (Slot)leaf.Content;
+
+    // ---- what the panes hold ---------------------------------------------------------
+
+    /// <summary>
+    /// The arrangement written down (see PaneTree): "p" is one pane, "c(p,p)" two side by side. A layout name
+    /// of the old kind (Single, Columns, Rows, Grid) or a newer preset reads too. What the panes show is kept
+    /// in order where there is room for it; a layout that cannot be read is ignored.
+    /// </summary>
+    public string LayoutSpec
     {
-        get => _layout;
+        get => _tree.ToSpec();
         set
         {
-            if (_layout == value) return;
-            _layout = value;
-            Array.Resize(ref _panes, PaneCount);
-            Array.Resize(ref _items, PaneCount);
-            if (_active >= PaneCount) _active = 0;
-            MarkShown();
-            InvalidateArrange();
-            Redraw();
+            var next = PaneTree.Parse(value);
+            if (next == null || next.ToSpec() == _tree.ToSpec()) return;
+            var old = _tree.Leaves();
+            var leaves = next.Leaves();
+            int activeIndex = old.IndexOf(_active);
+            for (int i = 0; i < leaves.Count; i++) leaves[i].Content = i < old.Count ? old[i].Content : new Slot();
+            _tree = next;
+            _active = leaves[Math.Max(0, Math.Min(leaves.Count - 1, activeIndex))];
+            Changed(false);
         }
     }
 
-    public int PaneCount => _layout switch { PaneLayout.Columns or PaneLayout.Rows => 2, PaneLayout.Grid => 4, _ => 1 };
+    public int PaneCount => _tree.Count;
 
     public int ActivePane
     {
-        get => _active;
+        get { int at = _tree.IndexOf(_active); return at < 0 ? 0 : at; }
         set
         {
-            int next = Math.Clamp(value, 0, PaneCount - 1);
-            if (next == _active) return;
+            var leaves = _tree.Leaves();
+            var next = leaves[Math.Max(0, Math.Min(leaves.Count - 1, value))];
+            if (ReferenceEquals(next, _active)) return;
             _active = next;
             MarkShown();
             Redraw();
         }
     }
 
-    public double SplitX { get => _splitX; set { _splitX = Clamp(value); InvalidateArrange(); Redraw(); } }
-    public double SplitY { get => _splitY; set { _splitY = Clamp(value); InvalidateArrange(); Redraw(); } }
-
-    /// <summary>The whole of each pane in this panel's coordinates, title bar included (for tests).</summary>
-    public Rect[] PaneRects => PaneBounds();
-
     /// <summary>The terminal in each pane, null for an empty one.</summary>
-    public Control?[] Panes => (Control?[])_panes.Clone();
+    public Control?[] Panes => _tree.Leaves().ConvertAll(l => SlotOf(l).Control).ToArray();
+
+    /// <summary>The tab shown in each pane, null for an empty one.</summary>
+    public StripItem?[] PaneItems => _tree.Leaves().ConvertAll(l => SlotOf(l).Item).ToArray();
 
     /// <summary>Put these terminals in the panes, in order, with the tabs they belong to (for the title bars).</summary>
     public void SetPanes(Control?[] controls, StripItem?[] items)
     {
-        var next = new Control?[PaneCount];
-        var nextItems = new StripItem?[PaneCount];
-        for (int i = 0; i < PaneCount; i++)
+        var leaves = _tree.Leaves();
+        for (int i = 0; i < leaves.Count; i++)
         {
-            if (i < controls.Length) next[i] = controls[i];
-            if (i < items.Length) nextItems[i] = items[i];
+            var slot = SlotOf(leaves[i]);
+            slot.Control = i < controls.Length ? controls[i] : null;
+            slot.Item = i < items.Length ? items[i] : null;
         }
-        _panes = next;
-        _items = nextItems;
-        foreach (var child in Children) if (child != _backdrop) child.IsVisible = IndexOfPane(child) >= 0;
-        MarkShown();
-        InvalidateArrange();
-        Redraw();
+        Changed(false);
     }
 
     /// <summary>Make the first empty pane the active one, so a new tab goes there.</summary>
     public void ActivateEmptyPane()
     {
-        for (int i = 0; i < _panes.Length; i++)
-            if (_panes[i] == null) { ActivePane = i; return; }
+        var leaves = _tree.Leaves();
+        for (int i = 0; i < leaves.Count; i++)
+            if (SlotOf(leaves[i]).Control == null) { ActivePane = i; return; }
     }
 
     public int IndexOfPane(Control? control)
     {
         if (control == null) return -1;
-        for (int i = 0; i < _panes.Length; i++) if (ReferenceEquals(_panes[i], control)) return i;
+        var leaves = _tree.Leaves();
+        for (int i = 0; i < leaves.Count; i++) if (ReferenceEquals(SlotOf(leaves[i]).Control, control)) return i;
         return -1;
     }
 
     public bool IsShown(Control control) => IndexOfPane(control) >= 0;
 
+    /// <summary>Show this terminal in a pane. Wherever else it was shown, that pane is empty now.</summary>
+    public void SetPane(int index, Control? control, StripItem? item)
+    {
+        var leaves = _tree.Leaves();
+        if (index < 0 || index >= leaves.Count) return;
+        for (int i = 0; i < leaves.Count; i++)
+        {
+            var other = SlotOf(leaves[i]);
+            if (i != index && control != null && ReferenceEquals(other.Control, control)) { other.Control = null; other.Item = null; }
+        }
+        var slot = SlotOf(leaves[index]);
+        slot.Control = control;
+        slot.Item = item;
+        Changed(false);
+    }
+
     private void MarkShown()
     {
         if (Strip == null) return;
+        var leaves = _tree.Leaves();
         foreach (var item in Strip.Items)
         {
             bool shown = false;
-            if (PaneCount > 1)
-                for (int i = 0; i < _items.Length; i++)
-                    if (ReferenceEquals(_items[i], item) && i != _active) shown = true;
+            if (leaves.Count > 1)
+                foreach (var leaf in leaves) if (ReferenceEquals(SlotOf(leaf).Item, item)) shown = true;
             item.Shown = shown;
         }
         Strip.InvalidateVisual();
     }
 
+    // ---- changing the arrangement --------------------------------------------------------
+
+    private void Changed(bool raise)
+    {
+        _result = null;
+        foreach (var child in Children) if (!IsChrome(child)) child.IsVisible = IndexOfPane(child) >= 0;
+        MarkShown();
+        InvalidateMeasure();
+        InvalidateArrange();
+        Redraw();
+        if (raise) LayoutChanged?.Invoke();
+    }
+
+    /// <summary>Make room beside a pane and make the new, empty pane the active one. False when there are as many panes as allowed.</summary>
+    public bool SplitPane(int index, DockEdge edge)
+    {
+        var leaves = _tree.Leaves();
+        if (index < 0 || index >= leaves.Count) return false;
+        var made = _tree.Split(leaves[index], edge, new Slot());
+        if (made == null) return false;
+        _active = made;
+        Changed(true);
+        return true;
+    }
+
+    /// <summary>Make room beside a pane and show this terminal in the new pane, which becomes the active one. Wherever else it was shown, that pane is empty now.</summary>
+    public bool SplitPane(int index, DockEdge edge, Control? control, StripItem? item)
+    {
+        var leaves = _tree.Leaves();
+        if (index < 0 || index >= leaves.Count) return false;
+        var made = _tree.Split(leaves[index], edge, new Slot { Control = control, Item = item });
+        if (made == null) return false;
+        foreach (var other in leaves)
+        {
+            var s = SlotOf(other);
+            if (control != null && ReferenceEquals(s.Control, control)) { s.Control = null; s.Item = null; }
+        }
+        _active = made;
+        Changed(true);
+        return true;
+    }
+
+    /// <summary>Take a pane away, its room going to a neighbour. The terminal in it stays open as a tab. False for the last pane.</summary>
+    public bool ClosePane(int index)
+    {
+        var leaves = _tree.Leaves();
+        if (index < 0 || index >= leaves.Count) return false;
+        var leaf = leaves[index];
+        bool wasActive = ReferenceEquals(leaf, _active);
+        if (!_tree.Remove(leaf)) return false;
+        if (wasActive)
+        {
+            var left = _tree.Leaves();
+            _active = left[Math.Min(index, left.Count - 1)];
+        }
+        Changed(true);
+        return true;
+    }
+
+    /// <summary>Move a pane to a side of another one, or swap the two (Centre).</summary>
+    public bool MovePane(int from, int to, DockEdge edge)
+    {
+        var leaves = _tree.Leaves();
+        if (from < 0 || to < 0 || from >= leaves.Count || to >= leaves.Count) return false;
+        bool wasActive = ReferenceEquals(leaves[from], _active);
+        var moved = _tree.Move(leaves[from], leaves[to], edge);
+        if (moved == null) return false;
+        if (wasActive) _active = moved;
+        else if (edge == DockEdge.Centre && ReferenceEquals(leaves[to], _active)) _active = leaves[from];
+        Changed(true);
+        return true;
+    }
+
+    /// <summary>Every pane gets the same share of the room again.</summary>
+    public void EqualisePanes()
+    {
+        _tree.EqualiseAll();
+        Changed(true);
+    }
+
+    /// <summary>The pane lying next to one in a direction, or -1.</summary>
+    public int NeighbourOf(int index, DockEdge direction) => PaneTree.Neighbour(PaneRectsInt(), index, direction);
+
+    // ---- dropping onto a pane ---------------------------------------------------------------
+
+    /// <summary>The pane and the side of it a point (in this panel's coordinates) is over, for something being dragged (exclude: a pane that cannot take it, or -1).</summary>
+    private bool DropTargetAt(Point p, int exclude, out int pane, out DockEdge edge)
+    {
+        pane = -1;
+        edge = DockEdge.Centre;
+        if (!new Rect(Bounds.Size).Contains(p)) return false;
+        var panes = PaneBounds();
+        for (int i = 0; i < panes.Length; i++)
+        {
+            if (!panes[i].Contains(p)) continue;
+            pane = i;
+            edge = PaneTree.ZoneAt(new PaneRect((int)panes[i].X, (int)panes[i].Y, (int)panes[i].Width, (int)panes[i].Height), (int)p.X, (int)p.Y);
+            return i != exclude;
+        }
+        return false;
+    }
+
+    private Rect ZoneRectangle(int pane, DockEdge edge)
+    {
+        var r = PaneBounds()[pane];
+        return edge switch
+        {
+            DockEdge.Left => new Rect(r.X, r.Y, Math.Floor(r.Width / 2), r.Height),
+            DockEdge.Right => new Rect(r.Right - Math.Floor(r.Width / 2), r.Y, Math.Floor(r.Width / 2), r.Height),
+            DockEdge.Top => new Rect(r.X, r.Y, r.Width, Math.Floor(r.Height / 2)),
+            DockEdge.Bottom => new Rect(r.X, r.Bottom - Math.Floor(r.Height / 2), r.Width, Math.Floor(r.Height / 2)),
+            _ => r,
+        };
+    }
+
+    private void ShowZone(int pane, DockEdge edge)
+    {
+        _zone.Zone = ZoneRectangle(pane, edge);
+        _zone.IsVisible = true;
+        _zone.InvalidateVisual();
+    }
+
+    /// <summary>The tinted area is showing (for tests).</summary>
+    public bool DropHintVisible => _zone.IsVisible;
+    /// <summary>Where the tinted area is, in this panel's coordinates (for tests).</summary>
+    public Rect DropHintRect => _zone.Zone;
+
+    /// <summary>Hide the tinted area shown by ShowDropHint.</summary>
+    public void HideDropHint()
+    {
+        if (_zone.IsVisible) { _zone.IsVisible = false; _zone.InvalidateVisual(); }
+    }
+
+    /// <summary>Tint the part of the pane under a point (in this panel's coordinates) where a dragged tab would go. False when there is no pane there.</summary>
+    public bool ShowDropHint(Point at)
+    {
+        if (!DropTargetAt(at, -1, out int pane, out var edge)) { HideDropHint(); return false; }
+        ShowZone(pane, edge);
+        return true;
+    }
+
+    /// <summary>A tab let go at a point (in this panel's coordinates): tell the host which pane and side it was dropped on. False when there is no pane there.</summary>
+    public bool DropTab(StripItem item, Point at)
+    {
+        HideDropHint();
+        if (!DropTargetAt(at, -1, out int pane, out var edge)) return false;
+        if (TabDropped == null) return false;
+        TabDropped(item, pane, edge);
+        return true;
+    }
+
     // ---- geometry ------------------------------------------------------------------
 
-    private const double Gap = 4;
-    private double HeaderHeight => PaneCount > 1 ? Math.Round(ChromeTheme.Line + 9) : 0;
+    private const int Gap = 4;
+    private const int MinPaneWidth = 140;
+    private int HeaderHeight => PaneCount > 1 ? (int)Math.Round(ChromeTheme.Line + 9) : 0;
+    private int MinPaneHeight => HeaderHeight + 60;
 
-    private static double Clamp(double v) => Math.Clamp(v, 0.15, 0.85);
-
-    /// <summary>The whole of each pane, title bar included.</summary>
-    private Rect[] PaneBounds()
+    private PaneLayoutResult Result(Size? size = null)
     {
-        var all = new Rect(Bounds.Size);
-        double splitX = Math.Round((all.Width - Gap) * _splitX);
-        double splitY = Math.Round((all.Height - Gap) * _splitY);
-        var left = new Rect(0, 0, splitX, all.Height);
-        var right = new Rect(splitX + Gap, 0, Math.Max(0, all.Width - splitX - Gap), all.Height);
-        var top = new Rect(0, 0, all.Width, splitY);
-        var bottom = new Rect(0, splitY + Gap, all.Width, Math.Max(0, all.Height - splitY - Gap));
-        return _layout switch
+        var s = size ?? Bounds.Size;
+        int w = double.IsInfinity(s.Width) ? 0 : (int)Math.Round(s.Width);
+        int h = double.IsInfinity(s.Height) ? 0 : (int)Math.Round(s.Height);
+        if (_result == null || _resultWidth != w || _resultHeight != h)
         {
-            PaneLayout.Columns => new[] { left, right },
-            PaneLayout.Rows => new[] { top, bottom },
-            PaneLayout.Grid => new[] { left.Intersect(top), right.Intersect(top), left.Intersect(bottom), right.Intersect(bottom) },
-            _ => new[] { all },
-        };
+            _result = _tree.Layout(new PaneRect(0, 0, w, h), Gap);
+            _resultWidth = w;
+            _resultHeight = h;
+        }
+        return _result;
+    }
+
+    private static Rect ToRect(PaneRect r) => new(r.X, r.Y, r.Width, r.Height);
+
+    private PaneRect[] PaneRectsInt() => Result().Bounds;
+
+    /// <summary>The whole of each pane, title bar included, in pane order.</summary>
+    private Rect[] PaneBounds(Size? size = null)
+    {
+        var bounds = Result(size).Bounds;
+        var list = new Rect[bounds.Length];
+        for (int i = 0; i < list.Length; i++) list[i] = ToRect(bounds[i]);
+        return list;
+    }
+
+    /// <summary>The whole of each pane in this panel's coordinates, title bar included (for tests).</summary>
+    public Rect[] PaneRects => PaneBounds();
+
+    /// <summary>The gaps between the panes, in this panel's coordinates (for tests).</summary>
+    public Rect[] GapRects
+    {
+        get
+        {
+            var list = new List<Rect>();
+            foreach (var d in Result().Dividers) list.Add(ToRect(d.Bounds));
+            return list.ToArray();
+        }
     }
 
     private Rect HeaderOf(Rect pane) => new(pane.X, pane.Y, pane.Width, HeaderHeight);
     private Rect ContentOf(Rect pane) => new(pane.X, pane.Y + HeaderHeight, pane.Width, Math.Max(0, pane.Height - HeaderHeight));
 
-    private int GapAt(Point p)
+    private PaneDivider? DividerAt(Point p)
     {
-        if (_layout == PaneLayout.Single) return 0;
+        if (PaneCount < 2) return null;
+        double slack = Math.Max(2, Gap / 2);
         var panes = PaneBounds();
-        const double slack = Gap / 2;
-        if (_layout != PaneLayout.Rows)
+        foreach (var d in Result().Dividers)
         {
-            double x = panes[0].Right;
-            if (p.X >= x - slack && p.X < x + Gap + slack && !InHeaderRow(p, panes)) return 1;
+            var zone = ToRect(d.Bounds);
+            zone = d.Vertical ? zone.Inflate(new Thickness(slack, 0)) : zone.Inflate(new Thickness(0, slack));
+            if (zone.Contains(p) && !InHeaderRow(p, panes)) return d;
         }
-        if (_layout != PaneLayout.Columns)
-        {
-            double y = panes[0].Bottom;
-            if (p.Y >= y - slack && p.Y < y + Gap + slack) return 2;
-        }
-        return 0;
+        return null;
     }
 
     private bool InHeaderRow(Point p, Rect[] panes)
@@ -216,26 +457,29 @@ public sealed class PaneHost : Panel
 
     protected override Size MeasureOverride(Size availableSize)
     {
-        var panes = PaneBounds();
+        var size = new Size(double.IsInfinity(availableSize.Width) ? 0 : availableSize.Width, double.IsInfinity(availableSize.Height) ? 0 : availableSize.Height);
+        var panes = PaneBounds(size);
         // Only the terminals on screen are measured: a hidden one keeps its size, and so its grid, until it is shown.
         foreach (var child in Children)
         {
-            int index = IndexOfPane(child);
+            int index = IsChrome(child) ? -1 : IndexOfPane(child);
             if (index >= 0 && index < panes.Length) child.Measure(ContentOf(panes[index]).Size);
         }
-        _backdrop.Measure(availableSize);
-        return new Size(double.IsInfinity(availableSize.Width) ? 0 : availableSize.Width, double.IsInfinity(availableSize.Height) ? 0 : availableSize.Height);
+        _backdrop.Measure(size);
+        _zone.Measure(size);
+        return size;
     }
 
     protected override Size ArrangeOverride(Size finalSize)
     {
-        var panes = PaneBounds();
+        var panes = PaneBounds(finalSize);
         foreach (var child in Children)
         {
-            int index = IndexOfPane(child);
+            int index = IsChrome(child) ? -1 : IndexOfPane(child);
             if (index >= 0 && index < panes.Length) child.Arrange(ContentOf(panes[index]));
         }
         _backdrop.Arrange(new Rect(finalSize));
+        _zone.Arrange(new Rect(finalSize));
         _backdrop.InvalidateVisual();
         return finalSize;
     }
@@ -243,6 +487,7 @@ public sealed class PaneHost : Panel
     protected override void OnSizeChanged(SizeChangedEventArgs e)
     {
         base.OnSizeChanged(e);
+        _result = null;
         InvalidateMeasure();
     }
 
@@ -253,12 +498,24 @@ public sealed class PaneHost : Panel
         var t = ChromeTheme.Current;
         // The gaps show the window's own background, as on Windows (the tab strip's).
         ctx.FillRectangle(new SolidColorBrush(t.Background), new Rect(Bounds.Size));
+        var leaves = _tree.Leaves();
         var panes = PaneBounds();
-        for (int i = 0; i < panes.Length; i++)
+        bool many = leaves.Count > 1;
+        for (int i = 0; i < panes.Length && i < leaves.Count; i++)
         {
-            if (_panes[i] == null && PaneCount > 1) DrawEmpty(ctx, ContentOf(panes[i]), t);
+            if (SlotOf(leaves[i]).Control == null && many) DrawEmpty(ctx, ContentOf(panes[i]), t);
             else ctx.FillRectangle(new SolidColorBrush(t.Background), ContentOf(panes[i]));
-            if (PaneCount > 1) DrawHeader(ctx, HeaderOf(panes[i]), i, t);
+            if (many) DrawHeader(ctx, HeaderOf(panes[i]), leaves[i], i, t);
+        }
+
+        // A gap being dragged, with many panes: a line where it would go, the panes follow when it is let go.
+        if (_dragPreview && _dragParent != null && DragDivider() is { } d)
+        {
+            double half = Gap / 2.0;
+            var line = d.Vertical
+                ? new Rect(_dragAt - half, d.Bounds.Y, Gap, d.Bounds.Height)
+                : new Rect(d.Bounds.X, _dragAt - half, d.Bounds.Width, Gap);
+            ctx.FillRectangle(new SolidColorBrush(t.Accent), line);
         }
     }
 
@@ -275,15 +532,15 @@ public sealed class PaneHost : Panel
         ctx.DrawText(text, new Point(content.X + 16, content.Y + (content.Height - text.Height) / 2));
     }
 
-    private void DrawHeader(DrawingContext ctx, Rect header, int index, ChromeTheme t)
+    private void DrawHeader(DrawingContext ctx, Rect header, PaneNode leaf, int index, ChromeTheme t)
     {
-        bool active = index == _active;
+        bool active = ReferenceEquals(leaf, _active);
         Color back = active ? t.Surface : index == _hoverHeader ? t.SurfaceAlt : t.Background;
         ctx.FillRectangle(new SolidColorBrush(back), header);
         if (active) ctx.FillRectangle(new SolidColorBrush(t.Accent), new Rect(header.X, header.Y, header.Width, 2));
         else ctx.DrawLine(new Pen(new SolidColorBrush(t.Border), 1), new Point(header.X, header.Y + 0.5), new Point(header.Right, header.Y + 0.5));
 
-        var item = _items[index];
+        var item = SlotOf(leaf).Item;
         double left = header.X + 10;
         if (item != null)
         {
@@ -312,13 +569,22 @@ public sealed class PaneHost : Panel
 
     // ---- mouse -------------------------------------------------------------------------
 
+    /// <summary>The divider being dragged, as it is laid out now.</summary>
+    private PaneDivider? DragDivider()
+    {
+        if (_dragParent == null) return null;
+        foreach (var d in Result().Dividers)
+            if (ReferenceEquals(d.Parent, _dragParent) && d.Index == _dragIndex) return d;
+        return null;
+    }
+
     private void OnPressedAnywhere(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         var p = e.GetPosition(this);
         // A press on a gap moves it; one that lands on a terminal, even right beside a gap, is the terminal's,
         // and makes its pane the active one (on Windows the terminal takes those clicks itself).
-        if (OnSelf(e) && GapAt(p) != 0) return;
+        if (OnSelf(e) && DividerAt(p) != null) return;
         int index = PaneAt(p);
         if (index < 0) return;
         ActivePane = index;
@@ -334,44 +600,82 @@ public sealed class PaneHost : Panel
         if (!OnSelf(e)) return;
         var p = e.GetPosition(this);
         var props = e.GetCurrentPoint(this).Properties;
-        int gap = GapAt(p);
-        if (props.IsLeftButtonPressed && gap != 0)
+        var gap = props.IsLeftButtonPressed ? DividerAt(p) : null;
+        if (gap != null)
         {
             if (e.ClickCount == 2)
             {
-                if (gap == 1) _splitX = 0.5; else _splitY = 0.5;
-                InvalidateArrange();
+                PaneTree.Equalise(gap);
+                _result = null;
+                InvalidateMeasure();
                 Redraw();
+                LayoutChanged?.Invoke();
                 e.Handled = true;
                 return;
             }
-            _drag = gap;
+            _dragParent = gap.Parent;
+            _dragIndex = gap.Index;
+            _dragPreview = PaneCount > 4;
+            _dragAt = gap.Vertical ? (int)p.X : (int)p.Y;
+            _dragMoved = false;
             e.Pointer.Capture(this);
             e.Handled = true;
             return;
         }
         int index = PaneAt(p);
-        if (index >= 0 && props.IsRightButtonPressed && PaneCount > 1 && gap == 0)
+        if (index < 0) return;
+        if (props.IsLeftButtonPressed)
+        {
+            // A title bar can be picked up and put down somewhere else.
+            if (PaneCount > 1 && HeaderOf(PaneBounds()[index]).Contains(p))
+            {
+                _pressPane = index;
+                _pressPoint = p;
+                e.Pointer.Capture(this);
+            }
+        }
+        else if (props.IsRightButtonPressed && PaneCount > 1)
         {
             PaneMenuRequested?.Invoke(index, p);
             e.Handled = true;
         }
     }
 
+    private void ApplyDrag(PaneDivider d, int at)
+    {
+        int before = at - Gap / 2 - d.Start;
+        PaneTree.SetBeforeSize(d, before, d.Vertical ? MinPaneWidth : MinPaneHeight);
+        _result = null;
+        InvalidateMeasure();
+        Redraw();
+    }
+
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
         var p = e.GetPosition(this);
-        if (_drag != 0)
+        if (_dragParent != null)
         {
-            if (_drag == 1 && Bounds.Width > Gap) _splitX = Clamp((p.X - Gap / 2) / (Bounds.Width - Gap));
-            if (_drag == 2 && Bounds.Height > Gap) _splitY = Clamp((p.Y - Gap / 2) / (Bounds.Height - Gap));
-            InvalidateArrange();
-            Redraw();
+            var d = DragDivider();
+            if (d == null) return;
+            _dragAt = d.Vertical ? (int)p.X : (int)p.Y;
+            _dragMoved = true;
+            if (_dragPreview) Redraw();
+            else ApplyDrag(d, _dragAt);
             return;
         }
-        int gap = GapAt(p);
-        Cursor = gap == 1 ? new Cursor(StandardCursorType.SizeWestEast) : gap == 2 ? new Cursor(StandardCursorType.SizeNorthSouth) : Cursor.Default;
+        if (_pressPane >= 0 && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            if (_dragPane < 0 && (Math.Abs(p.X - _pressPoint.X) >= 4 || Math.Abs(p.Y - _pressPoint.Y) >= 4)) _dragPane = _pressPane;
+            if (_dragPane >= 0)
+            {
+                if (DropTargetAt(p, _dragPane, out int target, out var edge)) { ShowZone(target, edge); Cursor = MoveAll; }
+                else { HideDropHint(); Cursor = Refuse; }
+                return;
+            }
+        }
+        var gap = DividerAt(p);
+        Cursor = gap == null ? Cursor.Default : gap.Vertical ? WestEast : NorthSouth;
         int hover = -1;
         if (PaneCount > 1)
         {
@@ -384,22 +688,54 @@ public sealed class PaneHost : Panel
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
-        if (_drag == 0) return;
-        _drag = 0;
-        e.Pointer.Capture(null);
+        if (_dragParent != null)
+        {
+            var d = DragDivider();
+            bool preview = _dragPreview, moved = _dragMoved;
+            int at = _dragAt;
+            _dragParent = null;
+            _dragIndex = -1;
+            _dragPreview = false;
+            e.Pointer.Capture(null);
+            if (d != null && preview && moved) ApplyDrag(d, at);
+            else Redraw();
+            if (moved) LayoutChanged?.Invoke();
+            return;
+        }
+        int pressed = _pressPane, dragged = _dragPane;
+        _pressPane = -1;
+        _dragPane = -1;
+        if (pressed >= 0) e.Pointer.Capture(null);
+        if (dragged < 0) return;
+        Cursor = Cursor.Default;
+        HideDropHint();
+        if (DropTargetAt(e.GetPosition(this), dragged, out int target, out var edge)) MovePane(dragged, target, edge);
     }
 
     // Another window taking the mouse ends a drag: without this the gap would follow the pointer afterwards.
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
-        _drag = 0;
+        if (_dragParent != null)
+        {
+            _dragParent = null;
+            _dragIndex = -1;
+            _dragPreview = false;
+            Redraw();
+        }
+        if (_pressPane >= 0 || _dragPane >= 0)
+        {
+            _pressPane = -1;
+            _dragPane = -1;
+            Cursor = Cursor.Default;
+            HideDropHint();
+        }
     }
 
     protected override void OnPointerExited(PointerEventArgs e)
     {
         base.OnPointerExited(e);
-        if (_drag == 0) Cursor = Cursor.Default;
+        if (_dragParent == null && _dragPane < 0) Cursor = Cursor.Default;
         if (_hoverHeader != -1) { _hoverHeader = -1; Redraw(); }
     }
 }

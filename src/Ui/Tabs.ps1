@@ -653,7 +653,7 @@ function Restart-PSTermTab {
     if ($tab.AutoPort) { $profile = Copy-PSTermObject -Value $profile; $profile.serial.portName = $script:PSTermAutoPort }
     $temporary = [bool]$tab.Temp
     $position = $State.TabStrip.IndexOf($tab.Item)
-    $panes = @($State.Panes)
+    $oldPane = $State.PaneHost.IndexOfPane($tab.Control)
     $activePane = $State.PaneHost.ActivePane
     Close-PSTermTab -State $State -Index $position -Force
     $new = New-PSTermSessionTab -State $State -Profile $profile -Temporary:$temporary -BaudRate ([int]$tab.BaudRate) -ManualLog ([string]$tab.ManualLog)
@@ -661,8 +661,7 @@ function Restart-PSTermTab {
     # The new tab is appended; put it back where the old one was, in the tab row and in the split view.
     $State.TabStrip.MoveItem($State.TabStrip.Count - 1, [Math]::Min($position, $State.TabStrip.Count - 1))
     if ($new) {
-        for ($i = 0; $i -lt $panes.Count; $i++) { if ($panes[$i] -and [object]::ReferenceEquals($panes[$i].Item, $tab.Item)) { $panes[$i] = $new } }
-        $State.Panes = $panes
+        if ($oldPane -ge 0) { $State.PaneHost.SetPane($oldPane, $new.Control, $new.Item) }
         $State.PaneHost.ActivePane = $activePane
         Show-PSTermTabContent -State $State
     }
@@ -818,9 +817,13 @@ function Update-PSTermPanes {
     if (-not $paneHost) { return }
     $count = $paneHost.PaneCount
     $panes = New-Object object[] $count
-    $old = @($State.Panes)
-    for ($i = 0; $i -lt $count -and $i -lt $old.Count; $i++) {
-        if ($old[$i] -and $State.Tabs.Contains($old[$i])) { $panes[$i] = $old[$i] }
+    # What each pane shows is what the host holds: panes are added, closed and moved there.
+    $shown = @($paneHost.Panes)
+    for ($i = 0; $i -lt $count -and $i -lt $shown.Count; $i++) {
+        if (-not $shown[$i]) { continue }
+        $held = $shown[$i]
+        $tab = @($State.Tabs) | Where-Object { [object]::ReferenceEquals($_.Control, $held) } | Select-Object -First 1
+        if ($tab) { $panes[$i] = $tab }
     }
     $paneOf = {
         param($tab)
@@ -853,25 +856,101 @@ function Update-PSTermPanes {
 }
 
 function Get-PSTermPaneLayouts {
-    <# The layouts of the split view: name, menu text, tooltip. #>
+    <# The ready-made layouts of the split view: name (as PaneTree reads it), menu text, tooltip. #>
     ,@('Single', 'One tab', 'Show one tab at a time.')
     ,@('Columns', 'Two side by side', 'Show two tabs next to each other.')
     ,@('Rows', 'Two, one above the other', 'Show two tabs, one above the other: for long lines.')
     ,@('Grid', 'Four', 'Show four tabs at once, one in each quarter.')
+    ,@('Columns3', 'Three side by side', 'Show three tabs next to each other.')
+    ,@('Rows3', 'Three, one above the other', 'Show three tabs, one above the other.')
+    ,@('MainLeft', 'One large, two small', 'One large pane on the left and two small ones above each other on the right.')
+    ,@('MainTop', 'One wide, two below', 'One wide pane on top and two next to each other below.')
+    ,@('Grid6', 'Six, three by two', 'Show six tabs in two rows of three.')
+    ,@('Grid9', 'Nine, three by three', 'Show nine tabs in three rows of three.')
+}
+
+function Get-PSTermLayoutSpec {
+    <# A layout name or written layout in the one form PaneTree writes it in, or nothing when it cannot be read. #>
+    param([string]$Layout)
+    $tree = [PSTerm.Layout.PaneTree]::Parse($Layout)
+    if ($tree) { $tree.ToSpec() }
+}
+
+function Save-PSTermPaneLayout {
+    <# Remember the arrangement of the split view for the next start. #>
+    param([Parameter(Mandatory)]$State)
+    $spec = [string]$State.PaneHost.LayoutSpec
+    $settings = Import-PSTermSettings -Root $State.Root
+    if ((Get-PSTermLayoutSpec -Layout ([string]$settings.paneLayout)) -ne $spec) {
+        $settings.paneLayout = $spec
+        Save-PSTermSettings -Root $State.Root -Settings $settings
+    }
 }
 
 function Set-PSTermPaneLayout {
-    <# Show one, two or four tabs at once; remembered for the next start. #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][ValidateSet('Single', 'Columns', 'Rows', 'Grid')][string]$Layout, [switch]$NoSave)
+    <# Arrange the split view as a ready-made layout (or a written one); remembered for the next start. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Layout, [switch]$NoSave)
 
-    $State.PaneHost.PaneLayout = [PSTerm.Render.PaneLayout]$Layout
+    $spec = Get-PSTermLayoutSpec -Layout $Layout
+    if (-not $spec) { throw "'$Layout' is not a layout." }
+    $State.PaneHost.LayoutSpec = $spec
     Show-PSTermTabContent -State $State
+    $State.TabStrip.GatherShown()
     if ($NoSave) { return }
-    $settings = Import-PSTermSettings -Root $State.Root
-    if ([string]$settings.paneLayout -ne $Layout) {
-        $settings.paneLayout = $Layout
-        Save-PSTermSettings -Root $State.Root -Settings $settings
+    Save-PSTermPaneLayout -State $State
+}
+
+function Add-PSTermSplitPane {
+    <# Make room for one more pane beside a pane (the active one unless -Index says which). It fills with the next tab not on screen. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][ValidateSet('Left', 'Right', 'Top', 'Bottom')][string]$Edge, [int]$Index = -1)
+    $paneHost = $State.PaneHost
+    if ($Index -lt 0) { $Index = $paneHost.ActivePane }
+    if (-not $paneHost.SplitPane($Index, [PSTerm.Layout.DockEdge]$Edge)) {
+        Set-PSTermStatusMessage -State $State -Message "No more than $([PSTerm.Layout.PaneTree]::MaxPanes) panes."
     }
+}
+
+function Remove-PSTermPane {
+    <# Take a pane out of the split view. The session in it stays open as a tab. #>
+    param([Parameter(Mandatory)]$State, [int]$Index = -1)
+    $paneHost = $State.PaneHost
+    if ($Index -lt 0) { $Index = $paneHost.ActivePane }
+    [void]$paneHost.ClosePane($Index)
+}
+
+function Select-PSTermPaneToward {
+    <# Bring the tab in the pane next to the active one, in a direction, forward. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][ValidateSet('Left', 'Right', 'Top', 'Bottom')][string]$Direction)
+    $paneHost = $State.PaneHost
+    $index = $paneHost.NeighbourOf($paneHost.ActivePane, [PSTerm.Layout.DockEdge]$Direction)
+    if ($index -lt 0) { return }
+    $tab = Get-PSTermPaneTab -State $State -Index $index
+    $paneHost.ActivePane = $index
+    if (-not $tab) { $paneHost.Invalidate(); return }
+    $position = $State.TabStrip.IndexOf($tab.Item)
+    if ($State.TabStrip.SelectedIndex -ne $position) { $State.TabStrip.SelectedIndex = $position }
+    else { Show-PSTermTabContent -State $State }
+}
+
+function New-PSTermLayoutImage {
+    <# A small picture of a layout for its menu entry: the panes as boxes. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Spec)
+    $tree = [PSTerm.Layout.PaneTree]::Parse($Spec)
+    $scale = [double][PSTerm.Render.NativeTheme]::GetScale($State.Form.Font)
+    $width = [int][Math]::Round(30 * $scale); $height = [int][Math]::Round(20 * $scale)
+    $bitmap = New-Object System.Drawing.Bitmap $width, $height
+    $g = [System.Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $gap = [Math]::Max(2, [int][Math]::Round(2 * $scale))
+        $result = $tree.Layout((New-Object PSTerm.Layout.PaneRect 0, 0, $width, $height), $gap)
+        $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(190, $State.Theme.Text))
+        try {
+            foreach ($r in $result.Bounds) { $g.FillRectangle($brush, $r.X, $r.Y, $r.Width, $r.Height) }
+        }
+        finally { $brush.Dispose() }
+    }
+    finally { $g.Dispose() }
+    $bitmap
 }
 
 function Select-PSTermNextPane {
@@ -894,34 +973,57 @@ function Select-PSTermNextPane {
 }
 
 function Add-PSTermLayoutItems {
-    <# The layouts, the one in use ticked, and Next pane, into a menu or submenu's items. #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Items)
+    <# The layouts, the one in use ticked, then the ways to change this one, into a menu or submenu's items. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Items, [int]$PaneIndex = -1)
 
-    $current = [string]$State.PaneHost.PaneLayout
+    $paneHost = $State.PaneHost
+    if ($PaneIndex -lt 0) { $PaneIndex = $paneHost.ActivePane }
+    $current = [string]$paneHost.LayoutSpec
     foreach ($entry in @(Get-PSTermPaneLayouts)) {
         $one = $entry
         $item = $Items.Add([string]$one[1])
         $item.ToolTipText = [string]$one[2]
-        $item.Checked = ($current -eq $one[0])
+        $spec = Get-PSTermLayoutSpec -Layout ([string]$one[0])
+        $item.Checked = ($current -eq $spec)
+        try { $item.Image = New-PSTermLayoutImage -State $State -Spec $spec } catch { }
         $item.Add_Click({ Set-PSTermPaneLayout -State $State -Layout ([string]$one[0]) }.GetNewClosure())
     }
     [void]$Items.Add('-')
+    $more = ($paneHost.PaneCount -lt [PSTerm.Layout.PaneTree]::MaxPanes)
+    $right = $Items.Add('Split this pane to the right')
+    $right.ToolTipText = 'Make room for one more pane beside this one.'
+    $right.Enabled = $more
+    $right.Add_Click({ Add-PSTermSplitPane -State $State -Edge Right -Index $PaneIndex }.GetNewClosure())
+    $below = $Items.Add('Split this pane downwards')
+    $below.ToolTipText = 'Make room for one more pane under this one.'
+    $below.Enabled = $more
+    $below.Add_Click({ Add-PSTermSplitPane -State $State -Edge Bottom -Index $PaneIndex }.GetNewClosure())
+    $close = $Items.Add('Close this pane')
+    $close.ToolTipText = 'Take this pane out of the view. Its session stays open as a tab.'
+    $close.Enabled = ($paneHost.PaneCount -gt 1)
+    $close.Add_Click({ Remove-PSTermPane -State $State -Index $PaneIndex }.GetNewClosure())
+    $equal = $Items.Add('Equal sizes')
+    $equal.ToolTipText = 'Give every pane the same room again. A double click on a gap does that for the two panes beside it.'
+    $equal.Enabled = ($paneHost.PaneCount -gt 1)
+    $equal.Add_Click({ $State.PaneHost.EqualisePanes() }.GetNewClosure())
+    [void]$Items.Add('-')
     $next = $Items.Add('Next pane')
     $next.ToolTipText = 'Bring the tab in the next pane forward.'
-    $next.Enabled = ($State.PaneHost.PaneCount -gt 1)
+    $next.Enabled = ($paneHost.PaneCount -gt 1)
     $next.Add_Click({ Select-PSTermNextPane -State $State }.GetNewClosure())
 }
 
 function Add-PSTermLayoutSubmenu {
     <# A "Layout" entry with the layouts under it, for the tab menu. #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Menu)
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Menu, [int]$PaneIndex = -1)
 
     $layout = $Menu.Items.Add('Layout')
-    $layout.ToolTipText = 'Show one, two or four tabs at once.'
+    $layout.ToolTipText = 'Show several tabs at once, and arrange them.'
     $layout.DropDown.Renderer = $Menu.Renderer
     $layout.DropDown.BackColor = $State.Theme.Surface
     $layout.DropDown.ForeColor = $State.Theme.Text
-    Add-PSTermLayoutItems -State $State -Items $layout.DropDownItems
+    $layout.DropDown.ShowImageMargin = $true
+    Add-PSTermLayoutItems -State $State -Items $layout.DropDownItems -PaneIndex $PaneIndex
 }
 
 function Show-PSTermLayoutMenu {
@@ -929,8 +1031,8 @@ function Show-PSTermLayoutMenu {
     param([Parameter(Mandatory)]$State, [System.Drawing.Point]$Location)
 
     $menu = New-PSTermMenu -Theme $State.Theme
-    # Room for the tick beside the layout in use (menus leave the margin out by default).
-    $menu.ShowCheckMargin = $true
+    # A picture of each layout, the one in use framed (menus leave the margin out by default).
+    $menu.ShowImageMargin = $true
     Add-PSTermLayoutItems -State $State -Items $menu.Items
     $menu.Show($Location)
 }
@@ -994,7 +1096,7 @@ function Close-PSTermTabs {
 }
 
 function Show-PSTermTabContext {
-    param([Parameter(Mandatory)]$State, [int]$Index, [System.Drawing.Point]$Location)
+    param([Parameter(Mandatory)]$State, [int]$Index, [System.Drawing.Point]$Location, [int]$PaneIndex = -1)
 
     $menu = New-PSTermMenu -Theme $State.Theme
     $count = $State.TabStrip.Count
@@ -1003,7 +1105,7 @@ function Show-PSTermTabContext {
         [void](Add-PSTermMenuItem $menu 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure())
         [void](Add-PSTermMenuItem $menu 'Close all tabs' { Close-PSTermTabs -State $State -Indexes @(0..($count - 1)) }.GetNewClosure() 'Close every session.' ($count -gt 0))
         [void]$menu.Items.Add('-')
-        Add-PSTermLayoutSubmenu -State $State -Menu $menu
+        Add-PSTermLayoutSubmenu -State $State -Menu $menu -PaneIndex $PaneIndex
         $menu.Show($Location)
         return
     }
@@ -1054,7 +1156,7 @@ function Show-PSTermTabContext {
         Close-PSTermTabs -State $State -Indexes @(($Index + 1)..($count - 1))
     }.GetNewClosure() '' ($Index -lt ($count - 1)))
     [void]$menu.Items.Add('-')
-    Add-PSTermLayoutSubmenu -State $State -Menu $menu
+    Add-PSTermLayoutSubmenu -State $State -Menu $menu -PaneIndex $PaneIndex
     $menu.Show($Location)
 }
 

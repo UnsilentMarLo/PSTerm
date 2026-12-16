@@ -1730,8 +1730,8 @@ function Switch-PSTermProfileFolder {
     $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
     # The keys and the split view of the profile switched to, not the one left.
     $State.KeyMap = $null
-    $layout = $(if ([string]$settings.paneLayout -in @('Columns', 'Rows', 'Grid')) { [string]$settings.paneLayout } else { 'Single' })
-    if ($State.PSObject.Properties['PaneHost'] -and $State.PaneHost -and [string]$State.PaneHost.PaneLayout -ne $layout) { Set-PSTermPaneLayout -State $State -Layout $layout -NoSave }
+    $layout = $(if (Get-PSTermLayoutSpec -Layout ([string]$settings.paneLayout)) { [string]$settings.paneLayout } else { 'Single' })
+    if ($State.PSObject.Properties['PaneHost'] -and $State.PaneHost -and [string]$State.PaneHost.LayoutSpec -ne (Get-PSTermLayoutSpec -Layout $layout)) { Set-PSTermPaneLayout -State $State -Layout $layout -NoSave }
     Apply-PSTermTheme -State $State
     Update-PSTermTree -State $State
     Update-PSTermHighlights -State $State
