@@ -1301,6 +1301,156 @@ Test-Case 'ordinary text is returned untouched' {
     Assert-Equal $text ($TC::StripPasteControls($text))
 }
 
+# ------------------------------------------------------ split view layout ---
+
+Write-Host "`nSplit view layout" -ForegroundColor Yellow
+
+function New-PaneRect { param([int]$X, [int]$Y, [int]$W, [int]$H) New-Object PSTerm.Layout.PaneRect $X, $Y, $W, $H }
+function Get-PaneBounds { param($Tree, [int]$W = 1000, [int]$H = 600, [int]$Gap = 4) $Tree.Layout((New-PaneRect 0 0 $W $H), $Gap) }
+function Get-LeafText { param($Tree) (@($Tree.Leaves() | ForEach-Object { [string]$_.Content }) -join ',') }
+
+Test-Case 'layouts are written down and read back, the old names too, and nonsense is refused' {
+    $P = [PSTerm.Layout.PaneTree]
+    foreach ($spec in 'p', 'c(p,p)', 'r(p,p,p)', 'r(c(p,p):0.7,p:0.3)', 'c(p:0.6,r(p,p):0.4)') {
+        Assert-Equal $spec ($P::Parse($spec).ToSpec())
+    }
+    Assert-Equal 'r(c(p,p),c(p,p))' ($P::Parse('Grid').ToSpec()) 'the old name for four'
+    Assert-Equal 'c(p,p)' ($P::Parse('columns').ToSpec())
+    Assert-Equal 'p' ($P::Parse(' p ').ToSpec())
+    foreach ($bad in '', 'x', 'c(', 'c(p', 'c()', 'c(p,)', 'p p', 'c(p:0,p)', 'c(p:-1,p)', 'c(p:abc,p)') {
+        Assert-True ($null -eq $P::Parse($bad)) "'$bad' was accepted"
+    }
+    Assert-True ($null -eq $P::Parse($null)) 'null'
+    # A split inside one running the same way is part of it; a split with one child is that child.
+    Assert-Equal 'c(p:0.25,p:0.25,p:0.5)' ($P::Parse('c(c(p,p),p)').ToSpec()) 'the inner two keep their half between them'
+    Assert-Equal 'c(p,p)' ($P::Parse('c(r(p),p)').ToSpec())
+    foreach ($name in $P::PresetNames) { Assert-True ($null -ne $P::Preset($name)) "preset $name" }
+    Assert-Equal 9 ($P::Parse('Grid9').Count)
+    # A layout with far too many panes is not taken.
+    $many = 'c(' + ((1..70 | ForEach-Object { 'p' }) -join ',') + ')'
+    Assert-True ($null -eq $P::Parse($many)) 'more panes than allowed'
+}
+
+Test-Case 'panes fill the area with a gap between them, and the dividers lie in the gaps' {
+    $tree = [PSTerm.Layout.PaneTree]::Parse('c(p,r(p,p))')
+    $r = Get-PaneBounds $tree 1004 600 4
+    Assert-Equal 3 $r.Leaves.Count
+    Assert-Equal 500 $r.Bounds[0].Width 'left half'
+    Assert-Equal 500 $r.Bounds[1].Width 'right half'
+    Assert-Equal 298 $r.Bounds[1].Height 'upper right'
+    Assert-Equal 298 $r.Bounds[2].Height 'lower right'
+    Assert-Equal 302 $r.Bounds[2].Y 'lower right starts under the gap'
+    Assert-Equal 2 $r.Dividers.Count
+    $vertical = @($r.Dividers | Where-Object { $_.Vertical })[0]
+    Assert-Equal 500 $vertical.Bounds.X
+    Assert-Equal 4 $vertical.Bounds.Width
+    Assert-Equal 600 $vertical.Bounds.Height
+    Assert-Equal 1000 $vertical.Span 'both sides, without the gap'
+    # The shares add up to the whole area with nothing lost to rounding.
+    $odd = Get-PaneBounds ([PSTerm.Layout.PaneTree]::Parse('c(p,p,p)')) 1000 100 4
+    Assert-Equal 992 ($odd.Bounds[0].Width + $odd.Bounds[1].Width + $odd.Bounds[2].Width)
+    Assert-Equal 1000 $odd.Bounds[2].Right
+}
+
+Test-Case 'dragging a divider changes the two neighbours only, and keeps them from vanishing' {
+    $tree = [PSTerm.Layout.PaneTree]::Parse('c(p,p,p)')
+    $r = Get-PaneBounds $tree 1008 100 4
+    $first = $r.Dividers[0]
+    [PSTerm.Layout.PaneTree]::SetBeforeSize($first, 200, 50)
+    $r = Get-PaneBounds $tree 1008 100 4
+    Assert-Equal 200 $r.Bounds[0].Width
+    Assert-Equal 333 $r.Bounds[2].Width 'the third pane did not move'
+    Assert-Equal 467 $r.Bounds[1].Width
+    [PSTerm.Layout.PaneTree]::SetBeforeSize($first, 1, 50)
+    Assert-Equal 50 (Get-PaneBounds $tree 1008 100 4).Bounds[0].Width 'under the minimum'
+    [PSTerm.Layout.PaneTree]::SetBeforeSize($first, 100000, 50)
+    Assert-Equal 50 (Get-PaneBounds $tree 1008 100 4).Bounds[1].Width 'the one after it under the minimum'
+    [PSTerm.Layout.PaneTree]::Equalise($first)
+    $r = Get-PaneBounds $tree 1008 100 4
+    Assert-True ([Math]::Abs($r.Bounds[0].Width - $r.Bounds[1].Width) -le 1) 'equal again'
+    Assert-Equal 'c(p,p,p)' $tree.ToSpec() 'equal shares are not written'
+}
+
+Test-Case 'splitting a pane puts the new one beside it, joining the split that runs that way' {
+    $tree = [PSTerm.Layout.PaneTree]::Parse('c(p,p)')
+    $leaves = $tree.Leaves(); $leaves[0].Content = 'a'; $leaves[1].Content = 'b'
+    $c = $tree.Split($leaves[0], [PSTerm.Layout.DockEdge]::Right, 'c')
+    Assert-Equal 'a,c,b' (Get-LeafText $tree)
+    Assert-Equal 'c(p:0.25,p:0.25,p:0.5)' $tree.ToSpec() 'a half of a half'
+    $d = $tree.Split($leaves[1] , [PSTerm.Layout.DockEdge]::Left, 'd')
+    $null = $d
+    Assert-Equal 'a,c,d,b' (Get-LeafText $tree)
+    # Across the split: the pane and the new one become a split of their own.
+    $tree2 = [PSTerm.Layout.PaneTree]::Parse('c(p,p)')
+    $l2 = $tree2.Leaves(); $l2[0].Content = 'a'; $l2[1].Content = 'b'
+    [void]$tree2.Split($l2[1], [PSTerm.Layout.DockEdge]::Bottom, 'c')
+    Assert-Equal 'c(p,r(p,p))' $tree2.ToSpec()
+    Assert-Equal 'a,b,c' (Get-LeafText $tree2)
+    [void]$tree2.Split($l2[1], [PSTerm.Layout.DockEdge]::Top, 'x')
+    Assert-Equal 'c(p,r(p:0.25,p:0.25,p:0.5))' $tree2.ToSpec() 'beside a pane in a split that runs that way'
+    Assert-Equal 'a,x,b,c' (Get-LeafText $tree2)
+    Assert-True ($null -eq $tree2.Split($l2[0], [PSTerm.Layout.DockEdge]::Centre, 'z')) 'the middle is not a side'
+    # The limit.
+    $big = New-Object PSTerm.Layout.PaneTree
+    $leaf = $big.Leaves()[0]
+    $made = 1
+    while ($null -ne ($next = $big.Split($leaf, [PSTerm.Layout.DockEdge]::Right, $null))) { $made++; $leaf = $next }
+    Assert-Equal 64 $made 'the most panes'
+}
+
+Test-Case 'closing a pane gives its room to a neighbour, and a split left with one child goes away' {
+    $tree = [PSTerm.Layout.PaneTree]::Parse('c(p,r(p,p))')
+    $l = $tree.Leaves(); 0..2 | ForEach-Object { $l[$_].Content = "p$_" }
+    Assert-True $tree.Remove($l[2]) 'remove'
+    Assert-Equal 'c(p,p)' $tree.ToSpec() 'the row of two became one pane'
+    Assert-Equal 'p0,p1' (Get-LeafText $tree)
+    Assert-True $tree.Remove($l[0]) 'remove the first'
+    Assert-Equal 'p' $tree.ToSpec()
+    Assert-True (-not $tree.Remove($tree.Leaves()[0])) 'the last pane stays'
+    # A split that ends up inside one running the same way is folded into it.
+    $t2 = [PSTerm.Layout.PaneTree]::Parse('c(p,r(p,c(p,p)))')
+    $l2 = $t2.Leaves(); 0..3 | ForEach-Object { $l2[$_].Content = "q$_" }
+    Assert-True $t2.Remove($l2[1]) 'remove the upper one of the middle column'
+    Assert-Equal 'c(p:0.5,p:0.25,p:0.25)' $t2.ToSpec()
+    Assert-Equal 'q0,q2,q3' (Get-LeafText $t2)
+}
+
+Test-Case 'a pane moved to the side of another, or swapped with it' {
+    $tree = [PSTerm.Layout.PaneTree]::Parse('c(p,p,p)')
+    $l = $tree.Leaves(); 'a', 'b', 'c' | ForEach-Object -Begin { $i = 0 } -Process { $l[$i].Content = $_; $i++ }
+    $moved = $tree.Move($l[2], $l[0], [PSTerm.Layout.DockEdge]::Bottom)
+    Assert-Equal 'c' $moved.Content
+    Assert-Equal 'a,c,b' (Get-LeafText $tree) 'c under a'
+    Assert-Equal 'c(r(p,p):0.333,p:0.667)' $tree.ToSpec()
+    $l = $tree.Leaves()
+    [void]$tree.Move($l[0], $l[2], [PSTerm.Layout.DockEdge]::Centre)
+    Assert-Equal 'b,c,a' (Get-LeafText $tree) 'swapped'
+    Assert-True ($null -eq $tree.Move($l[0], $l[0], [PSTerm.Layout.DockEdge]::Left)) 'onto itself'
+    # Moving the only pane's neighbour away and back keeps every pane.
+    $t = [PSTerm.Layout.PaneTree]::Parse('r(c(p,p),c(p,p))')
+    $ls = $t.Leaves(); 1..4 | ForEach-Object { $ls[$_ - 1].Content = "n$_" }
+    [void]$t.Move($ls[0], $ls[3], [PSTerm.Layout.DockEdge]::Right)
+    Assert-Equal 4 $t.Count 'no pane was lost'
+    Assert-Equal 'n1,n2,n3,n4' ((@($t.Leaves() | ForEach-Object { $_.Content } | Sort-Object)) -join ',')
+}
+
+Test-Case 'which part of a pane a point is over, and which pane lies next to another' {
+    $T = [PSTerm.Layout.PaneTree]
+    $pane = New-PaneRect 100 100 400 200
+    Assert-Equal 'Centre' ([string]$T::ZoneAt($pane, 300, 200))
+    Assert-Equal 'Left' ([string]$T::ZoneAt($pane, 110, 200))
+    Assert-Equal 'Right' ([string]$T::ZoneAt($pane, 490, 200))
+    Assert-Equal 'Top' ([string]$T::ZoneAt($pane, 300, 105))
+    Assert-Equal 'Bottom' ([string]$T::ZoneAt($pane, 300, 295))
+    Assert-Equal 'Top' ([string]$T::ZoneAt($pane, 120, 102)) 'the corner goes to the nearer side'
+    Assert-Equal 'Centre' ([string]$T::ZoneAt($pane, 10, 10)) 'outside'
+    $grid = (Get-PaneBounds ($T::Parse('Grid'))).Bounds
+    Assert-Equal 1 ($T::Neighbour($grid, 0, [PSTerm.Layout.DockEdge]::Right))
+    Assert-Equal 2 ($T::Neighbour($grid, 0, [PSTerm.Layout.DockEdge]::Bottom))
+    Assert-Equal 1 ($T::Neighbour($grid, 3, [PSTerm.Layout.DockEdge]::Top))
+    Assert-Equal -1 ($T::Neighbour($grid, 0, [PSTerm.Layout.DockEdge]::Left)) 'nothing beyond the edge'
+}
+
 # ----------------------------------------------------------- loading ------
 
 Write-Host "`nLoading the core" -ForegroundColor Yellow

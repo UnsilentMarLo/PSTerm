@@ -49,6 +49,13 @@ public static class Shortcuts
         new KeyAction("layoutgrid", "Layout: four", Key.None, KeyModifiers.None),
         new KeyAction("nextpane", "Next pane", Key.OemCloseBrackets, Cmd, new KeyGesture(Key.OemCloseBrackets, KeyModifiers.Control | KeyModifiers.Alt)),
         new KeyAction("prevpane", "Previous pane", Key.OemOpenBrackets, Cmd, new KeyGesture(Key.OemOpenBrackets, KeyModifiers.Control | KeyModifiers.Alt)),
+        new KeyAction("splitright", "Split the pane to the right", Key.None, KeyModifiers.None),
+        new KeyAction("splitdown", "Split the pane downwards", Key.None, KeyModifiers.None),
+        new KeyAction("closepane", "Close the pane", Key.None, KeyModifiers.None),
+        new KeyAction("paneleft", "Go to the pane on the left", Key.None, KeyModifiers.None),
+        new KeyAction("paneright", "Go to the pane on the right", Key.None, KeyModifiers.None),
+        new KeyAction("paneup", "Go to the pane above", Key.None, KeyModifiers.None),
+        new KeyAction("panedown", "Go to the pane below", Key.None, KeyModifiers.None),
         new KeyAction("settings", "Settings", Key.OemComma, Cmd, new KeyGesture(Key.OemComma, KeyModifiers.Control | KeyModifiers.Shift)),
     };
 

@@ -71,6 +71,9 @@ function New-PSTermMainWindow {
         # Folders the operator has folded; kept across rebuilds of the tree.
         Collapsed   = @{}
         TreeBuilding = $false
+        # The tick-boxes button of the session list, and what the status line said about several picked rows.
+        SelectButton = $null
+        SelectionNote = ''
         TreeFilter = ''
         SearchPause = $null
         StatusTab = $null
@@ -261,7 +264,7 @@ function New-PSTermMainWindow {
     $sideItem = $ribbon.Add('View', 'sidebar', 'Sessions', ([string][char]0xE700), 'S', 'Show or hide the session list (Ctrl+B).')
     $sideItem.Toggle = $true
     $sideItem.Checked = [bool]$settings.sidebarVisible
-    $layoutItem = $ribbon.Add('View', 'layout', 'Layout', ([string][char]0xE8A9), 'L', 'Show two or four tabs at once: side by side, one above the other, or four. A click on a tab puts it in the pane marked as active.')
+    $layoutItem = $ribbon.Add('View', 'layout', 'Layout', ([string][char]0xE8A9), 'L', 'Show several tabs at once, side by side, one above the other or in a grid, and arrange them. A click on a tab puts it in the pane marked as active.')
     $layoutItem.DropDown = $true
     [void]$ribbon.Add('View', 'theme', 'Theme', ([string][char]0xE790), 'T', 'Switch between the dark and the light interface.')
 
@@ -299,7 +302,19 @@ function New-PSTermMainWindow {
     $searchGap = New-Object PSTerm.Render.ThemedPanel
     $searchGap.Dock = 'Right'; $searchGap.Width = [int](6 * $scale)
     $searchHost.Controls.Add($searchGap)
+    # Tick boxes before the rows, to pick several connections: between the search box and the fold button.
+    $selectButton = & $newChevron
+    $selectButton.Dock = 'Right'
+    $selectButton.Width = $rowHeight
+    $selectButton.Text = $(if ($iconFamily) { ([string][char]0xE762) } else { 'Sel' })
+    $selectButton.AccessibleName = 'Pick several connections with tick boxes'
+    $state.SelectButton = $selectButton
+    $selectGap = New-Object PSTerm.Render.ThemedPanel
+    $selectGap.Dock = 'Right'; $selectGap.Width = [int](4 * $scale)
+    $searchHost.Controls.Add($selectButton)
+    $searchHost.Controls.Add($selectGap)
     $searchHost.Controls.Add($sidebarButton)
+    $tips.SetTip($selectButton, 'Show tick boxes in the list to pick several connections: then open, change, move or delete them together. A box on a folder or a separator picks everything under it. Ctrl+click and Shift+click work without the boxes.')
     $tips.SetTip($searchBox, 'Filter the list by name, address or folder (Ctrl+Shift+S). Enter opens the first hit, Down goes into the list, Esc clears.')
 
     # ThemedTreeView: TreeView paints its selection bar, expander glyphs and
@@ -350,9 +365,9 @@ function New-PSTermMainWindow {
 
     $tips.SetTip($newButton, 'New connection. If a folder is selected it is created inside it, with that folder''s default settings.')
     $tips.SetTip($folderButton, 'New folder (inside the selected folder, if there is one).')
-    $tips.SetTip($editButton, 'Edit the selected connection, or the selected folder''s default settings.')
-    $tips.SetTip($pinButton, 'Pin the selected connection to the top of the list, or unpin it.')
-    $tips.SetTip($deleteButton, 'Delete the selected connection or folder.')
+    $tips.SetTip($editButton, 'Edit the selected connection, or the selected folder''s default settings. With several picked: change settings on all of them at once.')
+    $tips.SetTip($pinButton, 'Pin the selected connection to the top of the list, or unpin it. With several picked: all of them.')
+    $tips.SetTip($deleteButton, 'Delete the selected connection or folder. With several picked: all of them, after one question.')
 
     # Order matters for docking: Fill is added first so Top and Bottom take their
     # space from the edges rather than overlapping it.
@@ -389,14 +404,14 @@ function New-PSTermMainWindow {
     $tabRow.Controls.Add($tabs)
     $tabRow.Controls.Add($sidebarExpand)
 
-    # The terminals live in the pane host, which shows one, two or four of them (View > Layout).
+    # The terminals live in the pane host, which shows one or several of them, arranged as View > Layout says.
     $paneHost = New-Object PSTerm.Render.PaneHost
     $paneHost.Dock = 'Fill'
     $paneHost.Font = New-PSTermFont
     $paneHost.Strip = $tabs
     $tabs.Companion = $paneHost
     $state.PaneHost = $paneHost
-    if ([string]$settings.paneLayout -in @('Columns', 'Rows', 'Grid')) { $paneHost.PaneLayout = [PSTerm.Render.PaneLayout][string]$settings.paneLayout }
+    $paneHost.LayoutSpec = [string]$settings.paneLayout
 
     $tabHost.Controls.Add($tabRow)
     $tabHost.Controls.Add($paneHost)
@@ -479,7 +494,37 @@ function New-PSTermMainWindow {
     $paneHost.Add_PaneContextRequested({
         param($sender, $e)
         $tab = Get-PSTermPaneTab -State $state -Index $e.Index
-        Show-PSTermTabContext -State $state -Index $(if ($tab) { $state.TabStrip.IndexOf($tab.Item) } else { -1 }) -Location $e.ScreenLocation
+        Show-PSTermTabContext -State $state -Index $(if ($tab) { $state.TabStrip.IndexOf($tab.Item) } else { -1 }) -Location $e.ScreenLocation -PaneIndex $e.Index
+    }.GetNewClosure())
+    # Tabs can be picked up: along the strip they change places, out of it they are dropped on a pane (a side of it
+    # makes a new pane there, the middle puts the tab in that pane).
+    $tabs.AllowDrag = $true
+    $tabs.Add_TabDragMoved({ param($sender, $e) [void]$paneHost.ShowDropHint($e.ScreenLocation) }.GetNewClosure())
+    $tabs.Add_TabDragEnded({ $paneHost.HideDropHint() }.GetNewClosure())
+    $tabs.Add_TabDropped({ param($sender, $e) [void]$paneHost.DropTab($e.Item, $e.ScreenLocation) }.GetNewClosure())
+    $paneHost.Add_TabDropped({
+        param($sender, $e)
+        $tab = @($state.Tabs) | Where-Object { $_.Item -eq $e.Item } | Select-Object -First 1
+        if (-not $tab) { return }
+        if ($e.Edge -eq [PSTerm.Layout.DockEdge]::Centre) {
+            $paneHost.SetPane($e.Pane, $tab.Control, $tab.Item)
+            $paneHost.ActivePane = $e.Pane
+        }
+        elseif (-not $paneHost.SplitPane($e.Pane, $e.Edge, $tab.Control, $tab.Item)) {
+            Set-PSTermStatusMessage -State $state -Message "No more than $([PSTerm.Layout.PaneTree]::MaxPanes) panes."
+            return
+        }
+        $position = $state.TabStrip.IndexOf($tab.Item)
+        if ($state.TabStrip.SelectedIndex -ne $position) { $state.TabStrip.SelectedIndex = $position }
+        else { Show-PSTermTabContent -State $state }
+        $state.TabStrip.GatherShown()
+        Save-PSTermPaneLayout -State $state
+    }.GetNewClosure())
+    # A pane added, closed or moved, or a gap dragged: the tabs are placed again and the arrangement remembered.
+    $paneHost.Add_LayoutChanged({
+        Show-PSTermTabContent -State $state
+        $state.TabStrip.GatherShown()
+        Save-PSTermPaneLayout -State $state
     }.GetNewClosure())
 
     $sidebarButton.Add_Click({ Set-PSTermSidebar -State $state -Toggle }.GetNewClosure())
@@ -571,8 +616,19 @@ function New-PSTermMainWindow {
         }
     }.GetNewClosure())
 
+    $tree.Add_SelectionSetChanged({ Update-PSTermSelectionNote -State $state }.GetNewClosure())
+    $selectButton.Add_Click({ Switch-PSTermSelectMode -State $state }.GetNewClosure())
+
     $tree.Add_KeyDown({
         param($sender, $e)
+        # Several rows picked: Enter, Delete and F2 are about all of them.
+        if ($sender.SelectedCount -gt 1 -and -not $e.Alt) {
+            switch ($e.KeyCode) {
+                ([System.Windows.Forms.Keys]::Enter) { $e.SuppressKeyPress = $true; Invoke-PSTermConnectSelection -State $state; return }
+                ([System.Windows.Forms.Keys]::Delete) { $e.SuppressKeyPress = $true; Invoke-PSTermDeleteSelection -State $state; return }
+                ([System.Windows.Forms.Keys]::F2) { $e.SuppressKeyPress = $true; Invoke-PSTermEditSelection -State $state; return }
+            }
+        }
         $info = Get-PSTermNodeInfo -Node $sender.SelectedNode
         if (-not $info) { return }
         if ($e.Alt -and -not $e.Control -and $e.KeyCode -in @([System.Windows.Forms.Keys]::Up, [System.Windows.Forms.Keys]::Down) -and $info.Kind -in @('p', 'f', 's')) {
@@ -622,11 +678,16 @@ function New-PSTermMainWindow {
 
     $tree.Add_DropQuery({
         param($sender, $e)
-        $e.Allowed = Test-PSTermDrop -State $state -Source $e.Source -Target $e.Target -Position ([string]$e.Position)
+        # Several rows are dragged together: the drop is allowed when it would move at least one of them.
+        $allowed = $false
+        foreach ($one in @($e.Sources)) {
+            if (Test-PSTermDrop -State $state -Source $one -Target $e.Target -Position ([string]$e.Position)) { $allowed = $true; break }
+        }
+        $e.Allowed = $allowed
     }.GetNewClosure())
     $tree.Add_DropCompleted({
         param($sender, $e)
-        Complete-PSTermDrop -State $state -Source $e.Source -Target $e.Target -Position ([string]$e.Position)
+        Complete-PSTermDrop -State $state -Source $e.Source -Target $e.Target -Position ([string]$e.Position) -Sources @($e.Sources)
     }.GetNewClosure())
 
     $newButton.Add_Click({
@@ -642,6 +703,7 @@ function New-PSTermMainWindow {
     $sidebarExpand.Add_Click({ Set-PSTermSidebar -State $state -Visible $true }.GetNewClosure())
     $editButton.Add_Click({ Invoke-PSTermEditSelected -State $state }.GetNewClosure())
     $pinButton.Add_Click({
+        if ($state.Tree.SelectedCount -gt 1) { Switch-PSTermPinnedSelection -State $state; return }
         $info = Get-PSTermNodeInfo -Node $state.Tree.SelectedNode
         if ($info -and $info.Kind -eq 'p') { Switch-PSTermPinned -State $state -Id $info.Value }
     }.GetNewClosure())
@@ -1152,6 +1214,13 @@ function Invoke-PSTermKeyAction {
         'layoutrows' { Set-PSTermPaneLayout -State $State -Layout Rows }
         'layoutgrid' { Set-PSTermPaneLayout -State $State -Layout Grid }
         'nextpane' { Select-PSTermNextPane -State $State }
+        'splitright' { Add-PSTermSplitPane -State $State -Edge Right }
+        'splitdown' { Add-PSTermSplitPane -State $State -Edge Bottom }
+        'closepane' { Remove-PSTermPane -State $State }
+        'paneleft' { Select-PSTermPaneToward -State $State -Direction Left }
+        'paneright' { Select-PSTermPaneToward -State $State -Direction Right }
+        'paneup' { Select-PSTermPaneToward -State $State -Direction Top }
+        'panedown' { Select-PSTermPaneToward -State $State -Direction Bottom }
     }
 }
 

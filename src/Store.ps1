@@ -227,6 +227,109 @@ function Move-PSTermProfileToFolder {
     $true
 }
 
+function Get-PSTermBulkChoices {
+    <#
+    .SYNOPSIS
+        The settings that can be changed on several connections at once, in the order the window shows them:
+        key, caption, and the kinds of connection it applies to.
+    #>
+    ,@('folder', 'Folder', 'SSH,Telnet,Serial,Shell')
+    ,@('loginCredentialId', 'Saved credential to log in with', 'SSH,Telnet')
+    ,@('user', 'User name', 'SSH')
+    ,@('port', 'Port', 'SSH,Telnet')
+    ,@('autoAcceptHostKey', 'Accept new host keys automatically', 'SSH')
+    ,@('autoReconnect', 'Reconnect by itself when the connection drops', 'SSH,Telnet')
+    ,@('devicePreset', 'Device type', 'SSH,Telnet,Serial')
+    ,@('dnsDomain', 'DNS domain', 'SSH,Telnet')
+    ,@('mark', 'Tab colour', 'SSH,Telnet,Serial,Shell')
+    ,@('scheme', 'Terminal colour scheme', 'SSH,Telnet,Serial,Shell')
+    ,@('logging', 'Session log', 'SSH,Telnet,Serial,Shell')
+}
+
+function Get-PSTermBulkValue {
+    <#
+    .SYNOPSIS
+        What a connection has now for one of the settings of Get-PSTermBulkChoices, written the way
+        Set-PSTermProfilesBulk takes it. $null when the setting does not apply to this kind of connection.
+    #>
+    param([Parameter(Mandatory)]$Profile, [Parameter(Mandatory)][string]$Key)
+
+    $applies = @()
+    foreach ($choice in @(Get-PSTermBulkChoices)) { if ([string]$choice[0] -eq $Key) { $applies = @(([string]$choice[2]) -split ',') } }
+    if ([string]$Profile.type -notin $applies) { return $null }
+    $onOff = { param($flag) if ($flag) { 'On' } else { 'Off' } }
+    switch ($Key) {
+        'folder' { [string]$Profile.folder }
+        'loginCredentialId' { [string]$Profile.loginCredentialId }
+        'user' { [string]$Profile.ssh.user }
+        'port' { if ($Profile.type -eq 'SSH') { [string]$Profile.ssh.port } else { [string]$Profile.telnet.port } }
+        'autoAcceptHostKey' { & $onOff ([bool]$Profile.ssh.autoAcceptHostKey) }
+        'autoReconnect' { & $onOff ([bool]$Profile.autoReconnect) }
+        'devicePreset' { [string]$Profile.devicePreset }
+        'dnsDomain' { $(if ($Profile.PSObject.Properties['dnsDomain']) { [string]$Profile.dnsDomain } else { '' }) }
+        'mark' { [string]$Profile.mark }
+        'scheme' { [string]$Profile.terminal.scheme }
+        'logging' {
+            if ($Profile.logging.enabled) { 'On' }
+            elseif (-not $Profile.logging.PSObject.Properties['useFolder'] -or $Profile.logging.useFolder) { 'Folder' }
+            else { 'Off' }
+        }
+    }
+}
+
+function Set-PSTermProfilesBulk {
+    <#
+    .SYNOPSIS
+        Change one setting, or several, on many connections. Only the settings in -Changes are touched; a
+        setting that does not apply to a kind of connection (a port on a serial line) leaves that one alone.
+    .PARAMETER Changes
+        A hashtable: the keys of Get-PSTermBulkChoices, each with the value to set.
+    .OUTPUTS
+        How many connections were changed.
+    #>
+    param([Parameter(Mandatory)]$Store, [string[]]$Ids = @(), [Parameter(Mandatory)][hashtable]$Changes)
+
+    $applies = @{}
+    foreach ($choice in @(Get-PSTermBulkChoices)) { $applies[[string]$choice[0]] = @(([string]$choice[2]) -split ',') }
+
+    $count = 0
+    foreach ($id in @($Ids | Select-Object -Unique)) {
+        $p = Get-PSTermProfileById -Store $Store -Id $id
+        if (-not $p) { continue }
+        $touched = $false
+        foreach ($key in @($Changes.Keys)) {
+            if (-not $applies.ContainsKey([string]$key) -or [string]$p.type -notin $applies[[string]$key]) { continue }
+            $value = $Changes[$key]
+            switch ([string]$key) {
+                'folder' { [void](Move-PSTermProfileToFolder -Store $Store -Id $id -Path ([string]$value)) }
+                'loginCredentialId' { $p.loginCredentialId = [string]$value }
+                'user' { $p.ssh.user = ([string]$value).Trim() }
+                'port' {
+                    $number = 0
+                    if ([int]::TryParse([string]$value, [ref]$number) -and $number -ge 1 -and $number -le 65535) {
+                        if ($p.type -eq 'SSH') { $p.ssh.port = $number } else { $p.telnet.port = $number }
+                    }
+                }
+                'autoAcceptHostKey' { $p.ssh.autoAcceptHostKey = ($value -is [bool] -and $value) -or ($value -is [string] -and $value -eq 'On') }
+                'autoReconnect' { $p.autoReconnect = ($value -is [bool] -and $value) -or ($value -is [string] -and $value -eq 'On') }
+                'devicePreset' { $p.devicePreset = [string]$value }
+                'dnsDomain' { $p | Add-Member -NotePropertyName dnsDomain -NotePropertyValue ([string]$value).Trim() -Force }
+                'mark' { $p.mark = [string]$value }
+                'scheme' { $p.terminal.scheme = [string]$value }
+                'logging' {
+                    # 'On' logs by the connection's own settings, 'Off' says outright that it does not log (whatever its
+                    # folder does), 'Folder' leaves it to the folder.
+                    $p.logging.enabled = ([string]$value -eq 'On')
+                    $p.logging | Add-Member -NotePropertyName useFolder -NotePropertyValue ([string]$value -eq 'Folder') -Force
+                }
+            }
+            $touched = $true
+        }
+        if ($touched) { $count++ }
+    }
+    $count
+}
+
 function Get-PSTermFolderDefaults {
     <#
     .SYNOPSIS

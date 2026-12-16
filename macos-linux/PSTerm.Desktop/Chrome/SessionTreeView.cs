@@ -4,10 +4,16 @@
 // Pinned and Detected serial ports sections in bold with an icon, separator lines with their label,
 // and a button on the row under the pointer: "+" on a folder, a pin on a connection (a pinned
 // connection always shows its pin). Put it in a ScrollViewer: it is as tall as its rows.
+//
+// Several rows can be picked at once, as in a file manager: Ctrl (Cmd on a Mac) toggles one, Shift picks
+// everything between the row last clicked and this one, Ctrl+A picks every connection, and with CheckMode on
+// a tick box in front of each row does it too (a box on a folder or a separator line stands for the
+// connections under it). The picked rows are what Picked returns; Selected is only the row with the focus.
 
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -27,12 +33,27 @@ public sealed class SessionTreeView : Control
     private string? _hotButton;
     private ISet<string> _pinned = new HashSet<string>();
 
+    // Several rows at once: the set is what is highlighted; _selected is the row with the focus.
+    private readonly HashSet<SessionNode> _picked = new();
+    private SessionNode? _anchor;          // where a Shift range starts: the row last clicked without Shift
+    private SessionNode? _pendingNarrow;   // a plain click on one of several picked rows: narrow when released, unless dragged
+    private bool _checkMode;
+    private IReadOnlyList<SessionNode> _dragSet = Array.Empty<SessionNode>();
+
     public static readonly double RowHeight = Math.Round(ChromeTheme.Line * 1.55);
     public static readonly double IndentWidth = Math.Round(ChromeTheme.Line * 1.1);
 
+    /// <summary>The key that toggles a row and picks all: Cmd on a Mac (Ctrl+click is a right click there), Ctrl elsewhere.</summary>
+    private static KeyModifiers CommandKey => Platform.IsMac ? KeyModifiers.Meta : KeyModifiers.Control;
+
     /// <summary>Double-click or Enter on a row.</summary>
     public event Action<SessionNode>? Activated;
+    /// <summary>The row with the focus changed.</summary>
     public event Action<SessionNode?>? SelectionChanged;
+    /// <summary>The set of picked rows changed (also when one row replaces another).</summary>
+    public event Action? SelectionSetChanged;
+    /// <summary>F2 with several rows picked.</summary>
+    public event Action? EditRequested;
     /// <summary>The "+" of a folder ("add") or the pin of a connection ("pin").</summary>
     public event Action<SessionNode, string>? ButtonClicked;
     public event Action<SessionNode?, Point>? MenuRequested;
@@ -54,22 +75,104 @@ public sealed class SessionTreeView : Control
         ChromeTheme.Changed += InvalidateVisual;
     }
 
+    /// <summary>The row with the focus (the last one clicked). With several picked, use <see cref="Picked"/>.</summary>
     public SessionNode? Selected => _selected;
     public IReadOnlyList<SessionNode> Roots => _roots;
 
-    /// <summary>Show a new list, keeping the selection on the same entry where it is still there.</summary>
+    /// <summary>A row that can be one of several picked: a connection, a folder or a separator line.</summary>
+    public static bool IsPickable(SessionNode node) => node.Kind is NodeKind.Profile or NodeKind.Folder or NodeKind.Separator;
+
+    /// <summary>Show tick boxes in front of the rows.</summary>
+    public bool CheckMode
+    {
+        get => _checkMode;
+        set
+        {
+            if (_checkMode == value) return;
+            _checkMode = value;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>How many rows are picked: the picked set, or the row with the focus when that is a port or section.</summary>
+    public int PickedCount => _picked.Count > 0 ? _picked.Count : _selected == null ? 0 : 1;
+
+    /// <summary>The rows picked, in list order (rows inside a folded folder count).</summary>
+    public IReadOnlyList<SessionNode> Picked
+    {
+        get
+        {
+            if (_picked.Count == 0) return _selected == null ? Array.Empty<SessionNode>() : new[] { _selected };
+            var list = new List<SessionNode>();
+            CollectPicked(_roots, list);
+            return list;
+        }
+    }
+
+    private void CollectPicked(IEnumerable<SessionNode> nodes, List<SessionNode> into)
+    {
+        foreach (var n in nodes)
+        {
+            if (_picked.Contains(n)) into.Add(n);
+            if (n.Children.Count > 0) CollectPicked(n.Children, into);
+        }
+    }
+
+    /// <summary>Whether a row is one of the picked ones (what is drawn highlighted).</summary>
+    public bool IsPicked(SessionNode? node)
+        => node != null && (_picked.Count > 0 ? _picked.Contains(node) : ReferenceEquals(node, _selected));
+
+    /// <summary>The rows being dragged: all the picked ones when one of them is picked up. Valid while dragging and while Dropped is raised.</summary>
+    public IReadOnlyList<SessionNode> DragSet => _dragSet;
+
+    /// <summary>Pick these rows and put the focus on one of them.</summary>
+    public void SetPicked(IEnumerable<SessionNode> nodes, SessionNode? lead)
+    {
+        _picked.Clear();
+        foreach (var n in nodes) if (IsPickable(n)) _picked.Add(n);
+        _anchor = lead;
+        _pendingNarrow = null;
+        MoveFocusTo(lead);
+        InvalidateVisual();
+        SelectionSetChanged?.Invoke();
+    }
+
+    /// <summary>Show a new list, keeping the picked rows (and the focus) on the same entries where they are still there.</summary>
     public void SetNodes(List<SessionNode> roots, ISet<string> pinnedIds)
     {
+        string? selectedKey = _selected == null ? null : KeyOf(_selected);
         string? selectedTag = _selected?.Tag;
+        string? anchorKey = _anchor == null ? null : KeyOf(_anchor);
+        var pickedKeys = _picked.Select(KeyOf).ToHashSet(StringComparer.Ordinal);
         _roots = roots;
         _pinned = pinnedIds;
         _hot = null;
         _selected = null;
+        _anchor = null;
+        _pendingNarrow = null;
+        _picked.Clear();
         Flatten();
-        if (selectedTag != null) _selected = FindByTag(_roots, selectedTag);
+        // A pinned connection is in the list twice: the key tells the two rows apart.
+        var found = new Dictionary<string, SessionNode>(StringComparer.Ordinal);
+        IndexByKey(_roots, found);
+        if (selectedKey != null && found.TryGetValue(selectedKey, out var s)) _selected = s;
+        else if (selectedTag != null) _selected = FindByTag(_roots, selectedTag);
+        foreach (var key in pickedKeys) if (found.TryGetValue(key, out var n) && IsPickable(n)) _picked.Add(n);
+        if (anchorKey != null && found.TryGetValue(anchorKey, out var a)) _anchor = a;
         InvalidateMeasure();
         InvalidateVisual();
         Peer?.Refresh();
+    }
+
+    private static string KeyOf(SessionNode node) => node.Tag + (node.Parent?.Kind == NodeKind.PinnedSection ? "#pinned" : "");
+
+    private static void IndexByKey(IEnumerable<SessionNode> nodes, Dictionary<string, SessionNode> into)
+    {
+        foreach (var n in nodes)
+        {
+            into.TryAdd(KeyOf(n), n);
+            IndexByKey(n.Children, into);
+        }
     }
 
     // ---- for screen readers (Accessibility.cs) ----
@@ -79,6 +182,9 @@ public sealed class SessionTreeView : Control
 
     /// <summary>Where a node's row is, or nothing when it is inside a closed folder.</summary>
     internal Rect RowPlace(SessionNode node) { int i = _rows.IndexOf(node); return i < 0 ? default : RowRect(i); }
+
+    /// <summary>Add a row to the picked ones, or take it out (for screen readers).</summary>
+    internal void TogglePicked(SessionNode node) { if (IsPickable(node)) TogglePick(node); }
 
     /// <summary>Open a connection or port, as a double click does.</summary>
     internal void Activate(SessionNode node) { if (node.Kind is NodeKind.Profile or NodeKind.Port) Activated?.Invoke(node); }
@@ -94,7 +200,22 @@ public sealed class SessionTreeView : Control
         return null;
     }
 
+    /// <summary>Make this row the only one picked, with the focus on it.</summary>
     public void Select(SessionNode? node, bool raise = true)
+    {
+        bool only = node == null || !IsPickable(node) ? _picked.Count == 0 : _picked.Count == 1 && _picked.Contains(node);
+        if (ReferenceEquals(node, _selected) && only) return;
+        _picked.Clear();
+        if (node != null && IsPickable(node)) _picked.Add(node);
+        _anchor = node;
+        _pendingNarrow = null;
+        MoveFocusTo(node, raise);
+        InvalidateVisual();
+        if (raise) SelectionSetChanged?.Invoke();
+    }
+
+    /// <summary>Put the focus on a row without touching what is picked.</summary>
+    private void MoveFocusTo(SessionNode? node, bool raise = true)
     {
         if (ReferenceEquals(node, _selected)) return;
         _selected = node;
@@ -104,6 +225,189 @@ public sealed class SessionTreeView : Control
         ScrollToNode(node);
         InvalidateVisual();
         if (raise) SelectionChanged?.Invoke(node);
+    }
+
+    // ---- picking several (ThemedTree.cs: TogglePick, PickRange, PickAllConnections, NarrowSelection) ----
+
+    /// <summary>Ctrl-click: this row in or out, the others as they are. It becomes where a range starts.</summary>
+    private void TogglePick(SessionNode node)
+    {
+        if (!_picked.Remove(node)) _picked.Add(node);
+        _anchor = node;
+        _pendingNarrow = null;
+        MoveFocusTo(node);
+        InvalidateVisual();
+        SelectionSetChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Shift-click: every row from where the last plain click or Ctrl-click was to this one, as in a file manager.
+    /// The start stays put, so a second Shift-click further up or down changes the range, not where it begins.
+    /// With Ctrl as well, the range is added to what is picked already.
+    /// </summary>
+    private void PickRange(SessionNode to, bool add)
+    {
+        var from = _anchor ?? _selected ?? to;
+        int a = _rows.IndexOf(from), b = _rows.IndexOf(to);
+        if (b < 0) return;
+        if (a < 0) a = b;                       // the start is folded away: begin at this row
+        if (a > b) (a, b) = (b, a);
+        if (!add) _picked.Clear();
+        for (int i = a; i <= b; i++) if (IsPickable(_rows[i])) _picked.Add(_rows[i]);
+        _anchor ??= from;
+        _pendingNarrow = null;
+        MoveFocusTo(to);
+        InvalidateVisual();
+        SelectionSetChanged?.Invoke();
+    }
+
+    /// <summary>Every connection in the list (the second row of a pinned one left out).</summary>
+    public void PickAllConnections()
+    {
+        _picked.Clear();
+        void Walk(IEnumerable<SessionNode> nodes)
+        {
+            foreach (var n in nodes)
+            {
+                if (n.Kind == NodeKind.Profile) _picked.Add(n);
+                if (n.Children.Count > 0 && !n.IsSection) Walk(n.Children);
+            }
+        }
+        Walk(_roots);
+        _anchor ??= _selected;
+        _pendingNarrow = null;
+        if (_selected == null) MoveFocusTo(Picked.FirstOrDefault());
+        InvalidateVisual();
+        SelectionSetChanged?.Invoke();
+    }
+
+    /// <summary>A plain click on one of several picked rows, released without a drag: that row alone.</summary>
+    private void NarrowToPending()
+    {
+        if (_pendingNarrow == null) return;
+        var only = _pendingNarrow;
+        _pendingNarrow = null;
+        _picked.Clear();
+        _picked.Add(only);
+        _anchor = only;
+        MoveFocusTo(only);
+        InvalidateVisual();
+        SelectionSetChanged?.Invoke();
+    }
+
+    /// <summary>Back to one picked row: the one with the focus, or the first that is picked.</summary>
+    public void NarrowSelection()
+    {
+        var keep = _selected;
+        if (keep == null || !_picked.Contains(keep)) keep = Picked.FirstOrDefault();
+        _picked.Clear();
+        if (keep != null && IsPickable(keep)) _picked.Add(keep);
+        _anchor = keep;
+        _pendingNarrow = null;
+        MoveFocusTo(keep);
+        InvalidateVisual();
+        SelectionSetChanged?.Invoke();
+    }
+
+    // ---- the tick boxes: a folder or a separator stands for the connections under it ----
+
+    private static void AddProfilesBelow(SessionNode node, List<SessionNode> into)
+    {
+        foreach (var child in node.Children)
+        {
+            if (child.Kind == NodeKind.Profile) into.Add(child);
+            else if (child.Kind == NodeKind.Folder) AddProfilesBelow(child, into);
+        }
+    }
+
+    /// <summary>The connections a tick box on this row stands for: a folder's, or a separator's down to the next one.</summary>
+    private List<SessionNode> ConnectionsUnder(SessionNode node)
+    {
+        var list = new List<SessionNode>();
+        if (node.Kind == NodeKind.Folder) AddProfilesBelow(node, list);
+        else if (node.Kind == NodeKind.Separator)
+        {
+            var siblings = node.Parent?.Children ?? _roots;
+            int at = siblings.IndexOf(node);
+            for (int i = at + 1; at >= 0 && i < siblings.Count; i++)
+            {
+                var s = siblings[i];
+                if (s.Kind == NodeKind.Separator) break;
+                if (s.Kind == NodeKind.Profile) list.Add(s);
+                else if (s.Kind == NodeKind.Folder) AddProfilesBelow(s, list);
+            }
+        }
+        return list;
+    }
+
+    /// <summary>0 none picked, 1 some, 2 all: for what a tick box shows.</summary>
+    private int CheckStateOf(SessionNode node)
+    {
+        if (node.Kind == NodeKind.Profile) return _picked.Contains(node) ? 2 : 0;
+        var under = ConnectionsUnder(node);
+        if (under.Count == 0) return _picked.Contains(node) ? 2 : 0;
+        int n = under.Count(_picked.Contains);
+        return n == 0 ? 0 : n == under.Count ? 2 : 1;
+    }
+
+    private void ToggleChecked(SessionNode node)
+    {
+        var under = node.Kind == NodeKind.Profile ? null : ConnectionsUnder(node);
+        if (under == null || under.Count == 0) { TogglePick(node); return; }
+        bool all = CheckStateOf(node) == 2;
+        foreach (var c in under) { if (all) _picked.Remove(c); else _picked.Add(c); }
+        // The tick stands for the connections; the folder or line itself is not picked with them.
+        _picked.Remove(node);
+        _anchor = node;
+        _pendingNarrow = null;
+        MoveFocusTo(node);
+        InvalidateVisual();
+        SelectionSetChanged?.Invoke();
+    }
+
+    private static double CheckSize => Math.Max(12, Math.Round(RowHeight / 2));
+
+    private Rect CheckRect(SessionNode node, Rect row)
+        => new(IndentWidth * node.Level + IndentWidth, row.Top + (RowHeight - CheckSize) / 2, CheckSize, CheckSize);
+
+    private double CheckSpace(SessionNode node) => _checkMode && IsPickable(node) ? CheckSize + 6 : 0;
+
+    private bool CheckHit(SessionNode node, Rect row, Point p)
+        => _checkMode && IsPickable(node) && CheckRect(node, row).Inflate(new Thickness(4, 3)).Contains(p);
+
+    private static string CheckTip(SessionNode node) => node.Kind switch
+    {
+        NodeKind.Folder => "Pick every connection in this folder",
+        NodeKind.Separator => "Pick the connections below this line, down to the next line",
+        _ => "Pick this connection",
+    };
+
+    private void DrawCheck(DrawingContext ctx, Rect r, int state, bool onSelection, ChromeTheme t)
+    {
+        if (state == 0)
+        {
+            ctx.DrawRectangle(null, new Pen(new SolidColorBrush(onSelection ? t.Text : t.TextMuted), 1.4), r.Deflate(0.7), 3, 3);
+            return;
+        }
+        ctx.DrawRectangle(new SolidColorBrush(t.Accent), null, r, 3, 3);
+        var ink = new Pen(new SolidColorBrush(t.AccentText), Math.Max(1.6, r.Width / 7), lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+        var g = new StreamGeometry();
+        using (var c = g.Open())
+        {
+            if (state == 2)
+            {
+                c.BeginFigure(new Point(r.Left + r.Width * 0.24, r.Top + r.Height * 0.54), false);
+                c.LineTo(new Point(r.Left + r.Width * 0.43, r.Top + r.Height * 0.72));
+                c.LineTo(new Point(r.Left + r.Width * 0.77, r.Top + r.Height * 0.30));
+            }
+            else
+            {
+                c.BeginFigure(new Point(r.Left + r.Width * 0.27, r.Top + r.Height * 0.5), false);
+                c.LineTo(new Point(r.Left + r.Width * 0.73, r.Top + r.Height * 0.5));
+            }
+            c.EndFigure(false);
+        }
+        ctx.DrawGeometry(null, ink, g);
     }
 
     private void Flatten()
@@ -300,11 +604,12 @@ public sealed class SessionTreeView : Control
         InvalidateVisual();
     }
 
-    private void EndDrag()
+    private void EndDrag(bool keepSet = false)
     {
         _press = null;
         if (_drag == null) return;
         _drag = null;
+        if (!keepSet) _dragSet = Array.Empty<SessionNode>();
         _dropTarget = null;
         _dropAllowed = false;
         _hoverFolder = null;
@@ -320,20 +625,46 @@ public sealed class SessionTreeView : Control
         var target = _dropTarget;
         var position = _dropPosition;
         bool allowed = _dropAllowed;
+        var set = _dragSet;
+        // A plain click on one of several picked rows that was not dragged: that row alone, now.
+        var narrow = source == null ? _pendingNarrow : null;
         e.Pointer.Capture(null);
-        EndDrag();
-        if (source != null && allowed) Dropped?.Invoke(source, target, position);
+        EndDrag(keepSet: true);
+        _pendingNarrow = narrow;
+        NarrowToPending();
+        if (source != null && allowed)
+        {
+            _dragSet = set;
+            try { Dropped?.Invoke(source, target, position); }
+            finally { _dragSet = Array.Empty<SessionNode>(); }
+        }
+        else _dragSet = Array.Empty<SessionNode>();
     }
 
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
+        _pendingNarrow = null;
         EndDrag();
+    }
+
+    /// <summary>The picked rows that can be moved, without any whose folder is moved with them anyway.</summary>
+    private List<SessionNode> DraggableSelection()
+    {
+        var list = new List<SessionNode>();
+        foreach (var n in Picked)
+        {
+            if (!IsPickable(n) || CanDrag?.Invoke(n) == false) continue;
+            bool inside = false;
+            for (var up = n.Parent; up != null; up = up.Parent) if (_picked.Contains(up)) { inside = true; break; }
+            if (!inside) list.Add(n);
+        }
+        return list;
     }
 
     private void DrawRow(DrawingContext ctx, SessionNode node, Rect row, ChromeTheme t)
     {
-        bool selected = ReferenceEquals(node, _selected);
+        bool selected = IsPicked(node);
         bool hot = ReferenceEquals(node, _hot);
         Color back = selected ? t.Selection : hot ? t.FieldHover : t.Surface;
         ctx.FillRectangle(new SolidColorBrush(back), row);
@@ -343,15 +674,23 @@ public sealed class SessionTreeView : Control
 
         if (node.Kind == NodeKind.Separator)
         {
+            // The line starts after the tick box, not under it.
+            double lineLeft = textLeft - IndentWidth / 2;
+            if (CheckSpace(node) > 0)
+            {
+                DrawCheck(ctx, CheckRect(node, row), CheckStateOf(node), selected, t);
+                textLeft += CheckSpace(node);
+                lineLeft = textLeft - 2;
+            }
             // A line across, with its label (if any) in the middle of it.
             double mid = Math.Round(row.Top + row.Height / 2) + 0.5;
             var pen = new Pen(new SolidColorBrush(selected ? t.Text : t.Border), 1);
             double lineRight = row.Right - 8;
-            if (node.Text.Length == 0) ctx.DrawLine(pen, new Point(textLeft - IndentWidth / 2, mid), new Point(lineRight, mid));
+            if (node.Text.Length == 0) ctx.DrawLine(pen, new Point(lineLeft, mid), new Point(lineRight, mid));
             else
             {
                 var label = Label(node.Text, Face, selected ? t.Text : t.TextMuted, Math.Max(10, lineRight - textLeft - 24));
-                ctx.DrawLine(pen, new Point(textLeft - IndentWidth / 2, mid), new Point(textLeft + 8, mid));
+                ctx.DrawLine(pen, new Point(lineLeft, mid), new Point(textLeft + 8, mid));
                 ctx.DrawText(label, new Point(textLeft + 12, Math.Round(row.Top + (row.Height - label.Height) / 2)));
                 double after = textLeft + 16 + label.Width;
                 if (after < lineRight) ctx.DrawLine(pen, new Point(after, mid), new Point(lineRight, mid));
@@ -361,6 +700,12 @@ public sealed class SessionTreeView : Control
 
         if (node.Children.Count > 0)
             DrawChevron(ctx, ChevronRect(node, row), node.Expanded, selected ? t.Text : t.TextMuted);
+
+        if (CheckSpace(node) > 0)
+        {
+            DrawCheck(ctx, CheckRect(node, row), CheckStateOf(node), selected, t);
+            textLeft += CheckSpace(node);
+        }
 
         if (node.IsSection)
         {
@@ -439,6 +784,10 @@ public sealed class SessionTreeView : Control
             && Math.Abs(p.X - _pressPoint.X) + Math.Abs(p.Y - _pressPoint.Y) > 5)
         {
             _drag = _press;
+            _pendingNarrow = null;
+            // One of several picked rows is picked up: they all go.
+            var together = _picked.Count > 1 && _picked.Contains(_press) ? DraggableSelection() : new List<SessionNode>();
+            _dragSet = together.Count > 0 ? together : new[] { _press };
             ToolTip.SetIsOpen(this, false);
             ToolTip.SetTip(this, null);
         }
@@ -448,12 +797,15 @@ public sealed class SessionTreeView : Control
         string? button = null;
         if (node != null && ButtonFor(node) != null && ButtonVisible(node) && ButtonRect(RowRect(index)).Contains(p))
             button = ButtonFor(node);
+        else if (node != null && CheckHit(node, RowRect(index), p))
+            button = "check";
         if (ReferenceEquals(node, _hot) && button == _hotButton) return;
         bool rowChanged = !ReferenceEquals(node, _hot);
         _hot = node;
         _hotButton = button;
         InvalidateVisual();
         string? tip = button == "add" ? "New connection in this folder"
+            : button == "check" ? CheckTip(node!)
             : button == "pin" ? (IsPinned(node!) ? "Unpin this connection" : "Pin this connection")
             : node != null && node.Tip.Length > 0 ? node.Tip : null;
         if (rowChanged || ToolTip.GetTip(this) as string != tip)
@@ -485,13 +837,21 @@ public sealed class SessionTreeView : Control
 
         if (props.IsRightButtonPressed)
         {
-            if (node != null) Select(node);
+            // A right click inside several picked rows is about all of them.
+            if (node != null && !(_picked.Count > 1 && _picked.Contains(node))) Select(node);
             MenuRequested?.Invoke(node, p);
             return;
         }
         if (!props.IsLeftButtonPressed) return;
         if (node == null) { Select(null); return; }
         var row = RowRect(index);
+
+        // The tick box first: the chevron's click area reaches into it.
+        if (CheckHit(node, row, p))
+        {
+            ToggleChecked(node);
+            return;
+        }
 
         // The chevron folds on a single click.
         if (node.Children.Count > 0 && ChevronRect(node, row).Inflate(new Thickness(IndentWidth / 2, 0)).Contains(p))
@@ -506,7 +866,18 @@ public sealed class SessionTreeView : Control
             ButtonClicked?.Invoke(node, button);
             return;
         }
-        Select(node);
+        bool command = e.KeyModifiers.HasFlag(CommandKey);
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        if ((command || shift) && IsPickable(node))
+        {
+            if (shift) PickRange(node, command); else TogglePick(node);
+            return;
+        }
+        // A plain click on one of several picked rows narrows them only when the button is released, so the
+        // rows can still be picked up and dragged together.
+        bool keepSet = e.ClickCount == 1 && _picked.Count > 1 && _picked.Contains(node);
+        if (keepSet) _pendingNarrow = node;
+        else Select(node);
         // A row that may be moved can be picked up from here on.
         if (e.ClickCount == 1 && CanDrag?.Invoke(node) == true)
         {
@@ -514,6 +885,7 @@ public sealed class SessionTreeView : Control
             _pressPoint = p;
             e.Pointer.Capture(this);
         }
+        else if (keepSet) e.Pointer.Capture(this);
         if (e.ClickCount == 2)
         {
             if (node.Kind is NodeKind.Profile or NodeKind.Port) Activated?.Invoke(node);
@@ -538,6 +910,22 @@ public sealed class SessionTreeView : Control
         if (e.Handled) return;
         int index = _selected == null ? -1 : _rows.IndexOf(_selected);
         if (e.Key == Key.Escape && _drag != null) { EndDrag(); e.Handled = true; return; }
+        if (e.Key == Key.A && e.KeyModifiers == CommandKey) { PickAllConnections(); e.Handled = true; return; }
+        if (e.Key is Key.Up or Key.Down && e.KeyModifiers == KeyModifiers.Shift && _selected != null)
+        {
+            int to = index + (e.Key == Key.Up ? -1 : 1);
+            if (index >= 0 && to >= 0 && to < _rows.Count) PickRange(_rows[to], false);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && _picked.Count > 1) { NarrowSelection(); e.Handled = true; return; }
+        if (e.Key == Key.Space && _selected != null && IsPickable(_selected)
+            && (_checkMode || e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(KeyModifiers.Meta)))
+        {
+            if (_checkMode) ToggleChecked(_selected); else TogglePick(_selected);
+            e.Handled = true;
+            return;
+        }
         if (e.Key is Key.Up or Key.Down && e.KeyModifiers == KeyModifiers.Alt)
         {
             if (_selected != null) MoveRequested?.Invoke(_selected, e.Key == Key.Up ? -1 : 1);
@@ -570,13 +958,15 @@ public sealed class SessionTreeView : Control
                 else if (_selected?.Parent != null) Select(_selected.Parent);
                 break;
             case Key.Enter:
-                if (_selected != null)
+                if (_selected != null && _picked.Count > 1) Activated?.Invoke(_selected);
+                else if (_selected != null)
                 {
                     if (_selected.Kind is NodeKind.Profile or NodeKind.Port) Activated?.Invoke(_selected);
                     else Toggle(_selected);
                 }
                 break;
             case Key.F2:
+                if (_picked.Count > 1) { EditRequested?.Invoke(); break; }
                 if (_selected?.Kind != NodeKind.Separator) return;
                 RenameRequested?.Invoke(_selected);
                 break;

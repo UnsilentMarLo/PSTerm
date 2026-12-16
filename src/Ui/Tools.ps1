@@ -1313,8 +1313,10 @@ function Invoke-PSTermExportSessions {
     #>
     param(
         [Parameter(Mandatory)]$State,
-        [ValidateSet('All', 'Folder', 'Profile')][string]$Scope = 'All',
-        [string]$Target = ''
+        [ValidateSet('All', 'Folder', 'Profile', 'Selection')][string]$Scope = 'All',
+        [string]$Target = '',
+        # With -Scope Selection: the connections to save.
+        [string[]]$Ids = @()
     )
 
     $profiles = @($State.Store.profiles)
@@ -1326,6 +1328,11 @@ function Invoke-PSTermExportSessions {
             $profiles = @($profiles | Where-Object { $_.folder -eq $Target -or (Test-PSTermPathBelow -Path ([string]$_.folder) -Parent $Target) })
             $folders = @($Target)
             $name = ($Target -replace '[\\/:*?"<>|]', '-')
+        }
+        'Selection' {
+            $profiles = @($Ids | ForEach-Object { Get-PSTermProfileById -Store $State.Store -Id $_ } | Where-Object { $_ })
+            if ($profiles.Count -eq 0) { return }
+            $name = 'psterm-selection'
         }
         'Profile' {
             $profile = Get-PSTermProfileById -Store $State.Store -Id $Target
@@ -1390,6 +1397,149 @@ function Invoke-PSTermImportSessions {
             ((@($imported.Left) | ForEach-Object { "  - $_" }) -join "`r`n") +
             "`r`n`r`nSet them again in the connection's own settings if you want them and trust the file."))
     }
+}
+
+# =============================================================================
+# Change several connections at once
+# =============================================================================
+
+function Show-PSTermBulkEdit {
+    <#
+    .SYNOPSIS
+        One window to change settings on many connections. Each setting has a tick: only the ticked ones are
+        written, so everything else on every connection stays as it is.
+    .OUTPUTS
+        $true when something was changed.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string[]]$Ids)
+
+    $profiles = @($Ids | ForEach-Object { Get-PSTermProfileById -Store $State.Store -Id $_ } | Where-Object { $_ })
+    if ($profiles.Count -eq 0) { return $false }
+    $choices = @(Get-PSTermBulkChoices)
+    $scale = Get-PSTermScale -Control $State.Form
+    $room = [int]([System.Windows.Forms.Screen]::FromControl($State.Form).WorkingArea.Height * 0.92 / $scale)
+    $title = "Change $($profiles.Count) connection$(if ($profiles.Count -ne 1) { 's' })"
+    $shell = New-PSTermDialogShell -State $State -Title $title -Width 640 -Height ([Math]::Min(150 + 38 * $choices.Count, $room)) -OkText 'Change' -CancelText 'Cancel'
+    $shell.Ok.Width = [int](110 * $scale)
+
+    $intro = New-Object System.Windows.Forms.Label
+    $intro.Text = "Tick what to change. Only the ticked settings are written to the $($profiles.Count) connection$(if ($profiles.Count -ne 1) { 's' }); every other setting stays as it is. A setting that does not fit a connection (a port on a serial line) leaves that one alone."
+    $intro.Dock = 'Top'
+    $intro.AutoSize = $false
+    $intro.Height = [int]((New-PSTermFont).Height * 3.6)
+
+    $grid = New-Object System.Windows.Forms.TableLayoutPanel
+    $grid.Dock = 'Top'
+    $grid.AutoSize = $true
+    $grid.AutoSizeMode = 'GrowAndShrink'
+    $grid.ColumnCount = 2
+    [void]$grid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+    [void]$grid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
+    $grid.SuspendLayout()
+
+    $credentials = @($State.Store.credentials)
+    $drivers = @(Get-PSTermDriverList -Root $State.Root)
+    $folderPaths = @(Get-PSTermAllFolderPaths -Store $State.Store)
+
+    # Per setting: how to make its field, what text it shows for a stored value, and how to read the value back.
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($choice in $choices) {
+        $key = [string]$choice[0]
+        $caption = [string]$choice[1]
+        $fits = @($profiles | Where-Object { [string]$_.type -in @(([string]$choice[2]) -split ',') })
+        $values = @($fits | ForEach-Object { [string](Get-PSTermBulkValue -Profile $_ -Key $key) } | Select-Object -Unique)
+        $same = ($values.Count -eq 1)
+        $current = $(if ($same) { $values[0] } else { '' })
+
+        # Items for a drop-down, as display text; Map turns the text back into the stored value.
+        $items = $null
+        $map = $null
+        $editable = $false
+        switch ($key) {
+            'folder' { $items = @('(top level)') + $folderPaths; $map = @{ '(top level)' = '' } }
+            'loginCredentialId' {
+                $items = @('(none)'); $map = @{ '(none)' = '' }
+                foreach ($c in $credentials) {
+                    $text = $(if ($c.username) { "$($c.name)  ($($c.username))" } else { "$($c.name)  (password only)" })
+                    $items += $text; $map[$text] = [string]$c.id
+                }
+            }
+            'autoAcceptHostKey' { $items = @('On', 'Off') }
+            'autoReconnect' { $items = @('On', 'Off') }
+            'devicePreset' {
+                $items = @('(default: Cisco IOS / IOS XE)'); $map = @{ '(default: Cisco IOS / IOS XE)' = '' }
+                foreach ($d in $drivers) { $items += [string]$d.Description; $map[[string]$d.Description] = [string]$d.Name }
+            }
+            'mark' { $items = @('(none)', 'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple', 'Grey'); $map = @{ '(none)' = '' } }
+            'scheme' { $items = @('(default)') + @(Get-PSTermTerminalSchemeNames); $map = @{ '(default)' = '' } }
+            'logging' { $items = @('On', 'Off', 'Like the folder'); $map = @{ 'Like the folder' = 'Folder' } }
+        }
+        if ($items) {
+            $shown = $current
+            if ($map) { foreach ($k in $map.Keys) { if ([string]$map[$k] -eq $current) { $shown = [string]$k } } }
+            $control = New-PSTermComboField -Items $items -Value $shown
+        }
+        else { $control = New-PSTermTextField -Value $current }
+
+        $note = $(if ($fits.Count -lt $profiles.Count) { "   ($($fits.Count) of $($profiles.Count) fit)" } else { '' })
+        $tick = New-PSTermCheckField "$caption$note" $false
+        $tick.Anchor = 'Left'
+        $tick.Margin = New-Object System.Windows.Forms.Padding(3, 4, 12, 4)
+        $control.Margin = New-Object System.Windows.Forms.Padding(3, 4, 3, 4)
+        $control.Dock = 'Fill'
+        $control.Enabled = $false
+        if ($fits.Count -eq 0) { $tick.Enabled = $false }
+        $tick.Add_CheckedChanged({ $control.Enabled = $tick.Checked }.GetNewClosure())
+        $control.AccessibleName = $caption
+
+        $row = $grid.RowCount
+        $grid.RowCount = $row + 1
+        [void]$grid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
+        $grid.Controls.Add($tick, 0, $row)
+        $grid.Controls.Add($control, 1, $row)
+        $hint = $(if ($same -or $fits.Count -eq 0) { '' } else { ' They differ now.' })
+        $shell.Tips.SetTip($control, "Sets '$caption' on every connection it fits.$hint")
+        $shell.Tips.SetTip($tick, "Tick to change '$caption' on all of them.$hint")
+        $rows.Add([pscustomobject]@{ Key = $key; Caption = $caption; Tick = $tick; Control = $control; Map = $map })
+    }
+    $grid.ResumeLayout($true)
+    $shell.Body.Controls.Add($grid)
+    $shell.Body.Controls.Add($intro)
+
+    $read = {
+        param($row)
+        $text = $(if ($row.Control -is [System.Windows.Forms.ComboBox]) { [string]$row.Control.SelectedItem } else { $row.Control.Text.Trim() })
+        if ($row.Map -and $row.Map.ContainsKey($text)) { return [string]$row.Map[$text] }
+        $text
+    }
+    # A port that is not a port is told about before anything is written.
+    $shell.Form.Add_FormClosing({
+        param($sender, $e)
+        if ($sender.DialogResult -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        foreach ($row in $rows) {
+            if ($row.Key -eq 'port' -and $row.Tick.Checked) {
+                $port = 0
+                if (-not [int]::TryParse((& $read $row), [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
+                    $e.Cancel = $true
+                    [void](Show-PSTermMessage -Theme $State.Theme -Owner $sender -Title 'Port' -Level Warning -Message 'A port is a number from 1 to 65535.')
+                }
+            }
+        }
+    }.GetNewClosure())
+
+    $result = Show-PSTermDialogShell -Shell $shell -State $State
+    if ($result -ne [System.Windows.Forms.DialogResult]::OK) { return $false }
+
+    $changes = @{}
+    foreach ($row in $rows) { if ($row.Tick.Checked) { $changes[$row.Key] = (& $read $row) } }
+    if ($changes.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Nothing was ticked, so nothing was changed.'; return $false }
+
+    $count = Set-PSTermProfilesBulk -Store $State.Store -Ids $Ids -Changes $changes
+    Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    Update-PSTermTree -State $State
+    $names = @($rows | Where-Object { $_.Tick.Checked } | ForEach-Object { $_.Caption.ToLowerInvariant() })
+    Set-PSTermStatusMessage -State $State -Message "Changed $($names -join ', ') on $count connection$(if ($count -ne 1) { 's' })."
+    $true
 }
 
 # =============================================================================
@@ -1580,8 +1730,8 @@ function Switch-PSTermProfileFolder {
     $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
     # The keys and the split view of the profile switched to, not the one left.
     $State.KeyMap = $null
-    $layout = $(if ([string]$settings.paneLayout -in @('Columns', 'Rows', 'Grid')) { [string]$settings.paneLayout } else { 'Single' })
-    if ($State.PSObject.Properties['PaneHost'] -and $State.PaneHost -and [string]$State.PaneHost.PaneLayout -ne $layout) { Set-PSTermPaneLayout -State $State -Layout $layout -NoSave }
+    $layout = $(if (Get-PSTermLayoutSpec -Layout ([string]$settings.paneLayout)) { [string]$settings.paneLayout } else { 'Single' })
+    if ($State.PSObject.Properties['PaneHost'] -and $State.PaneHost -and [string]$State.PaneHost.LayoutSpec -ne (Get-PSTermLayoutSpec -Layout $layout)) { Set-PSTermPaneLayout -State $State -Layout $layout -NoSave }
     Apply-PSTermTheme -State $State
     Update-PSTermTree -State $State
     Update-PSTermHighlights -State $State

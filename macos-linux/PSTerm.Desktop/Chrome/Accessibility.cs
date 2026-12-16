@@ -188,10 +188,10 @@ public sealed class SessionTreePeer : ControlAutomationPeer, ISelectionProvider
     internal IReadOnlyList<AutomationPeer> PeersOf(IEnumerable<SessionNode> nodes, AutomationPeer parent)
         => nodes.Where(n => n.Kind != NodeKind.Separator).Select(n => _peers.TryGetValue(n, out var p) ? p : _peers[n] = new SessionNodePeer(_tree, this, parent, n)).ToList<AutomationPeer>();
 
-    public bool CanSelectMultiple => false;
+    public bool CanSelectMultiple => true;
     public bool IsSelectionRequired => false;
     public IReadOnlyList<AutomationPeer> GetSelection()
-        => _tree.Selected is { } s && _peers.TryGetValue(s, out var p) ? new AutomationPeer[] { p } : Array.Empty<AutomationPeer>();
+        => _tree.Picked.Select(n => _peers.TryGetValue(n, out var p) ? p : null).OfType<AutomationPeer>().ToList();
 
     /// <summary>The list was built again: every node is new.</summary>
     public void Refresh() { _peers.Clear(); InvalidateChildren(); }
@@ -229,11 +229,11 @@ public sealed class SessionNodePeer : PartPeer, ISelectionItemProvider, IExpandC
 
     internal void Refresh() { _children = null; RaiseChildrenChangedEvent(); }
 
-    public bool IsSelected => ReferenceEquals(_tree.Selected, Node);
+    public bool IsSelected => _tree.IsPicked(Node);
     public ISelectionProvider? SelectionContainer => _list;
     public void Select() => _tree.Select(Node);
-    public void AddToSelection() => Select();
-    public void RemoveFromSelection() { }
+    public void AddToSelection() { if (!_tree.IsPicked(Node)) _tree.TogglePicked(Node); }
+    public void RemoveFromSelection() { if (_tree.IsPicked(Node)) _tree.TogglePicked(Node); }
 
     public ExpandCollapseState ExpandCollapseState
         => !IsFolder || Node.Children.Count == 0 ? ExpandCollapseState.LeafNode : Node.Expanded ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed;

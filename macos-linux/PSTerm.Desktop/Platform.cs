@@ -47,6 +47,8 @@ public static class Platform
 
     /// <summary>"Option" on the Mac, "Alt" elsewhere.</summary>
     public static string AltKeyName => IsMac ? "Option" : "Alt";
+    /// <summary>The key that picks rows and does the commands: Cmd on a Mac, Ctrl elsewhere.</summary>
+    public static string CommandKeyName => IsMac ? "Cmd" : "Ctrl";
 
     /// <summary>Shows a folder in Finder or the desktop's file manager.</summary>
     public static void OpenFolder(string folder)

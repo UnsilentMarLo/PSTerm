@@ -144,6 +144,9 @@ function Update-PSTermTree {
     $filter = [string](Get-PSTermPlaceholderText -TextBox $State.SearchBox)
     $searched = $filter -cne $State.TreeFilter
     $selectedPath = Get-PSTermNodePath -Node $tree.SelectedNode
+    # Several picked rows: where each was, so the same ones are picked again when the list is built.
+    $pickedPaths = @()
+    if ($tree.SelectedCount -gt 1) { $pickedPaths = @(foreach ($node in $tree.SelectedNodes) { , (Get-PSTermNodePath -Node $node) }) }
     $topIndex = $tree.TopNodeIndex
     $topPath = Get-PSTermNodePath -Node $tree.TopNode
 
@@ -151,6 +154,7 @@ function Update-PSTermTree {
     $tree.BeginUpdate()
     try {
         $tree.Nodes.Clear()
+        $tree.ClearPicked()
         $tree.PinnedIds.Clear()
         $tree.RowTips.Clear()
         foreach ($id in @($State.Store.pinned)) { [void]$tree.PinnedIds.Add([string]$id) }
@@ -290,6 +294,18 @@ function Update-PSTermTree {
             if (-not $match) { $match = Find-PSTermTreeNode -Nodes $tree.Nodes -Tag $selectedPath[-1] }
             if ($match) { $tree.SelectedNode = $match }
         }
+        if ($pickedPaths.Count -gt 1) {
+            $again = @(foreach ($path in $pickedPaths) {
+                $found = Find-PSTermTreePath -Tree $tree -Path $path
+                if (-not $found) { $found = Find-PSTermTreeNode -Nodes $tree.Nodes -Tag $path[-1] }
+                if ($found) { $found }
+            })
+            if ($again.Count -gt 1) {
+                $lead = $tree.SelectedNode
+                if (-not $lead -or $again -notcontains $lead) { $lead = $again[0] }
+                $tree.SetSelection([System.Windows.Forms.TreeNode[]]$again, $lead)
+            }
+        }
     }
     finally {
         $tree.EndUpdate()
@@ -308,19 +324,38 @@ function Update-PSTermTree {
     }
 
     Update-PSTermTreeScroll -State $State
-    Update-PSTermTreeButtons -State $State
+    Update-PSTermSelectionNote -State $State
     Start-PSTermAddressLookup -State $State
 }
 
 function Update-PSTermTreeButtons {
     <#
     .SYNOPSIS
-        Keep the Edit, Pin / Unpin and Delete buttons in step with the selection.
+        Keep the Edit, Pin / Unpin and Delete buttons in step with the selection, and the look of the
+        button that switches the tick boxes.
     #>
     param([Parameter(Mandatory)]$State)
-    $info = Get-PSTermNodeInfo -Node $State.Tree.SelectedNode
-    $isProfile = [bool]($info -and $info.Kind -eq 'p')
-    $isFolder = [bool]($info -and $info.Kind -eq 'f')
+
+    $several = ($State.Tree.SelectedCount -gt 1)
+    $info = $null
+    $isProfile = $false
+    $isFolder = $false
+    $allPinned = $false
+    $any = $false
+    if ($several) {
+        $picked = Get-PSTermTreeSelection -State $State
+        $ids = @($picked.ProfileIds)
+        $any = ($ids.Count -gt 0)
+        $isProfile = $any
+        $isFolder = ($picked.Folders.Count -gt 0 -or $picked.Separators.Count -gt 0)
+        $allPinned = $any -and (@($ids | Where-Object { Test-PSTermPinned -Store $State.Store -Id $_ }).Count -eq $ids.Count)
+    }
+    else {
+        $info = Get-PSTermNodeInfo -Node $State.Tree.SelectedNode
+        $isProfile = [bool]($info -and $info.Kind -eq 'p')
+        $isFolder = [bool]($info -and $info.Kind -eq 'f')
+        $allPinned = $isProfile -and (Test-PSTermPinned -Store $State.Store -Id $info.Value)
+    }
     foreach ($control in $State.TreeHost.Parent.Controls) {
         if ($control -is [System.Windows.Forms.TableLayoutPanel]) {
             foreach ($button in $control.Controls) {
@@ -328,13 +363,20 @@ function Update-PSTermTreeButtons {
                 switch ($button.Text) {
                     { $_ -in @('Pin', 'Unpin') } {
                         $button.Enabled = $isProfile
-                        $button.Text = if ($isProfile -and (Test-PSTermPinned -Store $State.Store -Id $info.Value)) { 'Unpin' } else { 'Pin' }
+                        $button.Text = if ($allPinned) { 'Unpin' } else { 'Pin' }
                     }
                     'Edit' { $button.Enabled = ($isProfile -or $isFolder) }
                     'Delete' { $button.Enabled = ($isProfile -or $isFolder) }
                 }
             }
         }
+    }
+
+    $mode = $State.SelectButton
+    if ($mode) {
+        $on = [bool]$State.Tree.CheckMode
+        $mode.BackColor = $(if ($on) { $State.Theme.Selection } else { $State.Theme.Field })
+        $mode.FlatAppearance.BorderColor = $(if ($on) { $State.Theme.Accent } else { $State.Theme.Border })
     }
 }
 
@@ -477,12 +519,13 @@ function Test-PSTermDrop {
     $false
 }
 
-function Complete-PSTermDrop {
+function Invoke-PSTermDropOne {
+    <# One dragged row put where it was dropped. Saves and redraws nothing; returns the tag to select, if any. #>
     param([Parameter(Mandatory)]$State, $Source, $Target, [string]$Position = 'Into')
 
     $s = Get-PSTermNodeInfo -Node $Source
     $t = Get-PSTermDropTarget -Target $Target
-    if (-not $s) { return }
+    if (-not $s) { return $null }
     $select = $null
 
     if ($t -and $Position -ne 'Into' -and $t.Kind -in @('p', 'f', 's') -and $s.Kind -in @('p', 'f', 's')) {
@@ -520,9 +563,30 @@ function Complete-PSTermDrop {
         }
     }
 
+    $select
+}
+
+function Complete-PSTermDrop {
+    <#
+    .SYNOPSIS
+        Drop what was dragged: one row, or every picked row (-Sources). Rows that cannot go there are left where they are.
+    #>
+    param([Parameter(Mandatory)]$State, $Source, $Target, [string]$Position = 'Into', $Sources = $null)
+
+    $list = @($Sources | Where-Object { $_ })
+    if ($list.Count -eq 0) { $list = @($Source) }
+    # Below a row they go in one by one from the last, above it from the first: either way they keep their order.
+    if ($Position -eq 'After' -and $list.Count -gt 1) { [array]::Reverse($list) }
+    $select = $null
+    foreach ($one in $list) {
+        if ($list.Count -gt 1 -and -not (Test-PSTermDrop -State $State -Source $one -Target $Target -Position $Position)) { continue }
+        $tag = Invoke-PSTermDropOne -State $State -Source $one -Target $Target -Position $Position
+        if ($tag) { $select = $tag }
+    }
+
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
     Update-PSTermTree -State $State
-    if ($select) {
+    if ($select -and $list.Count -eq 1) {
         $node = Find-PSTermTreeNode -Nodes $State.Tree.Nodes -Tag $select
         if ($node) { $State.Tree.SelectedNode = $node }
     }
@@ -704,10 +768,18 @@ function Add-PSTermMenuItem {
 function Show-PSTermTreeContext {
     param([Parameter(Mandatory)]$State, $Node, [System.Drawing.Point]$Location)
 
+    if ($Node -and $State.Tree.SelectedCount -gt 1 -and $State.Tree.IsPicked($Node)) {
+        Show-PSTermSelectionMenu -State $State -Location $Location
+        return
+    }
+
     $menu = New-PSTermMenu -Theme $State.Theme
     $info = Get-PSTermNodeInfo -Node $Node
 
     if (-not $info) {
+        [void](Add-PSTermMenuItem $menu 'Select several' { Switch-PSTermSelectMode -State $State }.GetNewClosure() 'Show a box before every connection, folder and separator: tick connections to open, change, move or delete them together. Ctrl+click and Shift+click pick rows without the boxes.')
+        [void](Add-PSTermMenuItem $menu 'Select all connections' { $State.Tree.PickAllConnections() }.GetNewClosure() 'Pick every connection in the list (Ctrl+A).')
+        [void]$menu.Items.Add('-')
         [void](Add-PSTermMenuItem $menu 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure() 'Create a connection at the top level.')
         [void](Add-PSTermMenuItem $menu 'New folder...' { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure() 'Create a folder.')
         [void](Add-PSTermMenuItem $menu 'Collapse all folders' { Set-PSTermAllFolders -State $State -Folded $true }.GetNewClosure() 'Fold every folder in the list.')
@@ -847,6 +919,8 @@ function Invoke-PSTermNewConnection {
 function Invoke-PSTermEditSelected {
     param([Parameter(Mandatory)]$State, [string]$ProfileId = '')
 
+    if (-not $ProfileId -and $State.Tree.SelectedCount -gt 1) { Invoke-PSTermEditSelection -State $State; return }
+
     if ($ProfileId) {
         $profile = Get-PSTermProfileById -Store $State.Store -Id $ProfileId
         if ($profile) { [void](Invoke-PSTermEditProfile -State $State -Profile $profile) }
@@ -919,7 +993,8 @@ function Invoke-PSTermDeleteFolder {
 }
 
 function Invoke-PSTermDuplicateProfile {
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Id)
+    # -Quiet: the caller saves and redraws once, after the last one.
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Id, [switch]$Quiet)
 
     $profile = Get-PSTermProfileById -Store $State.Store -Id $Id
     if (-not $profile) { return }
@@ -930,6 +1005,7 @@ function Invoke-PSTermDuplicateProfile {
     # The copy has no password of its own: a secret key is tied to one connection.
     $copy.credentialKey = ''
     [void](Set-PSTermProfile -Store $State.Store -Profile $copy)
+    if ($Quiet) { return }
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
     Update-PSTermTree -State $State
     Set-PSTermStatusMessage -State $State -Message "Duplicated '$($profile.name)'. Set its password if it needs one."
@@ -945,6 +1021,7 @@ function Switch-PSTermPinned {
 
 function Invoke-PSTermDeleteSelected {
     param([Parameter(Mandatory)]$State)
+    if ($State.Tree.SelectedCount -gt 1) { Invoke-PSTermDeleteSelection -State $State; return }
     $info = Get-PSTermNodeInfo -Node $State.Tree.SelectedNode
     if (-not $info) { Set-PSTermStatusMessage -State $State -Message 'Select a connection or folder to delete.' -Level Warning; return }
     switch ($info.Kind) {
@@ -953,6 +1030,267 @@ function Invoke-PSTermDeleteSelected {
         's' { Invoke-PSTermRemoveSeparator -State $State -Id $info.Value }
         default { Set-PSTermStatusMessage -State $State -Message 'That entry cannot be deleted.' -Level Warning }
     }
+}
+
+# =============================================================================
+# Several rows at once
+# =============================================================================
+# Ctrl+click and Shift+click (a range, as in Explorer) pick rows; with the tick boxes on, a box on a
+# folder or a separator picks the connections under it. What is picked is held by the list control
+# (ThemedTreeView.SelectedNodes); the commands here read it as connections, folders and separators.
+
+function Get-PSTermNodeProfileIds {
+    <# The connections listed below a folder row, at any depth. #>
+    param($Node)
+    foreach ($child in $Node.Nodes) {
+        $tag = [string]$child.Tag
+        if ($tag.StartsWith('p:')) { $tag.Substring(2) }
+        elseif ($tag.StartsWith('f:')) { Get-PSTermNodeProfileIds -Node $child }
+    }
+}
+
+function Get-PSTermTreeSelection {
+    <#
+    .SYNOPSIS
+        What is picked in the list, as the commands need it.
+    .OUTPUTS
+        ProfileIds: every connection picked or inside a picked folder. DirectIds: the ones picked themselves.
+        Folders: the picked folders (not those inside another picked one). Separators. Nodes: the rows.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $nodes = @($State.Tree.SelectedNodes | Where-Object { [PSTerm.Render.ThemedTreeView]::IsPickable($_) })
+    $folderTags = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($node in $nodes) { if (([string]$node.Tag).StartsWith('f:')) { [void]$folderTags.Add([string]$node.Tag) } }
+
+    $all = New-Object System.Collections.Generic.List[string]
+    $direct = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $seenDirect = New-Object 'System.Collections.Generic.HashSet[string]'
+    $folders = New-Object System.Collections.Generic.List[string]
+    $separators = New-Object System.Collections.Generic.List[string]
+    foreach ($node in $nodes) {
+        $tag = [string]$node.Tag
+        $inside = $false
+        for ($up = $node.Parent; $up; $up = $up.Parent) { if ($folderTags.Contains([string]$up.Tag)) { $inside = $true; break } }
+        if ($tag.StartsWith('p:')) {
+            $id = $tag.Substring(2)
+            if ($seen.Add($id)) { $all.Add($id) }
+            if (-not $inside -and $seenDirect.Add($id)) { $direct.Add($id) }
+        }
+        elseif ($tag.StartsWith('f:')) {
+            if (-not $inside) { $folders.Add($tag.Substring(2)) }
+            foreach ($id in @(Get-PSTermNodeProfileIds -Node $node)) { if ($seen.Add($id)) { $all.Add($id) } }
+        }
+        elseif ($tag.StartsWith('s:')) { $separators.Add($tag.Substring(2)) }
+    }
+    [pscustomobject]@{ Nodes = $nodes; ProfileIds = @($all); DirectIds = @($direct); Folders = @($folders); Separators = @($separators) }
+}
+
+function Get-PSTermSelectionText {
+    <# "12 connections, 2 folders selected". #>
+    param([Parameter(Mandatory)]$Selection)
+    $parts = New-Object System.Collections.Generic.List[string]
+    $n = @($Selection.ProfileIds).Count
+    if ($n -gt 0) { $parts.Add("$n connection$(if ($n -ne 1) { 's' })") }
+    $f = @($Selection.Folders).Count
+    if ($f -gt 0) { $parts.Add("$f folder$(if ($f -ne 1) { 's' })") }
+    $l = @($Selection.Separators).Count
+    if ($l -gt 0) { $parts.Add("$l separator$(if ($l -ne 1) { 's' })") }
+    if ($parts.Count -eq 0) { return 'Nothing selected' }
+    ($parts -join ', ') + ' selected'
+}
+
+function Update-PSTermSelectionNote {
+    <# The buttons, and a line in the status bar saying how many rows are picked while it is more than one. #>
+    param([Parameter(Mandatory)]$State)
+
+    if ($State.TreeBuilding) { return }
+    if ($State.Tree.SelectedCount -gt 1) {
+        $text = Get-PSTermSelectionText -Selection (Get-PSTermTreeSelection -State $State)
+        Set-PSTermStatusMessage -State $State -Message $text
+        $State.SelectionNote = $text
+    }
+    elseif ($State.SelectionNote) {
+        if ($State.StatusLeft.Text -eq $State.SelectionNote) { Set-PSTermStatusMessage -State $State -Message '' }
+        $State.SelectionNote = ''
+    }
+    Update-PSTermTreeButtons -State $State
+}
+
+function Switch-PSTermSelectMode {
+    <# The tick boxes before the rows: on, off. What is picked stays picked. #>
+    param([Parameter(Mandatory)]$State)
+    $State.Tree.CheckMode = -not $State.Tree.CheckMode
+    Update-PSTermTreeButtons -State $State
+    if ($State.Tree.CheckMode) {
+        Set-PSTermStatusMessage -State $State -Message 'Tick connections to pick them. A box on a folder or a separator picks everything under it. Ctrl+click and Shift+click work too.'
+    }
+    elseif (-not $State.SelectionNote) { Set-PSTermStatusMessage -State $State -Message '' }
+    $State.Tree.Focus() | Out-Null
+}
+
+function Invoke-PSTermConnectSelection {
+    <# Open every picked connection, each in a tab of its own. #>
+    param([Parameter(Mandatory)]$State)
+
+    $ids = @((Get-PSTermTreeSelection -State $State).ProfileIds | Where-Object { Get-PSTermProfileById -Store $State.Store -Id $_ })
+    if ($ids.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Pick connections to open.' -Level Warning; return }
+    if ($ids.Count -gt 10) {
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Connect' -Buttons YesNo -YesText "Open $($ids.Count)" -NoText 'Cancel' -Level Warning `
+            -Message "Open $($ids.Count) connections at once?`r`n`r`nEach gets a tab of its own and logs in."
+        if ($answer -ne 'Yes') { return }
+    }
+    foreach ($id in $ids) { Connect-PSTermProfileById -State $State -Id $id }
+    Set-PSTermStatusMessage -State $State -Message "Opened $($ids.Count) connection$(if ($ids.Count -ne 1) { 's' })."
+}
+
+function Invoke-PSTermEditSelection {
+    <# Change settings on every picked connection: only the settings that are ticked in the window are touched. #>
+    param([Parameter(Mandatory)]$State)
+
+    $ids = @((Get-PSTermTreeSelection -State $State).ProfileIds)
+    if ($ids.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Pick connections to change.' -Level Warning; return }
+    [void](Show-PSTermBulkEdit -State $State -Ids $ids)
+}
+
+function Invoke-PSTermDeleteSelection {
+    <# Delete every picked connection, folder (with what is in it) and separator, after one question. #>
+    param([Parameter(Mandatory)]$State)
+
+    $picked = Get-PSTermTreeSelection -State $State
+    $folders = @($picked.Folders)
+    $direct = @($picked.DirectIds | Where-Object { Get-PSTermProfileById -Store $State.Store -Id $_ })
+    $separators = @($picked.Separators)
+    if ($direct.Count + $folders.Count + $separators.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Nothing is picked to delete.' -Level Warning; return }
+
+    # Everything a picked folder holds goes with it, hidden by a search or not.
+    $held = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($p in @($State.Store.profiles)) {
+        foreach ($path in $folders) {
+            if ([string]$p.folder -eq $path -or (Test-PSTermPathBelow -Path ([string]$p.folder) -Parent $path)) { [void]$held.Add([string]$p.id); break }
+        }
+    }
+    $total = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($id in $direct) { [void]$total.Add($id) }
+    foreach ($id in $held) { [void]$total.Add($id) }
+
+    $what = New-Object System.Collections.Generic.List[string]
+    if ($direct.Count -gt 0) { $what.Add("$($direct.Count) connection$(if ($direct.Count -ne 1) { 's' })") }
+    if ($folders.Count -gt 0) { $what.Add("$($folders.Count) folder$(if ($folders.Count -ne 1) { 's' })$(if ($held.Count -gt 0) { " with the $($held.Count) connection$(if ($held.Count -ne 1) { 's' }) in $(if ($folders.Count -ne 1) { 'them' } else { 'it' })" })") }
+    if ($separators.Count -gt 0) { $what.Add("$($separators.Count) separator line$(if ($separators.Count -ne 1) { 's' })") }
+    $names = New-Object System.Collections.Generic.List[string]
+    foreach ($id in $direct) { $names.Add([string](Get-PSTermProfileById -Store $State.Store -Id $id).name) }
+    foreach ($path in $folders) { $names.Add("folder $path") }
+    $list = (@($names | Select-Object -First 8 | ForEach-Object { "  - $_" }) -join "`r`n")
+    if ($names.Count -gt 8) { $list += "`r`n  ... and $($names.Count - 8) more" }
+    $message = "Delete $($what -join ', ')?"
+    if ($list) { $message += "`r`n`r`n$list" }
+    $message += "`r`n`r`nThis cannot be undone. Saved passwords of the connections go too."
+    $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Delete' -Buttons YesNo -YesText 'Delete' -NoText 'Keep' -Level Warning -Message $message
+    if ($answer -ne 'Yes') { return }
+
+    $keys = @{}
+    foreach ($id in $total) {
+        $profile = Get-PSTermProfileById -Store $State.Store -Id $id
+        if ($profile -and [string]$profile.credentialKey) { $keys[$id] = [string]$profile.credentialKey }
+    }
+    foreach ($path in $folders) { [void](Remove-PSTermFolder -Store $State.Store -Path $path -DeleteContents) }
+    foreach ($id in $direct) {
+        [void](Remove-PSTermProfile -Store $State.Store -Id $id)
+    }
+    foreach ($id in $total) { Set-PSTermPinned -Store $State.Store -Id $id -Pinned $false }
+    foreach ($id in $separators) { Remove-PSTermSeparator -Store $State.Store -Id $id }
+    Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    # A password goes only when its connection is really gone: one another PC changed meanwhile is kept.
+    foreach ($id in $total) {
+        if (Get-PSTermProfileById -Store $State.Store -Id $id) { continue }
+        Remove-PSTermSecret -Root $State.Root -Key "profile:$id"
+        if ($keys.ContainsKey($id) -and $keys[$id] -ne "profile:$id") { Remove-PSTermSecret -Root $State.Root -Key $keys[$id] }
+    }
+    foreach ($path in $folders) {
+        if (-not (@($State.Store.folders) | Where-Object { $_ -and $_.path -eq $path })) { Remove-PSTermSecret -Root $State.Root -Key "folder:$path" }
+    }
+    $State.Tree.ClearPicked()
+    Update-PSTermTree -State $State
+    Set-PSTermStatusMessage -State $State -Message "Deleted $($what -join ', ')."
+}
+
+function Switch-PSTermPinnedSelection {
+    <# Pin the picked connections, or unpin them when all of them are pinned already. #>
+    param([Parameter(Mandatory)]$State)
+
+    $ids = @((Get-PSTermTreeSelection -State $State).ProfileIds)
+    if ($ids.Count -eq 0) { return }
+    $all = (@($ids | Where-Object { Test-PSTermPinned -Store $State.Store -Id $_ }).Count -eq $ids.Count)
+    foreach ($id in $ids) { Set-PSTermPinned -Store $State.Store -Id $id -Pinned (-not $all) }
+    Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    Update-PSTermTree -State $State
+}
+
+function Move-PSTermSelectionToFolder {
+    <# Put the picked connections in a folder ('' is the top level). #>
+    param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Path)
+
+    $ids = @((Get-PSTermTreeSelection -State $State).ProfileIds)
+    foreach ($id in $ids) { [void](Move-PSTermProfileToFolder -Store $State.Store -Id $id -Path $Path) }
+    Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    Update-PSTermTree -State $State
+    Set-PSTermStatusMessage -State $State -Message "Moved $($ids.Count) connection$(if ($ids.Count -ne 1) { 's' }) to $(if ($Path) { "'$Path'" } else { 'the top level' })."
+}
+
+function Invoke-PSTermDuplicateSelection {
+    param([Parameter(Mandatory)]$State)
+    $ids = @((Get-PSTermTreeSelection -State $State).ProfileIds)
+    foreach ($id in $ids) { Invoke-PSTermDuplicateProfile -State $State -Id $id -Quiet }
+    Save-PSTermProfiles -Root $State.Root -Store $State.Store
+    Update-PSTermTree -State $State
+    Set-PSTermStatusMessage -State $State -Message "Duplicated $($ids.Count) connection$(if ($ids.Count -ne 1) { 's' }). Set their passwords if they need them."
+}
+
+function Show-PSTermSelectionMenu {
+    <# The right-click menu over several picked rows. #>
+    param([Parameter(Mandatory)]$State, [System.Drawing.Point]$Location)
+
+    $menu = New-PSTermMenu -Theme $State.Theme
+    $picked = Get-PSTermTreeSelection -State $State
+    $ids = @($picked.ProfileIds)
+    $any = ($ids.Count -gt 0)
+    $count = $ids.Count
+
+    $head = $menu.Items.Add((Get-PSTermSelectionText -Selection $picked))
+    $head.Enabled = $false
+    [void]$menu.Items.Add('-')
+    $plural = $(if ($count -ne 1) { 's' } else { '' })
+    [void](Add-PSTermMenuItem $menu "Connect ($count)" { Invoke-PSTermConnectSelection -State $State }.GetNewClosure() "Open the $count connection$plural, each in a tab of its own (Enter)." $any)
+    [void](Add-PSTermMenuItem $menu 'Change settings...' { Invoke-PSTermEditSelection -State $State }.GetNewClosure() 'Change one setting, or several, on all of them at once. Only the settings you tick are touched (F2).' $any)
+    [void](Add-PSTermMenuItem $menu 'Duplicate' { Invoke-PSTermDuplicateSelection -State $State }.GetNewClosure() 'Make a copy of each (without passwords).' $any)
+    $allPinned = $any -and (@($ids | Where-Object { Test-PSTermPinned -Store $State.Store -Id $_ }).Count -eq $count)
+    [void](Add-PSTermMenuItem $menu $(if ($allPinned) { 'Unpin' } else { 'Pin to top' }) { Switch-PSTermPinnedSelection -State $State }.GetNewClosure() 'Keep them in the Pinned list at the top, or take them out of it.' $any)
+
+    $move = $menu.Items.Add('Move to folder')
+    $move.ToolTipText = 'Put all of them in another folder. You can also drag them there.'
+    $move.Enabled = ($any -and $picked.Folders.Count -eq 0)
+    if ($picked.Folders.Count -gt 0) { $move.ToolTipText = 'A folder is picked as well: drag the rows to move them.' }
+    $move.DropDown.Renderer = $menu.Renderer
+    $move.DropDown.BackColor = $State.Theme.Surface
+    $move.DropDown.ForeColor = $State.Theme.Text
+    $top = $move.DropDownItems.Add('(top level)')
+    $top.Add_Click({ Move-PSTermSelectionToFolder -State $State -Path '' }.GetNewClosure())
+    foreach ($path in @(Get-PSTermAllFolderPaths -Store $State.Store)) {
+        $target = $path
+        $entry = $move.DropDownItems.Add($target)
+        $entry.Add_Click({ Move-PSTermSelectionToFolder -State $State -Path $target }.GetNewClosure())
+    }
+
+    $dns = @($ids | ForEach-Object { Get-PSTermProfileById -Store $State.Store -Id $_ } | Where-Object { $_ -and $_.type -in @('SSH', 'Telnet') })
+    [void](Add-PSTermMenuItem $menu 'Check names in DNS...' { Invoke-PSTermDnsCheck -State $State -Profiles $dns }.GetNewClosure() 'Look these connections up in DNS: offers the names DNS gives their addresses, new addresses for names that moved, and lists names DNS does not know.' ($dns.Count -gt 0))
+    [void]$menu.Items.Add('-')
+    [void](Add-PSTermMenuItem $menu 'Export...' { Invoke-PSTermExportSessions -State $State -Scope Selection -Ids $ids }.GetNewClosure() 'Save these connections to a file you can share. Passwords are not included.' $any)
+    [void](Add-PSTermMenuItem $menu 'Select only this one' { $State.Tree.NarrowSelection() }.GetNewClosure() 'Back to the row with the focus (Esc).')
+    $delete = Add-PSTermMenuItem $menu 'Delete...' { Invoke-PSTermDeleteSelection -State $State }.GetNewClosure() 'Delete everything picked, after one question.'
+    $delete.ShortcutKeyDisplayString = 'Del'
+    $menu.Show($Location)
 }
 
 # =============================================================================

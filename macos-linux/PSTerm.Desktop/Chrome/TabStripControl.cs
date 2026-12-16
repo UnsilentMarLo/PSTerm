@@ -56,6 +56,18 @@ public sealed class TabStripControl : Control
     /// <summary>Right-click on a tab (or null for the empty strip), with the point in control coordinates.</summary>
     public event Action<StripItem?, Point>? MenuRequested;
 
+    /// <summary>Whether a tab can be picked up: along the strip it changes places, out of it it is dropped (the split view).</summary>
+    public bool AllowDrag;
+    /// <summary>A tab is being dragged, inside the strip or out of it, with the pointer in this control's coordinates.</summary>
+    public event Action<StripItem, Point>? TabDragMoved;
+    /// <summary>A tab was let go outside the strip, with the pointer in this control's coordinates.</summary>
+    public event Action<StripItem, Point>? TabDropped;
+    /// <summary>A drag is over (after TabDropped if there was one, and also when it was cancelled).</summary>
+    public event Action<StripItem>? TabDragEnded;
+    private StripItem? _pressItem;
+    private Point _pressPoint;
+    private StripItem? _dragItem;
+
     public TabStripControl()
     {
         Height = Math.Round(ChromeTheme.Line * 2);
@@ -116,6 +128,22 @@ public sealed class TabStripControl : Control
         _selected = selected == null ? -1 : _items.IndexOf(selected);
         InvalidateVisual();
         TellReader();
+    }
+
+    /// <summary>
+    /// The tabs on screen together (Shown) are put next to each other, behind the first of them, keeping
+    /// their order, so they read as one group in the row. Tabs that are not in the view keep their places.
+    /// </summary>
+    public void GatherShown()
+    {
+        int first = -1, next = 0;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            if (!_items[i].Shown) continue;
+            if (first < 0) { first = i; next = i + 1; continue; }
+            if (i != next) Move(_items[i], next);
+            next++;
+        }
     }
 
     public void Refresh()
@@ -209,9 +237,29 @@ public sealed class TabStripControl : Control
                 if (_items[i].Bounds.Right < 0 || _items[i].Bounds.Left > clip.Right) continue;
                 DrawTab(ctx, _items[i], i, t);
             }
+            DrawGroups(ctx, t);
         }
         DrawNewTabButton(ctx, t);
         ctx.DrawLine(new Pen(new SolidColorBrush(t.Border), 1), new Point(0, bounds.Height - 0.5), new Point(bounds.Width, bounds.Height - 0.5));
+    }
+
+    /// <summary>Tabs shown together that lie next to each other are framed as one group.</summary>
+    private void DrawGroups(DrawingContext ctx, ChromeTheme t)
+    {
+        int i = 0;
+        while (i < _items.Count)
+        {
+            if (!_items[i].Shown) { i++; continue; }
+            int last = i;
+            while (last + 1 < _items.Count && _items[last + 1].Shown) last++;
+            if (last > i)
+            {
+                var run = new Rect(new Point(_items[i].Bounds.Left + 1.75, 1.75), new Point(_items[last].Bounds.Right - 1.75, Bounds.Height - 3.75));
+                var a = t.Accent;
+                ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(22, a.R, a.G, a.B)), new Pen(new SolidColorBrush(Color.FromArgb(150, a.R, a.G, a.B)), 1.5), run, 6, 6);
+            }
+            i = last + 1;
+        }
     }
 
     private void DrawTab(DrawingContext ctx, StripItem item, int index, ChromeTheme t)
@@ -313,6 +361,8 @@ public sealed class TabStripControl : Control
 
     private int TabAt(Point p)
     {
+        // After a tab changed places the bounds from the last paint are stale.
+        LayoutTabs();
         if (p.X > Bounds.Width - NewTabButtonWidth && !NewTabBounds.Contains(p)) return -1;
         for (int i = 0; i < _items.Count; i++) if (_items[i].Bounds.Contains(p)) return i;
         return -1;
@@ -322,6 +372,27 @@ public sealed class TabStripControl : Control
     {
         base.OnPointerMoved(e);
         var p = e.GetPosition(this);
+        if (_pressItem != null && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            if (_dragItem == null && (Math.Abs(p.X - _pressPoint.X) >= 4 || Math.Abs(p.Y - _pressPoint.Y) >= 4))
+            {
+                _dragItem = _pressItem;
+                ToolTip.SetIsOpen(this, false);
+                ToolTip.SetTip(this, null);
+                e.Pointer.Capture(this);
+            }
+            if (_dragItem != null)
+            {
+                if (new Rect(Bounds.Size).Contains(p))
+                {
+                    // Along the strip: the tab takes the place of the one it is over.
+                    int over = TabAt(p);
+                    if (over >= 0 && over != _items.IndexOf(_dragItem)) Move(_dragItem, over);
+                }
+                TabDragMoved?.Invoke(_dragItem, p);
+                return;
+            }
+        }
         int hover = TabAt(p);
         int close = hover >= 0 && _items[hover].CloseBounds.Contains(p) ? hover : -1;
         bool overNew = NewTabBounds.Contains(p);
@@ -368,8 +439,32 @@ public sealed class TabStripControl : Control
         if (index < 0) return;
         var item = _items[index];
         if ((index == _selected || index == _hover) && item.CloseBounds.Contains(p)) { CloseRequested?.Invoke(item); return; }
+        if (AllowDrag) { _pressItem = item; _pressPoint = p; }
         if (index == _selected) SelectedChanged?.Invoke(item);
         else Select(item);
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        base.OnPointerReleased(e);
+        var dragged = _dragItem;
+        _pressItem = null;
+        _dragItem = null;
+        if (dragged == null) return;
+        e.Pointer.Capture(null);
+        var p = e.GetPosition(this);
+        if (!new Rect(Bounds.Size).Contains(p)) TabDropped?.Invoke(dragged, p);
+        TabDragEnded?.Invoke(dragged);
+    }
+
+    // Another window taking the mouse ends a drag without dropping anything.
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        base.OnPointerCaptureLost(e);
+        _pressItem = null;
+        var dragged = _dragItem;
+        _dragItem = null;
+        if (dragged != null) TabDragEnded?.Invoke(dragged);
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
