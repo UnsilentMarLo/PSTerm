@@ -958,7 +958,8 @@ public sealed class SessionTreeView : Control
                 else if (_selected?.Parent != null) Select(_selected.Parent);
                 break;
             case Key.Enter:
-                if (_selected != null && _picked.Count > 1) Activated?.Invoke(_selected);
+                // Several picked: all of them open, also when the focused row is not one of them.
+                if (_selected != null && _picked.Count > 1) Activated?.Invoke(_picked.Contains(_selected) ? _selected : _picked.First());
                 else if (_selected != null)
                 {
                     if (_selected.Kind is NodeKind.Profile or NodeKind.Port) Activated?.Invoke(_selected);

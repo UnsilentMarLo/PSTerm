@@ -374,7 +374,7 @@ public sealed class MainWindow : Window
             if (_tree.PickedCount > 1) PinSelection();
             else if (_tree.Selected?.Profile is { } p) TogglePin(p);
         };
-        _deleteButton.Click += (_, _) => { if (_tree.Selected is { } n) _ = DeleteNode(n); };
+        _deleteButton.Click += (_, _) => { if (_tree.Selected is { } n) _ = DeletePickedOr(n); };
 
         _treeScroll.Content = _tree;
         _treeScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
@@ -393,7 +393,7 @@ public sealed class MainWindow : Window
             _settings.CollapsedFolders = _collapsed.OrderBy(s => s, StringComparer.Ordinal).ToList();
             _settings.Save();
         };
-        _tree.DeleteRequested += n => _ = DeleteNode(n);
+        _tree.DeleteRequested += n => _ = DeletePickedOr(n);
         _tree.RenameRequested += n => _ = RenameSeparator(n.Value);
         _tree.CanDrag = SessionMoves.CanDrag;
         _tree.DropQuery = (source, target, position) =>
@@ -2347,6 +2347,12 @@ public sealed class MainWindow : Window
         RefreshTree();
         if (Find(_tree.Roots, "f:" + path, true) is { } node) _tree.Select(node);
     }
+
+    /// <summary>
+    /// The Delete key and button: with several picked they are about those (as on Windows), wherever the focus
+    /// is. After a tick on a folder or a separator line the focus is on a row that is not itself picked.
+    /// </summary>
+    private Task DeletePickedOr(SessionNode focused) => _tree.PickedCount > 1 ? DeleteSelection() : DeleteNode(focused);
 
     private async Task DeleteNode(SessionNode node)
     {
