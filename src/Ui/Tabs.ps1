@@ -96,6 +96,7 @@ function Set-PSTermMouseOptions {
 
     if (-not $Settings) { $Settings = Import-PSTermSettings -Root $State.Root }
     $Terminal.CopyOnSelect = [bool]$Settings.copyOnSelect
+    $Terminal.KeepReadable = (-not $Settings.PSObject.Properties['keepReadable']) -or [bool]$Settings.keepReadable
     $Terminal.ShowLineTimes = [bool]$Settings.showLineTimes
     $action = [PSTerm.Render.RightClickAction]::CopyOrPaste
     if (-not [Enum]::TryParse([string]$Settings.rightClick, $true, [ref]$action)) { $action = [PSTerm.Render.RightClickAction]::CopyOrPaste }

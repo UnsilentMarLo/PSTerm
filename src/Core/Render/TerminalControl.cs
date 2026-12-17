@@ -225,6 +225,13 @@ namespace PSTerm.Render
         private bool _selecting;
         private bool _hasSelection;
         private bool _rectangularSelection;
+        // How the selection grows while the button is held: 0 by character, 1 by word (after a double click),
+        // 2 by line (after a triple click). The range the click picked stays selected whichever way the pointer goes.
+        private int _selMode;
+        private long _modeStartKey, _modeEndKey;
+        private int _modeStartCol, _modeEndCol;
+        private int _lastDoubleTick;
+        private Point _lastDoublePoint;
         // The selection's rows are "keys": a buffer row plus the number of lines the buffer has dropped from the
         // top so far. A row's key stays the same while the buffer scrolls and evicts old lines (a plain row
         // index would move by one for every line that scrolls off, and the selection with it).
@@ -234,6 +241,12 @@ namespace PSTerm.Render
         // ---- cursor ---------------------------------------------------------
         private bool _cursorOn = true;
         private int _paintedCursorRow = -1;
+        // The rows the last paint drew into the back buffer (-1 when none): a paint can draw more than
+        // the window asked it to show, and those rows then have to be asked for again.
+        private int _renderedFirst = -1;
+        private int _renderedLast = -1;
+        private bool _renderedPartial;
+        private bool _askedAgain;
         private readonly Timer _blinkTimer;
         private bool _hostFocused;
 
@@ -1201,6 +1214,26 @@ namespace PSTerm.Render
                 try { Gdi.BitBlt(dest, clip.X, clip.Y, clip.Width, clip.Height, _backDc, clip.X + _hOffset, clip.Y, Gdi.SRCCOPY); }
                 finally { e.Graphics.ReleaseHdc(dest); }
             }
+
+            // Output can arrive between the moment the changed rows were worked out and this paint. The
+            // paint draws those rows too and clears their damage, but only the window part that was asked
+            // for is copied out: the rest stayed as it was, an empty-looking stretch of the screen until
+            // something (a selection, a resize) forced everything to be copied again. Ask for it now.
+            // A full paint was asked for as a whole, so only a paint of changed rows can have drawn more
+            // than it was asked for. Only the rows count (a scroll bar always takes a strip out of the
+            // clip), and one such request at a time, so this can never turn into a loop.
+            bool again = false;
+            if (_renderedPartial && _renderedFirst >= 0 && !_askedAgain)
+            {
+                int top = _renderedFirst * _cellHeight;
+                int bottom = Math.Min(height, (_renderedLast + 1) * _cellHeight);
+                if (bottom > top && (clip.Height <= 0 || top < clip.Top || bottom > clip.Bottom))
+                {
+                    Invalidate(new Rectangle(0, top, width, bottom - top));
+                    again = true;
+                }
+            }
+            _askedAgain = again;
         }
 
         private void RenderScreen(Graphics g, bool full)
@@ -1229,9 +1262,14 @@ namespace PSTerm.Render
                     screen.MarkDirty(_paintedCursorRow);
                 screen.MarkDirty(_term.CursorY);
 
+                _renderedFirst = -1;
+                _renderedLast = -1;
+                _renderedPartial = !full && _scrollOffset == 0;
                 for (int row = 0; row < rows; row++)
                 {
                     if (!full && !screen.IsDirty(row) && _scrollOffset == 0) continue;
+                    if (_renderedFirst < 0) _renderedFirst = row;
+                    _renderedLast = row;
 
                     int abs = topAbs + row;
                     Line line = (abs >= 0 && abs < screen.TotalLines)
@@ -1580,6 +1618,14 @@ namespace PSTerm.Render
                 if (!rule.Fore.IsEmpty) fore = rule.Fore;
                 if (!rule.Back.IsEmpty) back = rule.Back;
             }
+
+            // A device can ask for text in a colour the terminal's own background swallows (black on a dark
+            // terminal, the ANSI white of a light scheme on a light one). Only text on that background is
+            // moved: when the device sets the background too, it chose the pair, and spaces, box and block
+            // characters and text a program hid with SGR 8 take their colours as sent.
+            if (KeepReadable && (cell.Flags & CellFlags.Invisible) == 0 && cell.Ch > ' ' && !BoxDrawing.IsBoxDrawing(cell.Ch) &&
+                back.ToArgb() == _palette.Background.ToArgb())
+                fore = TerminalPalette.Readable(fore, back);
 
             if (_rowSpans != null)
             {
@@ -2080,6 +2126,7 @@ namespace PSTerm.Render
             if (e.Button == MouseButtons.Left)
             {
                 _selecting = true;
+                _selMode = 0;
                 _rectangularSelection = (Control.ModifierKeys & System.Windows.Forms.Keys.Alt) != 0;
                 _selAnchorKey = KeyForScreenRow(row);
                 _selAnchorCol = col;
@@ -2087,6 +2134,17 @@ namespace PSTerm.Render
                 _selEndCol = col;
                 _hasSelection = false;
                 InvalidateAll();
+
+                // A third click soon after a double click, on the same spot, picks the whole line. Windows
+                // reports a double click but no triple click, so it is timed here.
+                if (e.Clicks == 1 && _lastDoubleTick != 0 && !_rectangularSelection &&
+                    unchecked(Environment.TickCount - _lastDoubleTick) <= SystemInformation.DoubleClickTime &&
+                    Math.Abs(e.X - _lastDoublePoint.X) <= SystemInformation.DoubleClickSize.Width &&
+                    Math.Abs(e.Y - _lastDoublePoint.Y) <= SystemInformation.DoubleClickSize.Height)
+                {
+                    _lastDoubleTick = 0;
+                    SelectRangeAt(2, AbsRowFor(row), col);
+                }
             }
         }
 
@@ -2116,6 +2174,13 @@ namespace PSTerm.Render
             if (e.Y < 0) ScrollLines(1);
             else if (e.Y > ClientSize.Height) ScrollLines(-1);
 
+            if (_selMode != 0)
+            {
+                ExtendSelection(AbsRowFor(row), col);
+                InvalidateAll();
+                return;
+            }
+
             _selEndKey = KeyForScreenRow(row);
             _selEndCol = col;
             _hasSelection = (_selEndKey != _selAnchorKey || _selEndCol != _selAnchorCol);
@@ -2143,6 +2208,7 @@ namespace PSTerm.Render
             if (_selecting)
             {
                 _selecting = false;
+                _selMode = 0;
                 // Copy-on-select: the behaviour PuTTY and xterm users expect. The
                 // clipboard is only touched when a real span was dragged.
                 if (_hasSelection && CopyOnSelect) CopySelection();
@@ -2154,10 +2220,26 @@ namespace PSTerm.Render
             base.OnMouseDoubleClick(e);
             if (e.Button != MouseButtons.Left) return;
 
+            // A program that has taken the mouse gets the clicks; Shift keeps the selection local.
+            bool mouseReported;
+            lock (_sync) { mouseReported = _term.Mouse != MouseMode.Off; }
+            if (mouseReported && (Control.ModifierKeys & System.Windows.Forms.Keys.Shift) == 0) return;
+
             int col, row;
             TryHitTest(e.Location, out col, out row);
             SelectWordAt(AbsRowFor(row), col);
+            _lastDoubleTick = Environment.TickCount;
+            if (_lastDoubleTick == 0) _lastDoubleTick = 1;
+            _lastDoublePoint = e.Location;
         }
+
+        /// <summary>Move text whose colour is too close to its background away from it, so it can be read.</summary>
+        public bool KeepReadable
+        {
+            get { return _keepReadable; }
+            set { if (_keepReadable == value) return; _keepReadable = value; InvalidateAll(); }
+        }
+        private bool _keepReadable = true;
 
         /// <summary>Copy text to the clipboard as soon as a selection is made.</summary>
         public bool CopyOnSelect = true;
@@ -2280,26 +2362,89 @@ namespace PSTerm.Render
 
         private void SelectWordAt(int abs, int col)
         {
+            SelectRangeAt(1, abs, col);
+        }
+
+        /// <summary>
+        /// The text a double click (mode 1, a word) or a triple click (mode 2, a line, with the rows it wraps over)
+        /// takes at a position, as absolute rows and columns; the end is exclusive. False when there is nothing there.
+        /// Call with _sync held.
+        /// </summary>
+        private bool RangeFor(int mode, int abs, int col, out int startAbs, out int startCol, out int endAbs, out int endCol)
+        {
+            startAbs = endAbs = abs; startCol = endCol = 0;
+            ScreenBuffer screen = _term.Screen;
+            if (abs < 0 || abs >= screen.TotalLines) return false;
+
+            if (mode == 2)
+            {
+                // A line the device wrapped is one line: the rows it runs over are taken together, within reason.
+                int first = abs, last = abs;
+                while (first > 0 && abs - first < 2000 && screen.GetAbsolute(first - 1).Wrapped) first--;
+                while (last < screen.TotalLines - 1 && last - abs < 2000 && screen.GetAbsolute(last).Wrapped) last++;
+                startAbs = first; startCol = 0;
+                endAbs = last; endCol = screen.GetAbsolute(last).TrimmedLength();
+                return endAbs > startAbs || endCol > 0;
+            }
+
+            Line line = screen.GetAbsolute(abs);
+            if (col < 0 || col >= line.Cells.Length) return false;
+            if (!IsWordChar(line.Cells[col].Ch))
+            {
+                // Over a space or a bracket: just that cell, which is where a drag then goes on from.
+                startCol = col; endCol = col + 1;
+                return false;
+            }
+
+            int start = col, end = col;
+            while (start > 0 && IsWordChar(line.Cells[start - 1].Ch)) start--;
+            while (end + 1 < line.Cells.Length && IsWordChar(line.Cells[end + 1].Ch)) end++;
+            startCol = start; endCol = end + 1;
+            return true;
+        }
+
+        private void SelectRangeAt(int mode, int abs, int col)
+        {
             lock (_sync)
             {
-                ScreenBuffer screen = _term.Screen;
-                if (abs < 0 || abs >= screen.TotalLines) return;
-                Line line = screen.GetAbsolute(abs);
-                if (col < 0 || col >= line.Cells.Length) return;
-                if (!IsWordChar(line.Cells[col].Ch)) return;
-
-                int start = col, end = col;
-                while (start > 0 && IsWordChar(line.Cells[start - 1].Ch)) start--;
-                while (end + 1 < line.Cells.Length && IsWordChar(line.Cells[end + 1].Ch)) end++;
+                int sa, sc, ea, ec;
+                if (!RangeFor(mode, abs, col, out sa, out sc, out ea, out ec)) return;
 
                 long evicted = EvictedLines();
-                _selAnchorKey = abs + evicted; _selAnchorCol = start;
-                _selEndKey = abs + evicted; _selEndCol = end + 1;
+                _selAnchorKey = sa + evicted; _selAnchorCol = sc;
+                _selEndKey = ea + evicted; _selEndCol = ec;
+                _modeStartKey = _selAnchorKey; _modeStartCol = sc;
+                _modeEndKey = _selEndKey; _modeEndCol = ec;
+                _selMode = mode;
                 _rectangularSelection = false;
                 _hasSelection = true;
             }
             if (CopyOnSelect) CopySelection();
             InvalidateAll();
+        }
+
+        /// <summary>The pointer moved with the button down after a double or triple click: the word or line under it joins in.</summary>
+        private void ExtendSelection(int abs, int col)
+        {
+            lock (_sync)
+            {
+                int sa, sc, ea, ec;
+                RangeFor(_selMode, abs, col, out sa, out sc, out ea, out ec);
+                long evicted = EvictedLines();
+                long pointerStart = sa + evicted, pointerEnd = ea + evicted;
+                bool before = pointerStart < _modeStartKey || (pointerStart == _modeStartKey && sc < _modeStartCol);
+                if (before)
+                {
+                    _selAnchorKey = _modeEndKey; _selAnchorCol = _modeEndCol;
+                    _selEndKey = pointerStart; _selEndCol = sc;
+                }
+                else
+                {
+                    _selAnchorKey = _modeStartKey; _selAnchorCol = _modeStartCol;
+                    _selEndKey = pointerEnd; _selEndCol = ec;
+                }
+                _hasSelection = true;
+            }
         }
 
         private bool IsSelected(int abs, int col)

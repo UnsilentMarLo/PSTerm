@@ -374,6 +374,8 @@ function New-PSTermDefaultSettings {
         fontSize         = 10.5
         scrollback       = 10000
         copyOnSelect     = $true
+        # Text a device sends in a colour the background swallows (black on a dark terminal) is lightened or darkened.
+        keepReadable     = $true
         # A right click in the terminal: CopyOrPaste, CopyAndPaste, Paste or Menu.
         rightClick       = 'CopyOrPaste'
         # Columns of a terminal whose connection and folders set none: 'Fit' (the window), or a number.

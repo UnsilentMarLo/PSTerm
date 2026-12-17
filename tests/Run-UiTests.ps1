@@ -1482,6 +1482,107 @@ try {
         }
         finally { $frm.Close(); $frm.Dispose() }
     }
+    Test-Case 'a double click picks a word, a triple click the whole line, and dragging after either goes on by words or lines' {
+        $term = New-Object PSTerm.Render.TerminalControl
+        $frm = New-Object System.Windows.Forms.Form; $frm.ClientSize = New-Object System.Drawing.Size(900, 400); $frm.Controls.Add($term); $term.Dock = 'Fill'; $frm.Show(); Pump 300
+        try {
+            $term.CopyOnSelect = $false
+            $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+            $type = $term.GetType()
+            $cw = $type.GetField('_cellWidth', $flags).GetValue($term); $chh = $type.GetField('_cellHeight', $flags).GetValue($term)
+            $esc = [string][char]27
+            $term.Feed("${esc}[2J${esc}[Hsw1# show version now`r`nsecond row here`r`nthird`r`n"); Pump 150
+            $at = { param($col, $row) New-Object System.Drawing.Point(([int]($col * $cw + $cw / 2)), ([int]($row * $chh + $chh / 2))) }
+            $mouse = {
+                param($name, $point, [int]$clicks = 1, $button = [System.Windows.Forms.MouseButtons]::Left)
+                $args2 = [System.Windows.Forms.MouseEventArgs]::new($button, $clicks, $point.X, $point.Y, 0)
+                $type.GetMethod($name, $flags).Invoke($term, @($args2)) | Out-Null
+                Pump 30
+            }
+            $tick = $type.GetField('_lastDoubleTick', $flags)
+
+            # Double click on "show": the word and nothing else.
+            $p = & $at 7 0
+            & $mouse 'OnMouseDown' $p 2; & $mouse 'OnMouseDoubleClick' $p 2; & $mouse 'OnMouseUp' $p 2
+            Assert-Equal 'show' $term.GetSelectedText() 'a double click did not pick the word'
+
+            # The third click, at once and on the same spot, picks the line (not the spaces after it).
+            & $mouse 'OnMouseDown' $p 1; & $mouse 'OnMouseUp' $p 1
+            Assert-Equal 'sw1# show version now' $term.GetSelectedText() 'a triple click did not pick the line'
+
+            # A single click later only places the cursor: nothing stays selected.
+            $tick.SetValue($term, 0)
+            & $mouse 'OnMouseDown' $p 1; & $mouse 'OnMouseUp' $p 1
+            Assert-Equal '' $term.GetSelectedText() 'a click after the triple click kept a selection'
+
+            # Double click, hold and drag to the next word: both words are picked, not half of the second.
+            & $mouse 'OnMouseDown' $p 2; & $mouse 'OnMouseDoubleClick' $p 2
+            & $mouse 'OnMouseMove' (& $at 12 0)
+            Assert-Equal 'show version' $term.GetSelectedText() 'dragging after a double click did not go on by words'
+            & $mouse 'OnMouseMove' (& $at 3 0)
+            Assert-Equal 'sw1# show' $term.GetSelectedText() 'dragging back did not keep the first word'
+            & $mouse 'OnMouseUp' $p 2
+
+            # Triple click, drag down: whole lines.
+            $tick.SetValue($term, [Environment]::TickCount)
+            $type.GetField('_lastDoublePoint', $flags).SetValue($term, $p)
+            & $mouse 'OnMouseDown' $p 1
+            & $mouse 'OnMouseMove' (& $at 2 1)
+            Assert-Equal "sw1# show version now`r`nsecond row here" $term.GetSelectedText() 'dragging after a triple click did not go on by lines'
+            & $mouse 'OnMouseUp' $p 1
+
+            # A plain drag still selects by character, and a program that has the mouse is not given a selection.
+            $tick.SetValue($term, 0)
+            & $mouse 'OnMouseDown' (& $at 0 0); & $mouse 'OnMouseMove' (& $at 3 0); & $mouse 'OnMouseUp' (& $at 3 0)
+            Assert-Equal 'sw1' $term.GetSelectedText() 'a plain drag changed'
+            $term.ClearSelection()
+            $term.Feed("${esc}[?1000h"); Pump 50
+            & $mouse 'OnMouseDoubleClick' $p 2
+            Assert-Equal '' $term.GetSelectedText() 'a double click selected text in a program that has taken the mouse'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+    Test-Case 'text in a colour the background swallows is moved away from it; other colours, spaces and hidden text are left alone' {
+        $dark = New-Object PSTerm.Render.TerminalPalette
+        $black = $dark[0]
+        $moved = [PSTerm.Render.TerminalPalette]::Readable($black, $dark.Background)
+        Assert-True ([Math]::Abs([PSTerm.Render.TerminalPalette]::Luminance($moved) - [PSTerm.Render.TerminalPalette]::Luminance($dark.Background)) -ge [PSTerm.Render.TerminalPalette]::ReadableDifference) 'black on the dark background is still not readable'
+        Assert-True ($moved.R -ge $black.R) 'the text was not lightened on a dark background'
+        Assert-Equal $dark[1] ([PSTerm.Render.TerminalPalette]::Readable($dark[1], $dark.Background)) 'a colour that reads well was changed'
+        $light = New-Object PSTerm.Render.TerminalPalette; $light.LoadDefaultLight()
+        $paler = [PSTerm.Render.TerminalPalette]::Readable($light[0], $light.Background)
+        Assert-True ($paler.R -lt $light[0].R) 'white on the light background was not darkened'
+        # A slightly tinted text keeps its tint: dark blue on a dark background becomes a lighter blue, not grey.
+        $blue = [PSTerm.Render.TerminalPalette]::Readable([System.Drawing.Color]::FromArgb(0, 0, 90), $dark.Background)
+        Assert-True ($blue.B -gt $blue.R -and $blue.B -gt $blue.G) 'the hue was lost'
+
+        $term = New-Object PSTerm.Render.TerminalControl
+        $frm = New-Object System.Windows.Forms.Form; $frm.Controls.Add($term); $frm.Show(); Pump 200
+        try {
+            $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+            $esc = [string][char]27
+            $term.Feed("${esc}[2J${esc}[H${esc}[30mhidden${esc}[0m ${esc}[31mred${esc}[0m ${esc}[8mgone${esc}[0m ${esc}[30m${esc}[40m#${esc}[0m"); Pump 150
+            $t = $term.Terminal
+            $line = $t.Screen.GetAbsolute($t.Screen.HistoryCount)
+            $resolve = $term.GetType().GetMethod('ResolveAt', $flags)
+            $colours = {
+                param($col)
+                $a = [object[]]@($line, [int]$t.Screen.HistoryCount, [int]$col, $false, $null, $null)
+                $resolve.Invoke($term, $a) | Out-Null
+                @{ fore = $a[4]; back = $a[5] }
+            }
+            $one = & $colours 0
+            Assert-True ([Math]::Abs([PSTerm.Render.TerminalPalette]::Luminance($one.fore) - [PSTerm.Render.TerminalPalette]::Luminance($one.back)) -ge [PSTerm.Render.TerminalPalette]::ReadableDifference) 'black text was painted in a colour the background swallows'
+            Assert-Equal $term.Palette[1] (& $colours 7).fore 'red text was changed'
+            $gone = & $colours 11
+            Assert-Equal $gone.back $gone.fore 'text hidden with SGR 8 was made visible'
+            $block = & $colours 16
+            Assert-Equal $term.Palette[0] $block.fore 'a character drawn black on black was changed'
+            $term.KeepReadable = $false
+            Assert-Equal $term.Palette[0] (& $colours 0).fore 'with the option off the colour was still changed'
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
     Test-Case 'a highlighted word is painted in its colour, and the text, selection and copy are untouched' {
         $term = New-Object PSTerm.Render.TerminalControl
         $term.SetFont((New-Object System.Drawing.Font('Consolas', 14)))
@@ -1791,6 +1892,39 @@ try {
             for ($y = $cy * $ch; $y -lt ($cy + 1) * $ch; $y++) { if ($cx -gt 0) { $c = $bmp.GetPixel($cx * $cw - 1, $y); if ($c.ToArgb() -ne $bg.ToArgb() -and $y -ge $cy * $ch) { $bad++ } } }
             $bmp.Dispose()
             Assert-True ($bad -eq 0) "$bad pixels outside the cursor cell were painted"
+        }
+        finally { $frm.Close(); $frm.Dispose() }
+    }
+
+    Test-Case 'output that arrives between working out the changed rows and the paint still reaches the screen' {
+        # The paint drew every changed row into its buffer and cleared them, but copied out only the part of the
+        # window it had been asked for: the other rows stayed empty on screen until something forced a full copy.
+        if (-not ('PsTermUpdateRect' -as [type])) {
+            Add-Type -Namespace '' -Name PsTermUpdateRect -MemberDefinition @'
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] public struct UpdateBox { public int Left, Top, Right, Bottom; }
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool GetUpdateRect(System.IntPtr hWnd, out UpdateBox rect, bool erase);
+'@
+        }
+        $term = New-Object PSTerm.Render.TerminalControl
+        $term.SetFont((New-Object System.Drawing.Font('Consolas', 12)))
+        $frm = New-Object System.Windows.Forms.Form; $frm.ClientSize = New-Object System.Drawing.Size(600, 300); $frm.Controls.Add($term); $term.Dock = 'Fill'
+        $frm.Show(); Pump 400
+        try {
+            $term.Feed("$([char]27)[2J$([char]27)[H"); Pump 600
+            $ch = $term.CellHeight
+            $r = New-Object PsTermUpdateRect+UpdateBox
+            [PsTermUpdateRect]::GetUpdateRect($term.Handle, [ref]$r, $false) | Out-Null
+            Assert-True ($r.Right -le $r.Left) 'something was still waiting to be painted before the test began'
+            $term.Feed('a')                                                  # row 0 changes and is asked for ...
+            $term.Feed("$([char]27)[10;1HYYYYYYYYYYYYYYYYYYYY")              # ... then row 9 changes before the paint
+            $bmp = New-Object System.Drawing.Bitmap($term.ClientSize.Width, $term.ClientSize.Height)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $ask = New-Object System.Drawing.Rectangle(0, 0, $term.ClientSize.Width, $ch)
+            [System.Windows.Forms.PaintEventArgs]$pe = New-Object System.Windows.Forms.PaintEventArgs($g, $ask)
+            [PSTerm.Render.TerminalControl].GetMethod('OnPaint', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($term, [object[]]@(,$pe)) | Out-Null
+            $g.Dispose(); $bmp.Dispose()
+            [PsTermUpdateRect]::GetUpdateRect($term.Handle, [ref]$r, $false) | Out-Null
+            Assert-True ($r.Right -gt $r.Left -and $r.Top -le 9 * $ch -and $r.Bottom -ge 10 * $ch) "row 10 was drawn but never asked for again (waiting area: $($r.Left),$($r.Top),$($r.Right),$($r.Bottom))"
         }
         finally { $frm.Close(); $frm.Dispose() }
     }
