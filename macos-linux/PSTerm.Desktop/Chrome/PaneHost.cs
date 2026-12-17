@@ -529,7 +529,8 @@ public sealed class PaneHost : Panel
             MaxTextWidth = Math.Max(10, content.Width - 32),
             TextAlignment = TextAlignment.Center,
         };
-        ctx.DrawText(text, new Point(content.X + 16, content.Y + (content.Height - text.Height) / 2));
+        // Clipped, as on Windows: in a small pane the words would run over the panes around it.
+        using (ctx.PushClip(content)) ctx.DrawText(text, new Point(content.X + 16, content.Y + (content.Height - text.Height) / 2));
     }
 
     private void DrawHeader(DrawingContext ctx, Rect header, PaneNode leaf, int index, ChromeTheme t)
