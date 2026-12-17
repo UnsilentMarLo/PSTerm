@@ -55,6 +55,11 @@ public sealed class TerminalView : Control, ITerminalSink
     private int SelStartAbs { get => (int)Math.Max(int.MinValue, _selStartKey - EvictedLines()); set => _selStartKey = value + EvictedLines(); }
     private int SelEndAbs { get => (int)Math.Max(int.MinValue, _selEndKey - EvictedLines()); set => _selEndKey = value + EvictedLines(); }
     private int _clickCount;
+    // How the selection grows while the button is held: 0 by character, 1 by word (after a double click), 2 by line
+    // (after a triple click). The word or line the click picked stays selected whichever way the pointer goes.
+    private int _selMode;
+    private long _modeStartKey, _modeEndKey;
+    private int _modeStartCol, _modeEndCol;
 
     private int _renderQueued;
     private bool _focused;
@@ -148,6 +153,23 @@ public sealed class TerminalView : Control, ITerminalSink
             if (!rule.Fore.IsEmpty) fore = rule.Fore;
             if (!rule.Back.IsEmpty) back = rule.Back;
         }
+
+        // A device can ask for text in a colour the terminal's own background swallows (black on a dark terminal, the
+        // ANSI white of a light scheme on a light one). Only text on that background is moved: when the device sets the
+        // background too, it chose the pair, and spaces, box and block characters and text hidden with SGR 8 keep
+        // their colours as sent.
+        if (_keepReadable && (cell.Flags & CellFlags.Invisible) == 0 && cell.Ch > ' ' && !(cell.Ch >= '\u2500' && cell.Ch <= '\u259F')
+            && back.ToArgb() == _palette.Background.ToArgb())
+            fore = TerminalPalette.Readable(fore, back);
+    }
+
+    private bool _keepReadable = true;
+
+    /// <summary>Move text whose colour is too close to the terminal's background away from it, so it can be read.</summary>
+    public bool KeepReadable
+    {
+        get => _keepReadable;
+        set { if (_keepReadable == value) return; _keepReadable = value; InvalidateVisual(); }
     }
     public int Columns { get { lock (_sync) return _term.Cols; } }
     public int Rows { get { lock (_sync) return _term.Rows; } }
@@ -667,24 +689,79 @@ public sealed class TerminalView : Control, ITerminalSink
         }
     }
 
-    private void SelectWordAt(int abs, int col)
+    private static bool IsWordChar(char ch) => char.IsLetterOrDigit(ch) || "-_.:/@%+~#".IndexOf(ch) >= 0;
+
+    /// <summary>
+    /// What a double click (mode 1, a word) or a triple click (mode 2, a line, with the rows it wraps over) takes at a
+    /// position, as absolute rows and columns; the end column is exclusive. Over a space or a bracket a word click takes
+    /// just that cell. False when there is nothing to take (an empty line). Call with _sync held.
+    /// </summary>
+    private bool RangeFor(int mode, int abs, int col, out int startAbs, out int startCol, out int endAbs, out int endCol)
+    {
+        startAbs = endAbs = abs; startCol = endCol = 0;
+        var screen = _term.Screen;
+        if (abs < 0 || abs >= screen.TotalLines) return false;
+
+        if (mode == 2)
+        {
+            // A line the device wrapped is one line: the rows it runs over are taken together, within reason.
+            int first = abs, last = abs;
+            while (first > 0 && abs - first < 2000 && screen.GetAbsolute(first - 1).Wrapped) first--;
+            while (last < screen.TotalLines - 1 && last - abs < 2000 && screen.GetAbsolute(last).Wrapped) last++;
+            startAbs = first; startCol = 0;
+            endAbs = last; endCol = screen.GetAbsolute(last).TrimmedLength();
+            return endAbs > startAbs || endCol > 0;
+        }
+
+        Cell[] cells = screen.GetAbsolute(abs).Cells;
+        if (col >= cells.Length) col = cells.Length - 1;
+        if (col < 0) return false;
+        if (!IsWordChar(cells[col].Ch)) { startCol = col; endCol = col + 1; return true; }
+        int s = col, e = col;
+        while (s > 0 && IsWordChar(cells[s - 1].Ch)) s--;
+        while (e < cells.Length - 1 && IsWordChar(cells[e + 1].Ch)) e++;
+        startCol = s; endCol = e + 1;
+        return true;
+    }
+
+    /// <summary>Select the word (mode 1) or line (mode 2) at a position and go on by words or lines while the button is held.</summary>
+    private bool SelectRangeAt(int mode, int abs, int col)
     {
         lock (_sync)
         {
-            Line line = _term.Screen.GetAbsolute(abs);
-            Cell[] cells = line.Cells;
-            if (col >= cells.Length) col = cells.Length - 1;
-            if (col < 0) return;
-            static bool IsWord(char ch) => char.IsLetterOrDigit(ch) || "-_.:/@%+~#".IndexOf(ch) >= 0;
-            if (!IsWord(cells[col].Ch)) { _selStartCol = col; _selEndCol = col + 1; }
+            if (!RangeFor(mode, abs, col, out int sa, out int sc, out int ea, out int ec)) return false;
+            SelStartAbs = sa; _selStartCol = sc;
+            SelEndAbs = ea; _selEndCol = ec;
+            _modeStartKey = _selStartKey; _modeStartCol = sc;
+            _modeEndKey = _selEndKey; _modeEndCol = ec;
+            _selMode = mode;
+            _rectangular = false;
+            _hasSelection = true;
+            return true;
+        }
+    }
+
+    private void SelectWordAt(int abs, int col) => SelectRangeAt(1, abs, col);
+
+    /// <summary>The pointer moved with the button down after a double or triple click: the word or line under it joins in.</summary>
+    private void ExtendSelection(int abs, int col)
+    {
+        lock (_sync)
+        {
+            RangeFor(_selMode, abs, Math.Min(col, _term.Cols - 1), out int sa, out int sc, out int ea, out int ec);
+            long evicted = EvictedLines();
+            long pointerStart = sa + evicted, pointerEnd = ea + evicted;
+            bool before = pointerStart < _modeStartKey || (pointerStart == _modeStartKey && sc < _modeStartCol);
+            if (before)
+            {
+                _selStartKey = _modeEndKey; _selStartCol = _modeEndCol;
+                _selEndKey = pointerStart; _selEndCol = sc;
+            }
             else
             {
-                int s = col, e = col;
-                while (s > 0 && IsWord(cells[s - 1].Ch)) s--;
-                while (e < cells.Length - 1 && IsWord(cells[e + 1].Ch)) e++;
-                _selStartCol = s; _selEndCol = e + 1;
+                _selStartKey = _modeStartKey; _selStartCol = _modeStartCol;
+                _selEndKey = pointerEnd; _selEndCol = ec;
             }
-            SelStartAbs = SelEndAbs = abs;
             _hasSelection = true;
         }
     }
@@ -749,23 +826,17 @@ public sealed class TerminalView : Control, ITerminalSink
 
         _clickCount = e.ClickCount;
         var (abs, col) = HitTest(p, _clickCount == 1);
-        if (_clickCount == 2)
+        _selMode = 0;
+        // A double click takes the word, a triple click the whole line (the rows a device wrapped are one line);
+        // holding the button and dragging goes on by words or lines.
+        if (_clickCount >= 2 && SelectRangeAt(_clickCount == 2 ? 1 : 2, abs, _clickCount == 2 ? HitTest(p, false).col : 0))
         {
-            SelectWordAt(abs, HitTest(p, false).col);
-            _selecting = false;
-        }
-        else if (_clickCount >= 3)
-        {
-            _rectangular = false;
-            SelStartAbs = SelEndAbs = abs;
-            _selStartCol = 0;
-            _selEndCol = Columns;
-            _hasSelection = true;
-            _selecting = false;
+            _selecting = true;
+            e.Pointer.Capture(this);
         }
         else
         {
-            _rectangular = (e.KeyModifiers & KeyModifiers.Alt) != 0;
+            _rectangular = _clickCount == 1 && (e.KeyModifiers & KeyModifiers.Alt) != 0;
             SelStartAbs = SelEndAbs = abs;
             _selStartCol = _selEndCol = col;
             _hasSelection = false;
@@ -797,6 +868,13 @@ public sealed class TerminalView : Control, ITerminalSink
         if (p.Y < 0) ScrollLines(1);
         else if (p.Y > Bounds.Height) ScrollLines(-1);
 
+        if (_selMode != 0)
+        {
+            ExtendSelection(abs, HitTest(p, false).col);
+            InvalidateVisual();
+            return;
+        }
+
         SelEndAbs = abs;
         _selEndCol = col;
         _hasSelection = SelEndAbs != SelStartAbs || _selEndCol != _selStartCol;
@@ -817,6 +895,7 @@ public sealed class TerminalView : Control, ITerminalSink
         if (_selecting)
         {
             _selecting = false;
+            _selMode = 0;
             e.Pointer.Capture(null);
             if (CopyOnSelect && _hasSelection) CopySelection();
         }

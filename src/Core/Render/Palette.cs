@@ -200,6 +200,28 @@ namespace PSTerm.Render
                 (int)(a.B * w + b.B * iw));
         }
 
+        /// <summary>How far apart in luminance (0 to 1) text and its background have to be to count as readable.</summary>
+        public const double ReadableDifference = 0.15;
+
+        /// <summary>
+        /// Text that is nearly the colour of its background - black text from a device on a dark terminal, a
+        /// pale grey on a light one - is moved away from the background: lightened on a dark one, darkened on a
+        /// light one, a step at a time so that its hue stays. Text that can be read is returned as it is.
+        /// </summary>
+        public static Color Readable(Color fore, Color back)
+        {
+            double lb = Luminance(back);
+            if (Math.Abs(Luminance(fore) - lb) >= ReadableDifference) return fore;
+
+            Color target = lb < 0.5 ? Color.White : Color.Black;
+            for (int step = 1; step <= 10; step++)
+            {
+                Color c = Blend(target, fore, step / 10.0);
+                if (Math.Abs(Luminance(c) - lb) >= ReadableDifference + 0.05) return c;
+            }
+            return target;
+        }
+
         /// <summary>Relative luminance, used to pick readable overlay colours.</summary>
         public static double Luminance(Color c)
         {

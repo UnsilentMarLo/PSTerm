@@ -107,6 +107,7 @@ public sealed class SettingsWindow : Window
     };
     private readonly ComboBox _rightClick;
     private readonly CheckBox _copySelect = new() { Content = "Copy text as soon as it is selected" };
+    private readonly CheckBox _keepReadable = new() { Content = "Keep text readable on the background" };
     private readonly ComboBox _fontSize;
     private readonly ComboBox _columns;
     private readonly CheckBox _meta = new() { Content = "Use " + Platform.AltKeyName + " as Meta key" };
@@ -235,6 +236,8 @@ public sealed class SettingsWindow : Window
         Field(terminal, "Right click", _rightClick, "Show a menu: Copy, Paste, Select all and more. Copy the selection, or paste: as in Windows Terminal. Copy the selection and paste it in: as in PuTTY. Paste: always paste. Ctrl+click is a right click on the Mac.");
         _copySelect.IsChecked = settings.CopyOnSelect;
         Field(terminal, "", _copySelect, "Puts the selected text on the clipboard when you let go of the mouse button.");
+        _keepReadable.IsChecked = settings.KeepReadable;
+        Field(terminal, "", _keepReadable, "A device can send text in a colour that is almost the background, black on a dark terminal for example, so lines seem to be missing until you select them. With this on, such text is lightened or darkened until it can be read. Colours that already read well are not touched.");
         _fontSize = Pick(new[] { "10", "11", "12", "13", "14", "15", "16", "18", "20", "24" }, settings.FontSize.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture), editable: true);
         Field(terminal, "Text size", _fontSize, "The size of the terminal text. " + (Platform.IsMac ? "Cmd" : "Ctrl") + " with plus and minus changes it too.");
         _columns = Pick(new[] { "Fit the window", "80", "132", "160", "200", "250" }, settings.TerminalColumns == "Fit" ? "Fit the window" : settings.TerminalColumns, editable: true);
@@ -544,6 +547,7 @@ public sealed class SettingsWindow : Window
         s.PacePasteLines = BlockLines[Math.Max(0, _paceLines.SelectedIndex)];
         s.RightClick = Clicks[Math.Max(0, _rightClick.SelectedIndex)].Key;
         s.CopyOnSelect = _copySelect.IsChecked == true;
+        s.KeepReadable = _keepReadable.IsChecked == true;
         s.FontSize = double.Parse(Value(_fontSize), System.Globalization.CultureInfo.InvariantCulture);
         s.OptionIsMeta = _meta.IsChecked == true;
         s.TerminalColumns = Value(_columns) == "Fit the window" ? "Fit" : int.Parse(Value(_columns)).ToString();

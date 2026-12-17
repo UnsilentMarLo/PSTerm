@@ -81,6 +81,10 @@ put on a share or a USB stick.
   letter soup. Box and block characters are drawn geometrically, so the strokes
   join exactly at any font size or display scaling.
 - 16, 256 and 24-bit colour; bold, faint, italic, underline, inverse, strike.
+- **Keep text readable**: a device can send text in a colour that is almost the terminal's
+  background (black on a dark terminal), so lines seem to be missing until you select them. Such text
+  is lightened or darkened until it can be read, keeping its hue. Text on a background the device set
+  itself, hidden text and box characters are left as sent. *Menu > Settings > Terminal* turns it off.
 - UTF-8, Latin-1, ASCII or the OEM code page, decoded across read boundaries.
 - Scrollback that is wrapped again when the window gets narrower or wider, block and rectangular
   selection, copy-on-select, bracketed paste, mouse reporting. Selected text is marked wherever
@@ -505,6 +509,7 @@ the above are present.
 | `Ctrl` + mouse wheel / `Ctrl+0` | Text size of the tab / back to the opening size |
 | `Shift+PgUp` / `Shift+PgDn` | Scroll back |
 | `Ctrl+B` | Show or hide the session list (outside a terminal) |
+| Double-click / triple-click in a terminal | Select the word / the whole line (a line the device wrapped counts as one); keep the button down and drag to go on by words or by lines |
 | Right-click in a terminal | Copy the selection, or paste when nothing is selected |
 
 Application commands sit on `Ctrl+Shift`. Everything else - Escape, function keys,

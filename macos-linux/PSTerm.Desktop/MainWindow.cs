@@ -63,6 +63,8 @@ public sealed class MacSettings
     /// <summary>What a right click does: Menu, CopyOrPaste, CopyAndPaste or Paste.</summary>
     public string RightClick { get; set; } = "Menu";
     public bool CopyOnSelect { get; set; }
+    /// <summary>Text a device sends in a colour the background swallows (black on a dark terminal) is lightened or darkened.</summary>
+    public bool KeepReadable { get; set; } = true;
     /// <summary>The terminal colours where no connection or folder sets any.</summary>
     public string TerminalScheme { get; set; } = "";
     public string TerminalForeground { get; set; } = "";
@@ -3624,6 +3626,7 @@ public sealed class MainWindow : Window
     {
         tab.View.RightClick = _settings.RightClick;
         tab.View.CopyOnSelect = _settings.CopyOnSelect;
+        tab.View.KeepReadable = _settings.KeepReadable;
         tab.View.ContextMenu = _settings.RightClick == "Menu" ? BuildTerminalMenu(tab) : null;
     }
 

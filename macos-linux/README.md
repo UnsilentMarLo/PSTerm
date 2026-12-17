@@ -80,6 +80,12 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
   mouse reporting, bracketed paste, alternate screen.
 - Scrollback, selection (Option-drag for a rectangle), copy and paste with the multi-line paste check,
   Ctrl+C that also sends Cisco's abort key while a command runs, Ctrl+6 as the abort key itself.
+- Selecting with the mouse as in other terminals: a double click picks a word, a triple click the whole line
+  (a line the device wrapped over several rows counts as one), and holding the button and dragging after
+  either goes on by words or by lines, the first word or line staying selected whichever way you drag.
+  *Settings > Terminal > Keep text readable on the background* (on by default) lightens or darkens text a
+  device sends in a colour the terminal background swallows, black on a dark terminal for example; text on a
+  background the device sets itself, and box and block characters, are drawn as sent.
 - Saved passwords, kept in the Keychain on the Mac and in the Secret Service (GNOME Keyring,
   KWallet, through `secret-tool`) on Linux, never in the connection file. They are typed at the
   password prompt as on Windows, together with the Telnet user name, an SSH key's passphrase and

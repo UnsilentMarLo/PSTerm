@@ -2035,6 +2035,8 @@ function Show-PSTermSettings {
         -Tip 'Copy the selection, or paste: as in Windows Terminal - with text selected a right click copies it, without, it pastes. Copy the selection and paste it in: as in PuTTY or SecureCRT, the selected text is typed straight into the terminal. Paste: always paste. Show a menu: Copy, Paste, Select all, Find and more.'
     $copySelect = Add-PSTermField $terminal '' (New-PSTermCheckField 'Copy text as soon as it is selected' ([bool]$settings.copyOnSelect)) $theme -Tips $shell.Tips `
         -Tip 'Puts the selected text on the clipboard when you let go of the mouse button, without Ctrl+C.'
+    $readable = Add-PSTermField $terminal '' (New-PSTermCheckField 'Keep text readable on the background' ((-not $settings.PSObject.Properties['keepReadable']) -or [bool]$settings.keepReadable)) $theme -Tips $shell.Tips `
+        -Tip 'A device can send text in a colour that is almost the background, black on a dark terminal for example, so lines seem to be missing until you select them. With this on, such text is lightened or darkened until it can be read. Colours that already read well are not touched.'
     $lineTimes = Add-PSTermField $terminal '' (New-PSTermCheckField 'Show when each line arrived' ([bool]$settings.showLineTimes)) $theme -Tips $shell.Tips `
         -Tip 'The time at the right end of a line, where the line leaves room, once for each second of output.'
     $widthChoices = @('Fit the window', '80', '132', '160', '200', '250')
@@ -2273,6 +2275,7 @@ function Show-PSTermSettings {
     if (@($chosen.SnippetKeys).Count -and -not (Test-Path -LiteralPath (Get-PSTermSnippetPath -Root $State.Root))) { Save-PSTermSnippets -Root $State.Root -Snippet $snippetList }
     $settings.rightClick = $chosen.RightClick
     $settings.copyOnSelect = $copySelect.Checked
+    $settings.keepReadable = $readable.Checked
     $settings.showLineTimes = $lineTimes.Checked
     $settings.terminalColumns = $chosen.Columns
     if (-not $reopen.Checked) { $settings.lastSessions = @() }
