@@ -94,6 +94,13 @@ try {
         Assert-Equal -26.7 $t[1].RxPower; Assert-Equal '--' $t[1].RxPowerFlag
         Assert-True ($null -eq $t[2].RxPower) 'N/A is null'
     }
+    Test-Case 'show interfaces transceiver on a Catalyst 9200CX: values that do not sit under the dashes' {
+        # Captured from a C9200CX-8P-2X2G (IOS XE 17.9) with a GLC-SX-MMD and no fibre: the cells are offset from the dashes.
+        $t = @(ConvertFrom-PSTermIosTransceiver (Lines 'lab-c9200cx-show-transceiver.txt'))
+        Assert-Equal 1 $t.Count
+        Assert-Equal 'Te1/1/4' $t[0].Port; Assert-Equal 34.3 $t[0].Temperature; Assert-Equal 3.3 $t[0].Voltage; Assert-Equal 3.4 $t[0].BiasCurrent
+        Assert-Equal -6.5 $t[0].TxPower; Assert-Equal -40 $t[0].RxPower
+    }
     Test-Case 'a device without transceiver data gives no rows' {
         Assert-Equal 0 @(ConvertFrom-PSTermIosTransceiver @('Diagnostic Monitoring is not implemented.')).Count
     }
