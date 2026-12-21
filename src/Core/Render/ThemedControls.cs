@@ -1006,10 +1006,29 @@ namespace PSTerm.Render
         [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")]
         private static extern IntPtr SendMessageText(IntPtr hwnd, int msg, IntPtr wParam, string lParam);
 
+        // The cue text of each box. A text box whose UseSystemPasswordChar changes gets a new window, and the cue
+        // belongs to the window: without this the "********" of a saved password was gone after one click on Show.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, string[]> Cues =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Control, string[]>();
+
         /// <summary>Grey text shown in an empty single-line text box; an empty string takes it away.</summary>
         public static void SetCueBanner(Control box, string text)
         {
-            if (box != null) SendMessageText(box.Handle, EM_SETCUEBANNER, IntPtr.Zero, text ?? "");
+            if (box == null) return;
+            string[] slot;
+            if (!Cues.TryGetValue(box, out slot))
+            {
+                slot = new string[] { text ?? "" };
+                Cues.Add(box, slot);
+                Control owner = box;
+                string[] kept = slot;
+                owner.HandleCreated += delegate
+                {
+                    if (kept[0].Length > 0) SendMessageText(owner.Handle, EM_SETCUEBANNER, IntPtr.Zero, kept[0]);
+                };
+            }
+            else slot[0] = text ?? "";
+            SendMessageText(box.Handle, EM_SETCUEBANNER, IntPtr.Zero, text ?? "");
         }
 
         // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
