@@ -127,10 +127,14 @@ namespace PSTerm.Render
         /// <summary>A tab was dropped on a pane (DropTab): the host of the tabs decides what to show where.</summary>
         public event EventHandler<PaneDropEventArgs> TabDropped;
 
+        /// <summary>Connections from the session list were let go over a pane (Pane, and Edge: the side of it, or Centre).</summary>
+        public event EventHandler<SessionDropEventArgs> SessionsDropped;
+
         public PaneHost()
         {
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            AllowDrop = true;
             _active = _tree.Leaves()[0];
             _active.Content = new Slot();
         }
@@ -423,6 +427,60 @@ namespace PSTerm.Render
             if (!DropTargetAt(screen, -1, out pane, out edge)) { HideDropHint(); return false; }
             ShowOverlay(pane, edge);
             return true;
+        }
+
+        // ---- connections dragged in from the session list ------------------------------------------
+
+        // The terminals take the drag first, and a window that does not accept a drag shows the "no" cursor,
+        // so each of them (and what is inside them) hands it on to this host.
+        protected override void OnControlAdded(ControlEventArgs e)
+        {
+            base.OnControlAdded(e);
+            HookDrop(e.Control);
+        }
+
+        private void HookDrop(Control control)
+        {
+            if (control.AllowDrop) return;
+            control.AllowDrop = true;
+            control.DragEnter += ChildDragOver;
+            control.DragOver += ChildDragOver;
+            control.DragLeave += ChildDragLeave;
+            control.DragDrop += ChildDragDrop;
+            control.ControlAdded += InnerControlAdded;
+            foreach (Control inner in control.Controls) HookDrop(inner);
+        }
+
+        private void InnerControlAdded(object sender, ControlEventArgs e) { HookDrop(e.Control); }
+        private void ChildDragOver(object sender, DragEventArgs e) { UpdateSessionDrag(e); }
+        private void ChildDragLeave(object sender, EventArgs e) { HideDropHint(); }
+        private void ChildDragDrop(object sender, DragEventArgs e) { OnDragDrop(e); }
+
+        private void UpdateSessionDrag(DragEventArgs e)
+        {
+            if (ThemedTreeView.DraggedSessions(e.Data) == null) { e.Effect = DragDropEffects.None; HideDropHint(); return; }
+            int pane;
+            DockEdge edge;
+            if (!DropTargetAt(new Point(e.X, e.Y), -1, out pane, out edge)) { e.Effect = DragDropEffects.None; HideDropHint(); return; }
+            e.Effect = DragDropEffects.Copy;
+            ShowOverlay(pane, edge);
+        }
+
+        protected override void OnDragEnter(DragEventArgs e) { base.OnDragEnter(e); UpdateSessionDrag(e); }
+        protected override void OnDragOver(DragEventArgs e) { base.OnDragOver(e); UpdateSessionDrag(e); }
+        protected override void OnDragLeave(EventArgs e) { base.OnDragLeave(e); HideDropHint(); }
+
+        protected override void OnDragDrop(DragEventArgs e)
+        {
+            base.OnDragDrop(e);
+            HideDropHint();
+            TreeNode[] nodes = ThemedTreeView.DraggedSessions(e.Data);
+            if (nodes == null) return;
+            int pane;
+            DockEdge edge;
+            if (!DropTargetAt(new Point(e.X, e.Y), -1, out pane, out edge)) return;
+            EventHandler<SessionDropEventArgs> handler = SessionsDropped;
+            if (handler != null) handler(this, new SessionDropEventArgs(nodes, -1, pane, edge));
         }
 
         /// <summary>A tab let go at a point on the screen: tell the host which pane and side it was dropped on. False when there is no pane there.</summary>

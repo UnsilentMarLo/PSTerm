@@ -138,6 +138,17 @@ put on a share or a USB stick.
   tab row and framed as one group. The arrangement, with the gaps where you left them, is kept for the
   next start, and *Settings > Keys* can put the layouts, splitting, closing and moving between panes
   on keys.
+- **Tab groups**, as a browser has them: right-click a tab > *Tab group* > *New group...* gives it a
+  name and a colour, and other tabs can be added to the group from the same menu. The tabs of a group
+  stand together behind a coloured chip with its name; a click on the chip folds them away (a tab in
+  front or on screen stays), a right-click on it renames, recolours, ungroups or closes the group. Drag
+  a tab between two tabs of a group to put it in, and out of the group to take it out. The groups, with
+  their names, colours and folds, are kept with the open sessions.
+- **Drag a connection onto the layout**: pick up a connection (or several, or a folder) in the session
+  list and let go over the tab row (it opens as a tab between the tabs under the line that shows the
+  place) or over a pane (a side of it makes a new pane there, the middle puts the connection in that
+  pane; what was there stays open as a tab). A folder opens all its connections as a tab group named
+  after it; right-click a folder > *Open all in a tab group* does the same without dragging.
 - Quick-connect bar: type `admin@switch1`, `host:2222`, `telnet ts1 2004`,
   `COM3:115200` or `cmd` and press Enter.
 - Command palette on `Ctrl+Shift+P`.

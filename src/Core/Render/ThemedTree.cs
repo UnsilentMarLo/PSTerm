@@ -1032,9 +1032,27 @@ namespace PSTerm.Render
                 _anchor = node;
                 RaiseSelectionSet();
             }
-            try { DoDragDrop(node, DragDropEffects.Move); }
-            finally { _dragNodes = null; _keepOnSelect = false; }
+            _activeDrag = SourcesFor(node);
+            // Copy as well as Move: the rows can be let go over the tab row or the panes, which open them.
+            try { DoDragDrop(node, DragDropEffects.Move | DragDropEffects.Copy); }
+            finally { _dragNodes = null; _activeDrag = null; _keepOnSelect = false; }
             SetDropTarget(null);
+        }
+
+        // The rows of the drag in progress (one drag at a time: the mouse is one).
+        private static TreeNode[] _activeDrag;
+
+        /// <summary>
+        /// The connections and folders being dragged out of a session list, when the data is that drag; otherwise
+        /// null. Something other than the list itself can take them: the tab row and the panes open them.
+        /// </summary>
+        public static TreeNode[] DraggedSessions(IDataObject data)
+        {
+            TreeNode[] drag = _activeDrag;
+            if (drag == null || data == null || !data.GetDataPresent(typeof(TreeNode))) return null;
+            List<TreeNode> keep = new List<TreeNode>();
+            foreach (TreeNode n in drag) if (IsProfile(n) || IsFolder(n)) keep.Add(n);
+            return keep.Count == 0 ? null : keep.ToArray();
         }
 
         /// <summary>The picked rows that can be moved, without any whose folder is moved with them anyway.</summary>

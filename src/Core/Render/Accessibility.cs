@@ -157,6 +157,8 @@ namespace PSTerm.Render
                 else if (item.State == TabState.Failed) name += " (connection failed)";
                 else if (item.State == TabState.Connecting) name += " (connecting)";
                 if (item.Activity) name += " (new output)";
+                if (item.Group != null)
+                    name += " (in group " + (string.IsNullOrEmpty(item.Group.Title) ? "without a name" : item.Group.Title) + (item.Group.Collapsed ? ", folded" : "") + ")";
                 return name;
             }
             set { }

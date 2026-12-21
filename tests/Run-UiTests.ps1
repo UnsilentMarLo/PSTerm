@@ -1862,6 +1862,185 @@ try {
         }
         finally { $term.Dispose() }
     }
+    Test-Case 'tabs of a group stay together behind a chip, folding hides all but the tab in front, and choosing a hidden tab opens its group' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $strip.Width = 900
+        $t = 1..6 | ForEach-Object { $strip.Add("t$_", $null) }
+        $strip.SelectedIndex = 0
+        $group = $strip.CreateGroup([PSTerm.Render.TabStripItem[]]@($t[1], $t[3], $t[4]), 'core', [System.Drawing.Color]::Red)
+        Assert-Equal 't1 t2 t4 t5 t3 t6' (($strip.Items | ForEach-Object { $_.Title }) -join ' ') 'the group is not in one piece'
+        Assert-Equal 3 @($strip.ItemsOf($group)).Count
+        $chip = $strip.ChipBounds($group)
+        Assert-True ($chip.Width -gt 0 -and $strip.TabBounds(0).Right -le $chip.Left -and $chip.Right -le $strip.TabBounds(1).Left) "the chip is not between the first tab and the group: $chip"
+        Assert-True ($strip.TabBounds(4).Width -eq 0 -or $strip.TabBounds(4).Left -ge $strip.TabBounds(3).Right) 'tabs overlap'
+
+        $strip.SetCollapsed($group, $true)
+        foreach ($i in 1, 2, 3) { Assert-Equal 0 $strip.TabBounds($i).Width "tab $i is not folded away" }
+        Assert-True ($strip.TabBounds(0).Width -gt 0 -and $strip.TabBounds(4).Width -gt 0 -and $strip.TabBounds(5).Width -gt 0) 'a tab outside the group went too'
+        Assert-True ($strip.ChipBounds($group).Width -gt 0) 'the chip went'
+
+        $strip.SelectedIndex = 2     # a folded tab: its group comes back
+        Assert-True (-not $group.Collapsed) 'the group stayed folded'
+        Assert-True ($strip.TabBounds(1).Width -gt 0 -and $strip.TabBounds(3).Width -gt 0) 'the tabs did not come back'
+
+        $strip.SetCollapsed($group, $true)
+        Assert-True ($strip.TabBounds(2).Width -gt 0) 'the tab in front was folded away'
+        Assert-Equal 0 $strip.TabBounds(1).Width 'a tab behind the one in front stayed'
+        $strip.SelectedIndex = 0
+        Assert-Equal 0 $strip.TabBounds(2).Width 'the old tab stayed once another was chosen'
+
+        # a group that loses its last tab is gone, and closing a tab keeps the rest together
+        $strip.SetCollapsed($group, $false)
+        $strip.RemoveAt(1); $strip.RemoveAt(1); $strip.RemoveAt(1)
+        Assert-Equal 0 @($strip.Groups).Count 'an empty group is left'
+        $strip.Dispose()
+    }
+    Test-Case 'a tab dragged into a group joins it, out of it leaves it, and does not land inside a folded one' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $strip.Width = 900
+        $t = 1..5 | ForEach-Object { $strip.Add("t$_", $null) }
+        $group = $strip.CreateGroup([PSTerm.Render.TabStripItem[]]@($t[1], $t[2]), 'g', [System.Drawing.Color]::Green)
+        [void]$strip.MoveItemToPlace(4, 2)     # t5 between t2 and t3
+        Assert-True ([object]::ReferenceEquals($t[4].Group, $group)) 'the tab dropped between two of the group did not join'
+        [void]$strip.MoveItemToPlace(2, 4)     # and out again, to the end
+        Assert-True ($null -eq $t[4].Group) 'the tab moved out of the group stayed in it'
+        Assert-Equal 't1 t2 t3 t4 t5' (($strip.Items | ForEach-Object { $_.Title }) -join ' ')
+        [void]$strip.MoveItemToPlace(1, 0)     # the first of the group, before every other tab
+        Assert-True ($null -eq $t[1].Group) 'the tab moved out at the front stayed in the group'
+        Assert-Equal 1 @($strip.ItemsOf($group)).Count
+
+        $other = $strip.CreateGroup([PSTerm.Render.TabStripItem[]]@($t[3], $t[4]), 'folded', [System.Drawing.Color]::Blue)
+        $strip.SetCollapsed($other, $true)
+        $strip.SelectedIndex = 0
+        $inside = $strip.IndexOf($t[3])
+        $at = $strip.MoveItemToPlace($strip.IndexOf($t[1]), $inside)     # onto a folded group
+        Assert-True ($null -eq $t[1].Group) 'a tab slipped into a folded group'
+        $strip.Dispose()
+    }
+    Test-Case 'tabs on screen together are gathered without breaking up a group' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $strip.Width = 900
+        $t = 'a', 'b', 'c', 'd', 'e' | ForEach-Object { $strip.Add($_, $null) }
+        $group = $strip.CreateGroup([PSTerm.Render.TabStripItem[]]@($t[1], $t[2]), 'bc', [System.Drawing.Color]::Orange)
+        $t[4].Shown = $true; $t[1].Shown = $true
+        $strip.GatherShown()
+        Assert-Equal 'a b c e d' (($strip.Items | ForEach-Object { $_.Title }) -join ' ') 'the shown tab did not move next to the group'
+        Assert-Equal 2 @($strip.ItemsOf($group)).Count
+        Assert-Equal 'bc' ((@($strip.ItemsOf($group)) | ForEach-Object { $_.Title }) -join '') 'the group lost a tab'
+        $strip.Dispose()
+    }
+    Test-Case 'tab groups are kept with the open sessions, with their name, colour and fold' {
+        $settingsBefore = Import-PSTermSettings -Root $state.Root
+        $strip = New-Object PSTerm.Render.TabStrip
+        $a = New-PSTermProfile -Name 'grp-a'; $a.ssh.host = '192.0.2.21'
+        $b = New-PSTermProfile -Name 'grp-b'; $b.ssh.host = '192.0.2.22'
+        $c = New-PSTermProfile -Name 'grp-c'; $c.ssh.host = '192.0.2.23'
+        foreach ($p in @($a, $b, $c)) { [void](Set-PSTermProfile -Store $state.Store -Profile $p) }
+        try {
+            $tabs = New-Object System.Collections.ArrayList
+            foreach ($p in @($a, $b, $c)) { [void]$tabs.Add([pscustomobject]@{ Item = $strip.Add([string]$p.name, $null); Profile = $p }) }
+            $group = New-PSTermTabGroup -State ([pscustomobject]@{ TabStrip = $strip }) -Items @($tabs[1].Item, $tabs[2].Item) -Title 'edge' -Colour ([System.Drawing.Color]::FromArgb(245, 164, 66))
+            $strip.SetCollapsed($group, $true)
+            $fake = [pscustomobject]@{ Root = $state.Root; Store = $state.Store; TabStrip = $strip; Tabs = $tabs; PendingSidebarWidth = 0; Collapsed = @{}; Theme = $state.Theme; Tree = $state.Tree }
+            $s = Import-PSTermSettings -Root $state.Root; $s.reopenSessions = $true; Save-PSTermSettings -Root $state.Root -Settings $s
+            Save-PSTermWindowLayout -State $fake -Closing
+            $kept = @((Import-PSTermSettings -Root $state.Root).lastSessions)
+            Assert-Equal 3 $kept.Count
+            Assert-True (-not $kept[0].PSObject.Properties['group']) 'a tab with no group was given one'
+            Assert-Equal 'edge' ([string]$kept[1].group)
+            Assert-Equal ([string]$kept[1].groupKey) ([string]$kept[2].groupKey) 'the two tabs are not in the same group'
+            Assert-True ([bool]$kept[1].groupCollapsed) 'the fold was not kept'
+
+            # opened again: new tabs, put together again
+            $strip2 = New-Object PSTerm.Render.TabStrip
+            $tabs2 = New-Object System.Collections.ArrayList
+            $fake2 = [pscustomobject]@{ Root = $state.Root; Store = $state.Store; TabStrip = $strip2; Tabs = $tabs2; PendingSidebarWidth = 0; Collapsed = @{}; Theme = $state.Theme; Tree = $state.Tree }
+            $fake2 | Add-Member -NotePropertyName StatusLeft -NotePropertyValue (New-Object System.Windows.Forms.Label)
+            function New-PSTermSessionTab { param($State, $Profile, [switch]$Temporary) [void]$State.Tabs.Add([pscustomobject]@{ Item = $State.TabStrip.Add([string]$Profile.name, $null); Profile = $Profile }) }
+            Restore-PSTermLastSessions -State $fake2
+            Assert-Equal 3 $strip2.Count
+            $groups = @($strip2.Groups)
+            Assert-Equal 1 $groups.Count
+            Assert-Equal 'edge' ([string]$groups[0].Title)
+            Assert-Equal 2 @($strip2.ItemsOf($groups[0])).Count
+            Assert-True $groups[0].Collapsed 'the fold was not restored'
+            Assert-Equal ([System.Drawing.Color]::FromArgb(245, 164, 66).ToArgb()) $groups[0].Colour.ToArgb() 'the colour changed'
+            Remove-Item Function:\New-PSTermSessionTab -ErrorAction SilentlyContinue
+        }
+        finally {
+            foreach ($p in @($a, $b, $c)) { try { [void](Remove-PSTermProfile -Store $state.Store -Id ([string]$p.id)) } catch { } }
+            Save-PSTermSettings -Root $state.Root -Settings $settingsBefore
+        }
+    }
+    Test-Case 'connections dragged from the list open in the tab row where they are let go, a folder as a group, and beside a pane' {
+        $shellProfile = {
+            param($name)
+            $p = New-PSTermProfile -Name $name -Type 'Shell'
+            $p.shell.commandLine = 'cmd.exe /q /k prompt sw1#'
+            $p.folder = 'dropfolder'
+            [void](Set-PSTermProfile -Store $state.Store -Profile $p)
+            $p
+        }
+        $profiles = @('drop-1', 'drop-2', 'drop-3') | ForEach-Object { & $shellProfile $_ }
+        $field = [PSTerm.Render.ThemedTreeView].GetField('_activeDrag', [System.Reflection.BindingFlags]'NonPublic,Static')
+        $flags = [System.Reflection.BindingFlags]'Instance,NonPublic'
+        $send = {
+            param($control, $method, $nodes, $screen)
+            $field.SetValue($null, [System.Windows.Forms.TreeNode[]]$nodes)
+            $data = New-Object System.Windows.Forms.DataObject
+            $data.SetData($nodes[0])
+            [System.Windows.Forms.DragEventArgs]$e = New-Object System.Windows.Forms.DragEventArgs($data, 0, $screen.X, $screen.Y, ([System.Windows.Forms.DragDropEffects]'Copy,Move'), [System.Windows.Forms.DragDropEffects]::Copy)
+            [void]$control.GetType().GetMethod($method, $flags).Invoke($control, [object[]]@(,$e))
+            $field.SetValue($null, $null)
+            $e
+        }
+        $node = { param($p) $n = New-Object System.Windows.Forms.TreeNode([string]$p.name); $n.Tag = 'p:' + [string]$p.id; $n }
+        $baseline = $state.TabStrip.Count
+        $strip = $state.TabStrip
+        try {
+            # one connection, let go at the left end of the tab row
+            $at = $strip.PointToScreen((New-Object System.Drawing.Point(3, [int]($strip.Height / 2))))
+            $over = & $send $strip 'OnDragOver' @(& $node $profiles[0]) $at
+            Assert-True ($over.Effect -eq [System.Windows.Forms.DragDropEffects]::Copy) 'the tab row did not take the drag'
+            [void](& $send $strip 'OnDragDrop' @(& $node $profiles[0]) $at)
+            Pump 1500
+            Assert-Equal ($baseline + 1) $strip.Count 'no tab was opened'
+            Assert-Equal 'drop-1' ([string]$strip.Items[0].Title) 'the tab did not go where it was let go'
+
+            # a folder: all three, together, as a group named after it
+            $folder = New-Object System.Windows.Forms.TreeNode('dropfolder'); $folder.Tag = 'f:dropfolder'
+            foreach ($p in $profiles) { [void]$folder.Nodes.Add((& $node $p)) }
+            $end = $strip.PointToScreen((New-Object System.Drawing.Point(([int]($strip.Width * 0.9)), [int]($strip.Height / 2))))
+            [void](& $send $strip 'OnDragDrop' @($folder) $end)
+            Pump 3000
+            Assert-Equal ($baseline + 4) $strip.Count 'the folder did not open its connections'
+            $groups = @($strip.Groups)
+            Assert-Equal 1 $groups.Count 'no group'
+            Assert-Equal 'dropfolder' ([string]$groups[0].Title)
+            Assert-Equal 3 @($strip.ItemsOf($groups[0])).Count
+            $names = @($strip.ItemsOf($groups[0]) | ForEach-Object { $_.Title })
+            Assert-Equal 'drop-1 drop-2 drop-3' ($names -join ' ') 'the group is not in the order of the list'
+
+            # beside a pane: a side of it makes a new pane there
+            $host1 = $state.PaneHost
+            Assert-Equal 1 $host1.PaneCount 'the test needs a single pane'
+            $rect = $host1.RectangleToScreen($host1.ClientRectangle)
+            $edge = New-Object System.Drawing.Point(($rect.Right - 6), [int](($rect.Top + $rect.Bottom) / 2))
+            $before = $strip.Count
+            [void](& $send $host1 'OnDragDrop' @(& $node $profiles[1]) $edge)
+            Pump 2500
+            Assert-Equal 2 $host1.PaneCount 'dropping on the side of a pane did not split it'
+            Assert-Equal ($before + 1) $strip.Count 'no tab was opened for the drop on the pane'
+            $right = @($host1.Panes)[1]
+            $tab = @($state.Tabs) | Where-Object { [object]::ReferenceEquals($_.Control, $right) } | Select-Object -First 1
+            Assert-True ($tab -and [string]$tab.Profile.name -eq 'drop-2') 'the new pane does not show the connection that was dropped'
+        }
+        finally {
+            Set-PSTermPaneLayout -State $state -Layout 'Single' -NoSave
+            while ($strip.Count -gt $baseline) { Close-PSTermTab -State $state -Index ($strip.Count - 1) -Force }
+            foreach ($p in $profiles) { try { [void](Remove-PSTermProfile -Store $state.Store -Id ([string]$p.id)) } catch { } }
+        }
+    }
     Test-Case 'closing a tab to the left of the selected one keeps the same tab selected' {
         $strip = New-Object PSTerm.Render.TabStrip
         $a = $strip.Add('a', $null); $b = $strip.Add('b', $null); $c = $strip.Add('c', $null)
