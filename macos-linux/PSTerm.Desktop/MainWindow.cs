@@ -29,6 +29,16 @@ using PSTerm.Layout;
 
 namespace PSTerm.Desktop;
 
+/// <summary>A tab group as it is kept with the open sessions (Windows: group, groupColour, groupCollapsed in the session list).</summary>
+public sealed class SavedTabGroup
+{
+    public string Title { get; set; } = "";
+    /// <summary>#RRGGBB.</summary>
+    public string Colour { get; set; } = "";
+    public bool Collapsed { get; set; }
+    public List<string> Ids { get; set; } = new();
+}
+
 public sealed class MacSettings
 {
     public bool OptionIsMeta { get; set; }
@@ -57,6 +67,8 @@ public sealed class MacSettings
     public bool CheckForUpdates { get; set; } = true;
     /// <summary>The ids of the saved connections that were open when PSTerm closed.</summary>
     public List<string> LastSessions { get; set; } = new();
+    /// <summary>The tab groups that were open then: name, colour, whether folded away, and the saved connections in each (by id, in tab order).</summary>
+    public List<SavedTabGroup> LastGroups { get; set; } = new();
     /// <summary>Feed a paste a few lines at a time: Auto, Off, Serial or All.</summary>
     public string PacePaste { get; set; } = "Auto";
     public int PacePasteLines { get; set; } = 1;
@@ -405,6 +417,10 @@ public sealed class MainWindow : Window
             return sources.Any(s => SessionMoves.CanDrop(_store, s, target, position));
         };
         _tree.Dropped += OnTreeDrop;
+        // Rows dragged out of the list sideways open as tabs where they are let go: between tabs in the row, beside or in a pane.
+        _tree.OutsideQuery = OnTreeDragOutside;
+        _tree.DroppedOutside += OnTreeDroppedOutside;
+        _tree.OutsideDragEnded += HideDropHints;
         _tree.MoveRequested += (node, delta) => MoveTreeEntry(node, delta);
 
         DockPanel.SetDock(searchRow, Dock.Top);
@@ -427,6 +443,7 @@ public sealed class MainWindow : Window
         _strip.CloseRequested += item => { if (item.Tag is TerminalTab t) _ = CloseTab(t); };
         _strip.NewTabRequested += () => _ = NewConnection("");
         _strip.MenuRequested += (item, at) => ShowTabMenu(item, at);
+        _strip.GroupMenuRequested += (group, at) => ShowGroupMenu(group);
 
         _paneHost.Strip = _strip;
         _strip.Companion = _paneHost.Redraw;
@@ -1732,6 +1749,10 @@ public sealed class MainWindow : Window
         else if (node?.Kind == NodeKind.Folder)
         {
             string path = node.Value;
+            bool hasConnections = false;
+            ProfileIdsBelow(node, _ => hasConnections = true);
+            Entry("Open all in a tab group", () => _ = OpenFolderAsGroup(node), hasConnections, "Open every connection in this folder and its subfolders, each in a tab, together in a group named after the folder.");
+            entries.Add(new Separator());
             Entry("New connection here...", () => _ = NewConnection(path));
             Entry("New folder inside...", () => _ = NewFolder(path));
             Entry("Rename...", () => _ = RenameFolder(path), tip: "Rename the folder; its connections and subfolders go with it. A slash moves it: Lab/Old.");
@@ -2548,6 +2569,7 @@ public sealed class MainWindow : Window
             }
             mark.ItemsSource = marks;
             entries.Add(mark);
+            entries.Add(GroupSubmenu(item));
             entries.Add(new Separator());
             Entry("Clear scrollback", tab.View.ClearScrollback);
             Entry("Edit connection...", () => _ = Edit(tab.Profile), !tab.Temporary);
@@ -2562,8 +2584,239 @@ public sealed class MainWindow : Window
         ToolTip.SetTip(layoutMenu, "Show several tabs at once, and arrange them.");
         entries.Add(layoutMenu);
         var menu = new ContextMenu { ItemsSource = entries, Placement = PlacementMode.Pointer };
+        _tabMenu = menu;
         menu.Open(_strip);
     }
+
+    /// <summary>The tab menu as it was last opened (the tests read it).</summary>
+    private ContextMenu? _tabMenu;
+
+    // =====================================================================
+    // Tab groups (Tabs.ps1: Add-PSTermTabGroupMenu, Show-PSTermGroupContext)
+    // =====================================================================
+
+    private static Control Swatch(Color colour) => new Border { Width = 10, Height = 10, Background = new SolidColorBrush(colour) };
+
+    /// <summary>"Tab group" in a tab's menu: a new group, an existing one, or out of its group.</summary>
+    private MenuItem GroupSubmenu(StripItem item)
+    {
+        var parent = new MenuItem { Header = "Tab group" };
+        ToolTip.SetTip(parent, "Put this tab in a named, coloured group that can be folded away.");
+        var list = new List<object>();
+        var fresh = new MenuItem { Header = "New group..." };
+        fresh.Click += (_, _) => _ = NewGroupFor(item);
+        list.Add(fresh);
+        var groups = _strip.Groups;
+        if (groups.Count > 0) list.Add(new Separator());
+        foreach (var group in groups)
+        {
+            var target = group;
+            string colour = TabGroup.ColourName(target.Colour);
+            var m = new MenuItem
+            {
+                Header = target.Title.Length > 0 ? target.Title : colour.Length > 0 ? "Unnamed (" + colour + ")" : "Unnamed",
+                Icon = Swatch(target.Colour),
+                ToggleType = MenuItemToggleType.CheckBox,
+                IsChecked = ReferenceEquals(item.Group, target),
+            };
+            m.Click += (_, _) => { _strip.AddToGroup(item, target); SyncTabOrder(); };
+            list.Add(m);
+        }
+        if (item.Group != null)
+        {
+            list.Add(new Separator());
+            var out_ = new MenuItem { Header = "Remove from group" };
+            out_.Click += (_, _) => { _strip.RemoveFromGroup(item); SyncTabOrder(); };
+            list.Add(out_);
+        }
+        parent.ItemsSource = list;
+        return parent;
+    }
+
+    /// <summary>Ask for a name and put a tab in a group of its own.</summary>
+    private async Task NewGroupFor(StripItem item)
+    {
+        string? name = await Ask.Input(this, "New tab group", "Name for the group (it may stay empty):", "",
+            "The tabs of a group stand together in the row, behind a coloured chip. A click on the chip folds them away.");
+        if (name == null || _strip.IndexOf(item) < 0) return;
+        _strip.CreateGroup(new[] { item }, name.Trim());
+        SyncTabOrder();
+    }
+
+    private async Task RenameGroup(TabGroup group)
+    {
+        string? name = await Ask.Input(this, "Rename group", "Name for the group:", group.Title);
+        if (name == null) return;
+        group.Title = name.Trim();
+        _strip.GroupChanged();
+    }
+
+    /// <summary>The menu of a group's chip.</summary>
+    private void ShowGroupMenu(TabGroup group)
+    {
+        var entries = new List<object>();
+        MenuItem Entry(string header, Action action, string? tip = null)
+        {
+            var m = new MenuItem { Header = header };
+            if (tip != null) ToolTip.SetTip(m, tip);
+            m.Click += (_, _) => action();
+            entries.Add(m);
+            return m;
+        }
+        Entry(group.Collapsed ? "Show the tabs" : "Fold the tabs away", () => _strip.ToggleGroup(group));
+        Entry("Rename group...", () => _ = RenameGroup(group));
+        var colours = new List<object>();
+        foreach (var (name, colour) in TabGroup.Colours)
+        {
+            var picked = colour;
+            var m = new MenuItem { Header = name, Icon = Swatch(colour), ToggleType = MenuItemToggleType.CheckBox, IsChecked = group.Colour == colour };
+            m.Click += (_, _) => { group.Colour = picked; _strip.GroupChanged(); };
+            colours.Add(m);
+        }
+        entries.Add(new MenuItem { Header = "Colour", ItemsSource = colours });
+        entries.Add(new Separator());
+        Entry("Ungroup", () => { _strip.Ungroup(group); SyncTabOrder(); }, "Take the tabs out of the group. They stay open.");
+        Entry("Close group", () => _ = CloseGroup(group), "Close every tab of the group.");
+        var menu = new ContextMenu { ItemsSource = entries, Placement = PlacementMode.Pointer };
+        _groupMenu = menu;
+        menu.Open(_strip);
+    }
+
+    /// <summary>The group menu as it was last opened (the tests read it).</summary>
+    private ContextMenu? _groupMenu;
+
+    /// <summary>Close every tab of a group, after one question when connections are open.</summary>
+    private Task CloseGroup(TabGroup group)
+        => CloseTabs(_strip.ItemsOf(group).Select(i => i.Tag as TerminalTab).OfType<TerminalTab>().ToList());
+
+    // =====================================================================
+    // Connections dragged in from the session list (Tabs.ps1: Open-PSTermDroppedSessions)
+    // =====================================================================
+
+    /// <summary>What was dragged: the connections in it (a folder brings the ones inside it, at any depth) and the folder's name when one folder is all there is.</summary>
+    private sealed class DropPlan
+    {
+        public readonly List<string> Ids = new();
+        public string GroupName = "";
+    }
+
+    private static DropPlan PlanDrop(IEnumerable<SessionNode> nodes)
+    {
+        var plan = new DropPlan();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        int folders = 0, direct = 0;
+        string name = "";
+        foreach (var node in nodes)
+        {
+            if (node.Kind == NodeKind.Profile)
+            {
+                direct++;
+                if (seen.Add(node.Value)) plan.Ids.Add(node.Value);
+            }
+            else if (node.Kind == NodeKind.Folder)
+            {
+                folders++;
+                name = ProfileStore.SplitFolder(node.Value).LastOrDefault() ?? node.Value;
+                ProfileIdsBelow(node, id => { if (seen.Add(id)) plan.Ids.Add(id); });
+            }
+        }
+        if (folders == 1 && direct == 0) plan.GroupName = name;
+        return plan;
+    }
+
+    /// <summary>Where a point over the window takes dragged connections: between tabs in the row, in or beside a pane, or anywhere (nothing is open yet).</summary>
+    private enum DropOn { Nowhere, Strip, Pane, Anywhere }
+
+    /// <summary>What lies under a point in the session list's coordinates (the pointer can be far outside the list).</summary>
+    private (DropOn On, int Index, int Pane, DockEdge Edge) DropTargetOf(Point inTree)
+    {
+        if (_tree.TranslatePoint(inTree, _strip) is { } s && new Rect(_strip.Bounds.Size).Contains(s))
+            return (DropOn.Strip, _strip.GapAt(s, out _), -1, DockEdge.Centre);
+        if (_tree.TranslatePoint(inTree, _paneHost) is { } h && new Rect(_paneHost.Bounds.Size).Contains(h))
+        {
+            // Nothing open: the start page takes them, and they just open.
+            if (_tabs.Count == 0) return (DropOn.Anywhere, -1, -1, DockEdge.Centre);
+            if (_paneHost.TargetAt(h, out int pane, out var edge)) return (DropOn.Pane, -1, pane, edge);
+        }
+        return (DropOn.Nowhere, -1, -1, DockEdge.Centre);
+    }
+
+    /// <summary>Over the window while rows are dragged out of the list: mark where they would go, and say whether they can go there.</summary>
+    private bool OnTreeDragOutside(IReadOnlyList<SessionNode> rows, Point inTree)
+    {
+        if (PlanDrop(rows).Ids.Count == 0) { HideDropHints(); return false; }
+        var target = DropTargetOf(inTree);
+        if (target.On == DropOn.Strip)
+        {
+            _paneHost.HideDropHint();
+            _strip.ShowDropMarker(_tree.TranslatePoint(inTree, _strip) ?? default);
+        }
+        else if (target.On == DropOn.Pane)
+        {
+            _strip.HideDropMarker();
+            _paneHost.ShowDropHint(_tree.TranslatePoint(inTree, _paneHost) ?? default);
+        }
+        else HideDropHints();
+        return target.On != DropOn.Nowhere;
+    }
+
+    private void HideDropHints()
+    {
+        _strip.HideDropMarker();
+        _paneHost.HideDropHint();
+    }
+
+    private void OnTreeDroppedOutside(IReadOnlyList<SessionNode> rows, Point inTree)
+    {
+        HideDropHints();
+        var plan = PlanDrop(rows);
+        var target = DropTargetOf(inTree);
+        if (plan.Ids.Count == 0 || target.On == DropOn.Nowhere) return;
+        _ = OpenDropped(plan, target.On, target.Index, target.Pane, target.Edge);
+    }
+
+    /// <summary>
+    /// Open what was dragged from the session list: each connection gets a tab, the first of them goes where it was
+    /// let go (before the tab at <paramref name="index"/> in the row, or in or beside a pane), the others follow it
+    /// in the row. A single folder opens as a tab group named after it.
+    /// </summary>
+    private async Task OpenDropped(DropPlan plan, DropOn on, int index, int pane, DockEdge edge)
+    {
+        RefreshFromDisk();
+        var profiles = ProfilesOf(plan.Ids);
+        if (profiles.Count == 0) return;
+        if (profiles.Count > 10)
+        {
+            int answer = await Ask.Show(this, "Connect", "Open " + profiles.Count + " connections at once?\n\nEach gets a tab of its own and logs in.", null, "Cancel", "Open " + profiles.Count);
+            if (answer != 1) return;
+        }
+        int before = _strip.Items.Count;
+        var made = new List<StripItem>();
+        foreach (var p in profiles)
+        {
+            Open(p);
+            made.Add(_items[_tabs[^1]]);
+        }
+        var first = made[0];
+        if (on == DropOn.Pane && first.Tag is TerminalTab) OnTabDropped(first, pane, edge);
+        if (on is DropOn.Strip or DropOn.Pane)
+        {
+            // In the order they were dragged, from the place they were let go at (their own place, for a pane).
+            int at = on == DropOn.Strip ? Math.Min(index, before) : before;
+            for (int j = 0; j < made.Count; j++)
+            {
+                int from = _strip.IndexOf(made[j]);
+                if (from >= 0) _strip.MoveItemToPlace(from, at + j);
+            }
+        }
+        if (plan.GroupName.Length > 0 && made.Count > 1) _strip.CreateGroup(made, plan.GroupName);
+        SyncTabOrder();
+        if (_strip.SelectedItem != first) _strip.Select(first);
+        SetStatusMessage("Opened " + made.Count + " connection" + (made.Count != 1 ? "s" : "") + ".");
+    }
+
+    /// <summary>"Open all in a tab group" on a folder: every connection in it and below, each in a tab, together in a group named after the folder.</summary>
+    private Task OpenFolderAsGroup(SessionNode folder) => OpenDropped(PlanDrop(new[] { folder }), DropOn.Anywhere, -1, -1, DockEdge.Centre);
 
     private async Task<bool> ConfirmPaste(string text, int lines)
     {
@@ -3777,22 +4030,49 @@ public sealed class MainWindow : Window
     private void RememberSessions()
     {
         if (!_settings.ReopenSessions) return;
-        _settings.LastSessions = _tabs.Where(t => !t.Temporary && _store.Profiles.Any(p => p.Id == t.Profile.Id))
-            .Select(t => t.Profile.Id).Distinct().ToList();
+        bool Saved(TerminalTab t) => !t.Temporary && _store.Profiles.Any(p => p.Id == t.Profile.Id);
+        _settings.LastSessions = _tabs.Where(Saved).Select(t => t.Profile.Id).Distinct().ToList();
+        // The groups go with them (the connections in each by id), so they stand again as they did.
+        var groups = new List<SavedTabGroup>();
+        foreach (var group in _strip.Groups)
+        {
+            var ids = _strip.ItemsOf(group).Select(i => i.Tag as TerminalTab).OfType<TerminalTab>().Where(Saved).Select(t => t.Profile.Id).Distinct().ToList();
+            if (ids.Count == 0) continue;
+            groups.Add(new SavedTabGroup { Title = group.Title, Colour = ColourText(group.Colour), Collapsed = group.Collapsed, Ids = ids });
+        }
+        _settings.LastGroups = groups;
         _settings.Save();
     }
+
+    private static string ColourText(Color c) => "#" + c.R.ToString("X2") + c.G.ToString("X2") + c.B.ToString("X2");
 
     private void ReopenSessions()
     {
         if (!_settings.ReopenSessions) return;
         int opened = 0;
+        var made = new Dictionary<string, TerminalTab>(StringComparer.Ordinal);
         foreach (var id in _settings.LastSessions)
         {
             var p = _store.Profiles.FirstOrDefault(x => x.Id == id);
             if (p == null) continue;
             Open(p);
+            made.TryAdd(id, _tabs[^1]);
             opened++;
         }
+        // The groups stand again: name, colour and fold. A connection that is gone leaves its group.
+        var taken = new HashSet<TerminalTab>();
+        var restored = new List<(TabGroup Group, bool Collapsed)>();
+        foreach (var saved in _settings.LastGroups)
+        {
+            var items = new List<StripItem>();
+            foreach (var id in saved.Ids)
+                if (made.TryGetValue(id, out var tab) && taken.Add(tab) && _items.TryGetValue(tab, out var item)) items.Add(item);
+            if (items.Count == 0) continue;
+            Color? colour = Color.TryParse(saved.Colour, out var c) ? c : null;
+            if (_strip.CreateGroup(items, saved.Title ?? "", colour) is { } group) restored.Add((group, saved.Collapsed));
+        }
+        SyncTabOrder();
+        foreach (var (group, collapsed) in restored) _strip.SetCollapsed(group, collapsed);
         if (opened > 0) SetStatusMessage("Opened again the " + (opened == 1 ? "session" : opened + " sessions") + " that were open when PSTerm closed.");
     }
 

@@ -367,6 +367,9 @@ public sealed class PaneHost : Panel
         return true;
     }
 
+    /// <summary>The pane and the side of it (Centre: the pane itself) under a point in this panel's coordinates, for connections dragged from the session list. False when there is no pane there.</summary>
+    public bool TargetAt(Point at, out int pane, out DockEdge edge) => DropTargetAt(at, -1, out pane, out edge);
+
     /// <summary>A tab let go at a point (in this panel's coordinates): tell the host which pane and side it was dropped on. False when there is no pane there.</summary>
     public bool DropTab(StripItem item, Point at)
     {

@@ -3,10 +3,17 @@
 // share the strip, an accent rule along the top of the selected tab, a connection-state dot, a
 // close cross on the selected or hovered tab, an activity light on a background tab that printed
 // something, a colour mark, and a "+" for a new connection. It scrolls when the tabs do not fit.
+//
+// Tab groups, as a browser's: tabs are put in a named, coloured group that stands in the row as one run
+// behind a chip with the name. A click on the chip folds the group's tabs away (the selected tab and the
+// tabs on screen stay), a right click opens its menu. A tab dragged along the row joins the group it lands
+// inside and leaves it when moved out; it never joins a folded group. Connections dragged in from the
+// session list show a marker in the gap where they would go (ShowDropMarker, GapAt).
 
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -32,9 +39,45 @@ public sealed class StripItem
     public object? Tag;
     /// <summary>On screen in a pane other than the active one (split view): marked more faintly than the selected tab.</summary>
     public bool Shown;
+    /// <summary>The group the tab belongs to (see TabGroup), or null. The tabs of a group lie next to each other.</summary>
+    public TabGroup? Group;
 
     internal Rect Bounds;
     internal Rect CloseBounds;
+}
+
+/// <summary>
+/// A named, coloured run of tabs, as a browser's tab groups: a chip with the name stands before its tabs, a click
+/// on the chip folds them away, and they are drawn in the group's colour (src/Core/Render/TabStrip.cs, TabGroup).
+/// </summary>
+public sealed class TabGroup
+{
+    public string Title = "";
+    public Color Colour = Color.FromRgb(91, 174, 255);
+    /// <summary>The tabs are folded away, leaving the chip (a tab in front, or on screen, stays).</summary>
+    public bool Collapsed;
+
+    internal Rect Chip;
+
+    /// <summary>The colours a group can have (Windows: $PSTermGroupColours), in the order a new group takes them.</summary>
+    public static readonly (string Name, Color Colour)[] Colours =
+    {
+        ("Blue", Color.FromRgb(91, 174, 255)),
+        ("Green", Color.FromRgb(76, 195, 138)),
+        ("Orange", Color.FromRgb(245, 164, 66)),
+        ("Purple", Color.FromRgb(167, 139, 250)),
+        ("Red", Color.FromRgb(242, 107, 107)),
+        ("Teal", Color.FromRgb(45, 212, 191)),
+        ("Pink", Color.FromRgb(244, 114, 182)),
+        ("Yellow", Color.FromRgb(229, 192, 58)),
+    };
+
+    /// <summary>The name of a colour of <see cref="Colours"/>, or "" for any other.</summary>
+    public static string ColourName(Color colour)
+    {
+        foreach (var (name, c) in Colours) if (c == colour) return name;
+        return "";
+    }
 }
 
 public sealed class TabStripControl : Control
@@ -44,6 +87,8 @@ public sealed class TabStripControl : Control
     private int _hover = -1;
     private int _hoverClose = -1;
     private bool _hoverNew;
+    private TabGroup? _hoverChip;
+    private double _dropMarker = -1;
     private double _scroll;
 
     public double MaxTabWidth = 220;
@@ -55,6 +100,10 @@ public sealed class TabStripControl : Control
     public event Action? NewTabRequested;
     /// <summary>Right-click on a tab (or null for the empty strip), with the point in control coordinates.</summary>
     public event Action<StripItem?, Point>? MenuRequested;
+    /// <summary>Right-click on a group's chip, with the point in control coordinates.</summary>
+    public event Action<TabGroup, Point>? GroupMenuRequested;
+    /// <summary>A click on a group's chip folded its tabs away or showed them again.</summary>
+    public event Action<TabGroup>? GroupToggled;
 
     /// <summary>Whether a tab can be picked up: along the strip it changes places, out of it it is dropped (the split view).</summary>
     public bool AllowDrag;
@@ -76,6 +125,7 @@ public sealed class TabStripControl : Control
     }
 
     public IReadOnlyList<StripItem> Items => _items;
+    public int IndexOf(StripItem item) => _items.IndexOf(item);
     public StripItem? SelectedItem => _selected >= 0 && _selected < _items.Count ? _items[_selected] : null;
 
     public StripItem Add(string title, object? tag)
@@ -111,6 +161,8 @@ public sealed class TabStripControl : Control
     {
         int next = item == null ? -1 : _items.IndexOf(item);
         if (next == _selected) return;
+        // A tab folded away inside its group comes back with its group when it is chosen.
+        if (next >= 0 && IsHidden(_items[next], next)) _items[next].Group!.Collapsed = false;
         _selected = next;
         if (item != null) item.Activity = false;
         EnsureVisible(_selected);
@@ -133,17 +185,226 @@ public sealed class TabStripControl : Control
     /// <summary>
     /// The tabs on screen together (Shown) are put next to each other, behind the first of them, keeping
     /// their order, so they read as one group in the row. Tabs that are not in the view keep their places.
+    /// A tab in a tab group moves with all the tabs of its group, so the groups stay in one piece.
     /// </summary>
     public void GatherShown()
     {
-        int first = -1, next = 0;
-        for (int i = 0; i < _items.Count; i++)
+        // Blocks: a group is one block, any other tab a block of its own.
+        var blocks = Blocks();
+        int firstBlock = -1, next = 0;
+        for (int b = 0; b < blocks.Count; b++)
         {
-            if (!_items[i].Shown) continue;
-            if (first < 0) { first = i; next = i + 1; continue; }
-            if (i != next) Move(_items[i], next);
+            if (!blocks[b].Any(i => i.Shown)) continue;
+            if (firstBlock < 0) { firstBlock = b; next = b + 1; continue; }
+            if (b != next)
+            {
+                var block = blocks[b];
+                blocks.RemoveAt(b);
+                blocks.Insert(next, block);
+            }
             next++;
         }
+        if (firstBlock < 0) return;
+        var order = blocks.SelectMany(b => b).ToList();
+        if (order.SequenceEqual(_items)) return;
+        var selected = SelectedItem;
+        _items.Clear();
+        _items.AddRange(order);
+        _selected = selected == null ? -1 : _items.IndexOf(selected);
+        EnsureVisible(_selected);
+        InvalidateVisual();
+        TellReader();
+    }
+
+    private List<List<StripItem>> Blocks()
+    {
+        var blocks = new List<List<StripItem>>();
+        TabGroup? previous = null;
+        foreach (var item in _items)
+        {
+            if (item.Group != null && ReferenceEquals(item.Group, previous)) blocks[^1].Add(item);
+            else blocks.Add(new List<StripItem> { item });
+            previous = item.Group;
+        }
+        return blocks;
+    }
+
+    // ---- tab groups (src/Core/Render/TabStrip.cs) ----------------------------------
+
+    /// <summary>The groups, in the order of their first tab.</summary>
+    public IReadOnlyList<TabGroup> Groups
+    {
+        get
+        {
+            var list = new List<TabGroup>();
+            foreach (var item in _items) if (item.Group != null && !list.Contains(item.Group)) list.Add(item.Group);
+            return list;
+        }
+    }
+
+    /// <summary>The tabs of a group, left to right.</summary>
+    public IReadOnlyList<StripItem> ItemsOf(TabGroup group) => _items.Where(i => ReferenceEquals(i.Group, group)).ToList();
+
+    /// <summary>The first colour no group has, then the colours again from the start.</summary>
+    public Color NextGroupColour()
+    {
+        var used = Groups.Select(g => g.Colour).ToList();
+        foreach (var (_, colour) in TabGroup.Colours) if (!used.Contains(colour)) return colour;
+        return TabGroup.Colours[used.Count % TabGroup.Colours.Length].Colour;
+    }
+
+    /// <summary>Put these tabs in a new group, together behind the first of them, keeping their order. Null when none of them is in the strip.</summary>
+    public TabGroup? CreateGroup(IEnumerable<StripItem> items, string title, Color? colour = null)
+    {
+        var wanted = new HashSet<StripItem>(items);
+        var members = _items.Where(wanted.Contains).ToList();
+        if (members.Count == 0) return null;
+        var group = new TabGroup { Title = title ?? "", Colour = colour ?? NextGroupColour() };
+        var selected = SelectedItem;
+        int at = _items.IndexOf(members[0]);
+        foreach (var m in members) _items.Remove(m);
+        _items.InsertRange(Math.Min(at, _items.Count), members);
+        foreach (var m in members) m.Group = group;
+        _selected = selected == null ? -1 : _items.IndexOf(selected);
+        ClampScroll();
+        InvalidateVisual();
+        TellReader();
+        return group;
+    }
+
+    /// <summary>Put a tab at the end of a group.</summary>
+    public void AddToGroup(StripItem item, TabGroup group)
+    {
+        int from = _items.IndexOf(item);
+        if (from < 0 || ReferenceEquals(item.Group, group)) return;
+        int last = _items.FindLastIndex(i => ReferenceEquals(i.Group, group));
+        if (last < 0) return;
+        var selected = SelectedItem;
+        _items.RemoveAt(from);
+        if (from < last) last--;
+        _items.Insert(last + 1, item);
+        item.Group = group;
+        _selected = selected == null ? -1 : _items.IndexOf(selected);
+        ClampScroll();
+        InvalidateVisual();
+        TellReader();
+    }
+
+    /// <summary>Take a tab out of its group; it goes to the place right after it.</summary>
+    public void RemoveFromGroup(StripItem item)
+    {
+        var group = item.Group;
+        if (group == null) return;
+        int from = _items.IndexOf(item);
+        int last = _items.FindLastIndex(i => ReferenceEquals(i.Group, group));
+        item.Group = null;
+        if (from >= 0 && from < last)
+        {
+            var selected = SelectedItem;
+            _items.RemoveAt(from);
+            _items.Insert(last, item);
+            _selected = selected == null ? -1 : _items.IndexOf(selected);
+        }
+        ClampScroll();
+        InvalidateVisual();
+        TellReader();
+    }
+
+    /// <summary>Dissolve a group; its tabs stay where they are.</summary>
+    public void Ungroup(TabGroup group)
+    {
+        foreach (var item in _items) if (ReferenceEquals(item.Group, group)) item.Group = null;
+        ClampScroll();
+        InvalidateVisual();
+        TellReader();
+    }
+
+    /// <summary>Fold a group's tabs away or show them again, as a click on its chip does.</summary>
+    public void ToggleGroup(TabGroup group)
+    {
+        SetCollapsed(group, !group.Collapsed);
+        GroupToggled?.Invoke(group);
+    }
+
+    public void SetCollapsed(TabGroup group, bool collapsed)
+    {
+        if (group.Collapsed == collapsed) return;
+        group.Collapsed = collapsed;
+        ClampScroll();
+        InvalidateVisual();
+        TellReader();
+    }
+
+    /// <summary>The name, colour or fold of a group changed (the tabs stay where they are).</summary>
+    public void GroupChanged()
+    {
+        ClampScroll();
+        InvalidateVisual();
+        TellReader();
+    }
+
+    /// <summary>
+    /// Move a tab to a place in the row. It joins the group it lands inside (between two tabs of one group)
+    /// and leaves its own group when it is moved out of it. Returns the place it ended up at.
+    /// </summary>
+    public int MoveItemToPlace(int from, int to)
+    {
+        if (from < 0 || from >= _items.Count) return from;
+        to = Math.Clamp(to, 0, _items.Count - 1);
+        if (from != to) Move(_items[from], to);
+        return AdoptGroup(to);
+    }
+
+    private int AdoptGroup(int index)
+    {
+        var item = _items[index];
+        var previous = index > 0 ? _items[index - 1].Group : null;
+        var following = index + 1 < _items.Count ? _items[index + 1].Group : null;
+        var old = item.Group;
+        TabGroup? target = null;
+        if (previous != null && ReferenceEquals(previous, following)) target = previous;
+        else if (old != null && previous != null && ReferenceEquals(previous, old)) target = old;
+
+        // Not into a folded group by a slip of the pointer: it goes behind it instead.
+        if (target != null && target.Collapsed && !ReferenceEquals(target, old))
+        {
+            int last = index;
+            for (int i = 0; i < _items.Count; i++) if (ReferenceEquals(_items[i].Group, target)) last = i;
+            if (last > index)
+            {
+                var selected = SelectedItem;
+                _items.RemoveAt(index);
+                _items.Insert(last, item);
+                _selected = selected == null ? -1 : _items.IndexOf(selected);
+                index = last;
+            }
+            target = null;
+        }
+        item.Group = target;
+        ClampScroll();
+        InvalidateVisual();
+        TellReader();
+        return index;
+    }
+
+    /// <summary>Folded away inside its group: the selected tab and the tabs on screen stay.</summary>
+    public bool IsFolded(StripItem item) => IsHidden(item, _items.IndexOf(item));
+
+    private bool IsHidden(StripItem item, int index)
+        => item.Group != null && item.Group.Collapsed && index != _selected && !item.Shown;
+
+    /// <summary>Where a tab is in the row now: no width when it is folded away (for tests).</summary>
+    public Rect TabRect(StripItem item) { LayoutTabs(); return item.Bounds; }
+
+    /// <summary>Where a group's chip is in the row now (for tests).</summary>
+    public Rect ChipRect(TabGroup group) { LayoutTabs(); return group.Chip; }
+
+    /// <summary>The text on a group's chip: the name, or the name and how many tabs it holds while it is folded away.</summary>
+    public string ChipText(TabGroup group)
+    {
+        if (!group.Collapsed) return group.Title;
+        int count = _items.Count(i => ReferenceEquals(i.Group, group));
+        return group.Title.Length == 0 ? count.ToString(CultureInfo.InvariantCulture) : group.Title + " (" + count + ")";
     }
 
     public void Refresh()
@@ -163,9 +424,46 @@ public sealed class TabStripControl : Control
         get
         {
             if (_items.Count == 0) return MaxTabWidth;
-            double available = Math.Max(0, Bounds.Width - NewTabButtonWidth);
-            return Math.Floor(Math.Clamp(available / _items.Count, MinTabWidth, MaxTabWidth));
+            // The chips of the groups take their room first; the tabs that are not folded away share the rest.
+            int visible = 0;
+            double chips = 0;
+            TabGroup? previous = null;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                var item = _items[i];
+                if (item.Group != null && !ReferenceEquals(item.Group, previous)) chips += ChipWidth(item.Group);
+                previous = item.Group;
+                if (!IsHidden(item, i)) visible++;
+            }
+            if (visible == 0) return MaxTabWidth;
+            double available = Math.Max(0, Bounds.Width - NewTabButtonWidth - chips);
+            return Math.Floor(Math.Clamp(available / visible, MinTabWidth, MaxTabWidth));
         }
+    }
+
+    /// <summary>The room a group's chip takes: its name, as wide as the name needs within limits.</summary>
+    private double ChipWidth(TabGroup group)
+    {
+        const double pad = 10, min = 26, max = 150;
+        string text = ChipText(group);
+        if (text.Length == 0) return min + 4;
+        var label = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Face, ChromeTheme.UiFontSize, Brushes.Black);
+        return Math.Clamp(Math.Ceiling(label.WidthIncludingTrailingWhitespace) + 2 * pad, min, max) + 4;
+    }
+
+    /// <summary>How wide all the chips and the tabs that are shown are together.</summary>
+    private double ContentWidth()
+    {
+        double tab = TabWidth, x = 0;
+        TabGroup? previous = null;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (item.Group != null && !ReferenceEquals(item.Group, previous)) x += ChipWidth(item.Group);
+            previous = item.Group;
+            if (!IsHidden(item, i)) x += tab;
+        }
+        return x;
     }
 
     private void LayoutTabs()
@@ -174,8 +472,23 @@ public sealed class TabStripControl : Control
         double x = -_scroll;
         double close = 20;
         double h = Bounds.Height;
-        foreach (var item in _items)
+        TabGroup? previous = null;
+        for (int i = 0; i < _items.Count; i++)
         {
+            var item = _items[i];
+            if (item.Group != null && !ReferenceEquals(item.Group, previous))
+            {
+                double chip = ChipWidth(item.Group);
+                item.Group.Chip = new Rect(x, 0, chip, h);
+                x += chip;
+            }
+            previous = item.Group;
+            if (IsHidden(item, i))
+            {
+                item.Bounds = new Rect(x, 0, 0, h);
+                item.CloseBounds = default;
+                continue;
+            }
             item.Bounds = new Rect(x, 0, width, h);
             item.CloseBounds = new Rect(x + width - close - 6, Math.Round((h - close) / 2), close, close);
             x += width;
@@ -185,15 +498,16 @@ public sealed class TabStripControl : Control
     private void ClampScroll()
     {
         double viewport = Math.Max(0, Bounds.Width - NewTabButtonWidth);
-        double max = Math.Max(0, _items.Count * TabWidth - viewport);
+        double max = Math.Max(0, ContentWidth() - viewport);
         _scroll = Math.Clamp(_scroll, 0, max);
     }
 
     private void EnsureVisible(int index)
     {
         if (index < 0 || index >= _items.Count) return;
-        double width = TabWidth;
-        double left = index * width, right = left + width;
+        LayoutTabs();
+        // Where the tab lies in the whole row, not in the part that is scrolled into view.
+        double left = _items[index].Bounds.Left + _scroll, right = _items[index].Bounds.Right + _scroll;
         double viewport = Math.Max(0, Bounds.Width - NewTabButtonWidth);
         if (left - _scroll < 0) _scroll = left;
         else if (right - _scroll > viewport) _scroll = right - viewport;
@@ -212,7 +526,7 @@ public sealed class TabStripControl : Control
         get
         {
             // Straight after the last tab while there is room, then pinned to the right edge.
-            double afterTabs = _items.Count * TabWidth - _scroll;
+            double afterTabs = ContentWidth() - _scroll;
             double x = Math.Min(afterTabs + 4, Bounds.Width - NewTabButtonWidth);
             return new Rect(Math.Max(0, x), 3, NewTabButtonWidth, Bounds.Height - 7);
         }
@@ -234,10 +548,12 @@ public sealed class TabStripControl : Control
         {
             for (int i = 0; i < _items.Count; i++)
             {
-                if (_items[i].Bounds.Right < 0 || _items[i].Bounds.Left > clip.Right) continue;
+                if (_items[i].Bounds.Width <= 0 || _items[i].Bounds.Right < 0 || _items[i].Bounds.Left > clip.Right) continue;
                 DrawTab(ctx, _items[i], i, t);
             }
             DrawGroups(ctx, t);
+            DrawChips(ctx, clip);
+            DrawDropMarker(ctx, t);
         }
         DrawNewTabButton(ctx, t);
         ctx.DrawLine(new Pen(new SolidColorBrush(t.Border), 1), new Point(0, bounds.Height - 0.5), new Point(bounds.Width, bounds.Height - 0.5));
@@ -262,6 +578,43 @@ public sealed class TabStripControl : Control
         }
     }
 
+    /// <summary>The name of each group, on a pill in the group's colour, at the head of its tabs.</summary>
+    private void DrawChips(DrawingContext ctx, Rect clip)
+    {
+        TabGroup? previous = null;
+        foreach (var item in _items)
+        {
+            var group = item.Group;
+            bool first = group != null && !ReferenceEquals(group, previous);
+            previous = group;
+            if (!first) continue;
+            var chip = group!.Chip;
+            if (chip.Right < 0 || chip.Left > clip.Right) continue;
+            var pill = new Rect(chip.Left + 3, 5, Math.Max(0, chip.Width - 6), Math.Max(0, Bounds.Height - 11));
+            bool hot = ReferenceEquals(group, _hoverChip);
+            Color fill = hot ? ChromeTheme.Blend(Colors.White, group.Colour, 0.18) : group.Colour;
+            ctx.DrawRectangle(new SolidColorBrush(fill), null, pill, 6, 6);
+            string text = ChipText(group);
+            if (text.Length == 0) continue;
+            Color ink = ChromeTheme.Luminance(fill) > 0.58 ? Color.FromRgb(20, 22, 28) : Colors.White;
+            var label = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Face, ChromeTheme.UiFontSize, new SolidColorBrush(ink))
+            {
+                MaxTextWidth = Math.Max(1, pill.Width - 4),
+                MaxLineCount = 1,
+                Trimming = TextTrimming.CharacterEllipsis,
+                TextAlignment = TextAlignment.Center,
+            };
+            ctx.DrawText(label, new Point(pill.Left + 2, Math.Round(pill.Top + (pill.Height - label.Height) / 2)));
+        }
+    }
+
+    /// <summary>A line where connections dragged from the session list would be put.</summary>
+    private void DrawDropMarker(DrawingContext ctx, ChromeTheme t)
+    {
+        if (_dropMarker < 0) return;
+        ctx.FillRectangle(new SolidColorBrush(t.Accent), new Rect(_dropMarker - 1, 3, 3, Math.Max(0, Bounds.Height - 7)));
+    }
+
     private void DrawTab(DrawingContext ctx, StripItem item, int index, ChromeTheme t)
     {
         bool selected = index == _selected;
@@ -271,6 +624,14 @@ public sealed class TabStripControl : Control
 
         Color back = selected ? t.Surface : hovered ? t.SurfaceAlt : t.Background;
         ctx.FillRectangle(new SolidColorBrush(back), r);
+
+        // A tab in a group is washed with the group's colour and has a line of it along its top.
+        if (item.Group is { } group)
+        {
+            var g = group.Colour;
+            ctx.FillRectangle(new SolidColorBrush(Color.FromArgb((byte)(selected ? 38 : 24), g.R, g.G, g.B)), r);
+            ctx.FillRectangle(new SolidColorBrush(g), new Rect(r.Left, 0, r.Width, 3));
+        }
 
         // The selected tab is marked with a rule along its top edge.
         if (selected) ctx.FillRectangle(new SolidColorBrush(t.Accent), new Rect(r.Left, 0, r.Width, 2));
@@ -386,34 +747,98 @@ public sealed class TabStripControl : Control
                 if (new Rect(Bounds.Size).Contains(p))
                 {
                     // Along the strip: the tab takes the place of the one it is over.
+                    // It joins the group it lands inside and leaves its own when moved out of it.
                     int over = TabAt(p);
-                    if (over >= 0 && over != _items.IndexOf(_dragItem)) Move(_dragItem, over);
+                    int at = _items.IndexOf(_dragItem);
+                    if (over >= 0 && over != at) MoveItemToPlace(at, over);
                 }
                 TabDragMoved?.Invoke(_dragItem, p);
                 return;
             }
         }
         int hover = TabAt(p);
+        var chip = hover < 0 ? ChipAt(p) : null;
         int close = hover >= 0 && _items[hover].CloseBounds.Contains(p) ? hover : -1;
         bool overNew = NewTabBounds.Contains(p);
-        if (hover == _hover && close == _hoverClose && overNew == _hoverNew) return;
-        if (hover != _hover)
+        if (hover == _hover && close == _hoverClose && overNew == _hoverNew && ReferenceEquals(chip, _hoverChip)) return;
+        if (hover != _hover || !ReferenceEquals(chip, _hoverChip))
         {
             ToolTip.SetIsOpen(this, false);
-            string? tip = hover >= 0 ? _items[hover].Tooltip : overNew ? "New connection" : null;
+            string? tip = chip != null ? (chip.Title.Length == 0 ? "Group" : chip.Title) + ": click to " + (chip.Collapsed ? "show" : "fold away") + " its tabs, right-click for more"
+                : hover >= 0 ? _items[hover].Tooltip : overNew ? "New connection" : null;
             ToolTip.SetTip(this, string.IsNullOrEmpty(tip) ? null : tip);
         }
-        _hover = hover; _hoverClose = close; _hoverNew = overNew;
+        _hover = hover; _hoverClose = close; _hoverNew = overNew; _hoverChip = chip;
         InvalidateVisual();
     }
 
     protected override void OnPointerExited(PointerEventArgs e)
     {
         base.OnPointerExited(e);
-        _hover = -1; _hoverClose = -1; _hoverNew = false;
+        _hover = -1; _hoverClose = -1; _hoverNew = false; _hoverChip = null;
         ToolTip.SetTip(this, null);
         InvalidateVisual();
     }
+
+    /// <summary>The group whose chip is under a point, or null.</summary>
+    private TabGroup? ChipAt(Point p)
+    {
+        LayoutTabs();
+        TabGroup? previous = null;
+        foreach (var item in _items)
+        {
+            var group = item.Group;
+            if (group != null && !ReferenceEquals(group, previous) && group.Chip.Contains(p) && p.X < Bounds.Width - NewTabButtonWidth) return group;
+            previous = group;
+        }
+        return null;
+    }
+
+    // ---- connections dragged in from the session list ------------------------------------
+
+    /// <summary>The place in the row (before the tab at that index) and the x of the gap for a point in the strip.</summary>
+    public int GapAt(Point p, out double gapX)
+    {
+        LayoutTabs();
+        gapX = 4;
+        int index = _items.Count;
+        TabGroup? previous = null;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (item.Group != null && !ReferenceEquals(item.Group, previous))
+            {
+                if (p.X < item.Group.Chip.Right) { gapX = item.Group.Chip.Left; return i; }
+                gapX = item.Group.Chip.Right;
+            }
+            previous = item.Group;
+            if (item.Bounds.Width <= 0) continue;
+            if (p.X < item.Bounds.Left + item.Bounds.Width / 2) { gapX = item.Bounds.Left; return i; }
+            gapX = item.Bounds.Right;
+            index = i + 1;
+        }
+        return index;
+    }
+
+    /// <summary>Mark the place between tabs where connections dragged from the list would be put, for a point in this control; returns the place (before the tab at that index).</summary>
+    public int ShowDropMarker(Point p)
+    {
+        int index = GapAt(p, out double x);
+        if (_dropMarker != x) { _dropMarker = x; InvalidateVisual(); }
+        return index;
+    }
+
+    public void HideDropMarker()
+    {
+        if (_dropMarker < 0) return;
+        _dropMarker = -1;
+        InvalidateVisual();
+    }
+
+    /// <summary>The marker is showing (for tests).</summary>
+    public bool DropMarkerVisible => _dropMarker >= 0;
+    /// <summary>Where the marker is, in this control's coordinates (for tests).</summary>
+    public double DropMarkerX => _dropMarker;
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
@@ -421,6 +846,14 @@ public sealed class TabStripControl : Control
         var p = e.GetPosition(this);
         var props = e.GetCurrentPoint(this).Properties;
         int index = TabAt(p);
+        // A click on a group's chip folds its tabs away (or shows them); a right click opens its menu.
+        if (index < 0 && !NewTabBounds.Contains(p) && ChipAt(p) is { } chip)
+        {
+            e.Handled = true;
+            if (props.IsLeftButtonPressed) ToggleGroup(chip);
+            else if (props.IsRightButtonPressed) GroupMenuRequested?.Invoke(chip, p);
+            return;
+        }
         if (props.IsRightButtonPressed)
         {
             MenuRequested?.Invoke(index >= 0 ? _items[index] : null, p);

@@ -68,6 +68,15 @@ public sealed class SessionTreeView : Control
     /// <summary>Whether a row can be picked up at all.</summary>
     public Func<SessionNode, bool>? CanDrag;
     public event Action<SessionNode, SessionNode?, DropPosition>? Dropped;
+    /// <summary>
+    /// Asked while rows are dragged outside the list (over the tabs, the panes, the start page): whether the point
+    /// there (in this control's coordinates) takes them. The host shows where they would land, and says yes or no.
+    /// </summary>
+    public Func<IReadOnlyList<SessionNode>, Point, bool>? OutsideQuery;
+    /// <summary>The rows dragged out of the list were let go where <see cref="OutsideQuery"/> said yes; the point is in this control's coordinates.</summary>
+    public event Action<IReadOnlyList<SessionNode>, Point>? DroppedOutside;
+    /// <summary>The rows being dragged are back over the list, or let go, or the drag was cancelled: the host takes its markers away.</summary>
+    public event Action? OutsideDragEnded;
 
     public SessionTreeView()
     {
@@ -573,8 +582,41 @@ public sealed class SessionTreeView : Control
         return y < h / 2 ? DropPosition.Before : DropPosition.After;
     }
 
+    // Dragged out of the list sideways: over the tabs or the panes, where connections open.
+    private bool _outside;
+    private bool _outsideTakes;
+
+    private bool IsOutside(Point p) => p.X < 0 || p.X >= Bounds.Width;
+
+    /// <summary>A row that can be dragged out of the list to open it: a connection (also one in the Pinned section) or a folder.</summary>
+    private bool CanPickUp(SessionNode node)
+        => CanDrag?.Invoke(node) == true || (OutsideQuery != null && node.Kind is NodeKind.Profile or NodeKind.Folder);
+
+    private void LeaveOutside()
+    {
+        if (!_outside) return;
+        _outside = false;
+        _outsideTakes = false;
+        Cursor = new Cursor(StandardCursorType.No);
+        OutsideDragEnded?.Invoke();
+    }
+
     private void UpdateDrop(Point p)
     {
+        if (_drag != null && OutsideQuery != null && IsOutside(p))
+        {
+            // Not a move inside the list: nothing is marked in it, and the host says whether the point takes the rows.
+            _outside = true;
+            _hoverFolder = null;
+            _outsideTakes = OutsideQuery(_dragSet, p);
+            bool changed = _dropTarget != null || _dropAllowed;
+            _dropTarget = null;
+            _dropAllowed = false;
+            Cursor = new Cursor(_outsideTakes ? StandardCursorType.DragCopy : StandardCursorType.No);
+            if (changed) InvalidateVisual();
+            return;
+        }
+        LeaveOutside();
         // Near the top or bottom edge the list scrolls, so a drop can reach rows out of sight.
         if (Parent is ScrollViewer sv)
         {
@@ -609,6 +651,7 @@ public sealed class SessionTreeView : Control
         _press = null;
         if (_drag == null) return;
         _drag = null;
+        LeaveOutside();
         if (!keepSet) _dragSet = Array.Empty<SessionNode>();
         _dropTarget = null;
         _dropAllowed = false;
@@ -621,10 +664,12 @@ public sealed class SessionTreeView : Control
     {
         base.OnPointerReleased(e);
         var source = _drag;
-        if (source != null) UpdateDrop(e.GetPosition(this));
+        var at = e.GetPosition(this);
+        if (source != null) UpdateDrop(at);
         var target = _dropTarget;
         var position = _dropPosition;
         bool allowed = _dropAllowed;
+        bool takenOutside = source != null && _outside && _outsideTakes;
         var set = _dragSet;
         // A plain click on one of several picked rows that was not dragged: that row alone, now.
         var narrow = source == null ? _pendingNarrow : null;
@@ -632,7 +677,12 @@ public sealed class SessionTreeView : Control
         EndDrag(keepSet: true);
         _pendingNarrow = narrow;
         NarrowToPending();
-        if (source != null && allowed)
+        if (takenOutside)
+        {
+            try { DroppedOutside?.Invoke(set, at); }
+            finally { _dragSet = Array.Empty<SessionNode>(); }
+        }
+        else if (source != null && allowed)
         {
             _dragSet = set;
             try { Dropped?.Invoke(source, target, position); }
@@ -654,7 +704,7 @@ public sealed class SessionTreeView : Control
         var list = new List<SessionNode>();
         foreach (var n in Picked)
         {
-            if (!IsPickable(n) || CanDrag?.Invoke(n) == false) continue;
+            if (!IsPickable(n) || !CanPickUp(n)) continue;
             bool inside = false;
             for (var up = n.Parent; up != null; up = up.Parent) if (_picked.Contains(up)) { inside = true; break; }
             if (!inside) list.Add(n);
@@ -879,7 +929,7 @@ public sealed class SessionTreeView : Control
         if (keepSet) _pendingNarrow = node;
         else Select(node);
         // A row that may be moved can be picked up from here on.
-        if (e.ClickCount == 1 && CanDrag?.Invoke(node) == true)
+        if (e.ClickCount == 1 && CanPickUp(node))
         {
             _press = node;
             _pressPoint = p;
