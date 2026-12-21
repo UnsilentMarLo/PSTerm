@@ -330,7 +330,7 @@ $t = $t -replace '(?s)(GigabitEthernet0/1 is up.*?)0 input errors, 0 CRC', '${1}
 
     Test-Case 'a MAC address in any usual notation becomes the Cisco form, anything else becomes nothing' {
         foreach ($m in 'aa:bb:cc:dd:ee:ff', 'AA-BB-CC-DD-EE-FF', 'aabb.ccdd.eeff', 'AABBCCDDEEFF', ' aabb.ccdd.eeff ') { Assert-Equal 'aabb.ccdd.eeff' (ConvertTo-PSTermMac $m) "for '$m'" }
-        foreach ($m in '', 'hello', 'aabb.ccdd.eef', '192.168.1.1', 'gg:bb:cc:dd:ee:ff') { Assert-Equal '' (ConvertTo-PSTermMac $m) "for '$m'" }
+        foreach ($m in '', 'hello', 'aabb.ccdd.eef', '192.168.1.1', '169.254.100.100', '192.168.100.101', '100.100.100.100', 'gg:bb:cc:dd:ee:ff') { Assert-Equal '' (ConvertTo-PSTermMac $m) "for '$m'" }
     }
     Test-Case 'the MAC table, the ARP table and the interface descriptions are read' {
         $mac = @(ConvertFrom-PSTermIosMacTable (Lines 'lab-edge-show-mac-0011.2233.4455.txt'))
