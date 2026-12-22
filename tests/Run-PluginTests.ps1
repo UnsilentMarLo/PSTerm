@@ -94,6 +94,13 @@ try {
         Assert-Equal -26.7 $t[1].RxPower; Assert-Equal '--' $t[1].RxPowerFlag
         Assert-True ($null -eq $t[2].RxPower) 'N/A is null'
     }
+    Test-Case 'show interfaces transceiver on a Catalyst 9200CX: values that do not sit under the dashes' {
+        # Captured from a C9200CX-8P-2X2G (IOS XE 17.9) with a GLC-SX-MMD and no fibre: the cells are offset from the dashes.
+        $t = @(ConvertFrom-PSTermIosTransceiver (Lines 'lab-c9200cx-show-transceiver.txt'))
+        Assert-Equal 1 $t.Count
+        Assert-Equal 'Te1/1/4' $t[0].Port; Assert-Equal 34.3 $t[0].Temperature; Assert-Equal 3.3 $t[0].Voltage; Assert-Equal 3.4 $t[0].BiasCurrent
+        Assert-Equal -6.5 $t[0].TxPower; Assert-Equal -40 $t[0].RxPower
+    }
     Test-Case 'a device without transceiver data gives no rows' {
         Assert-Equal 0 @(ConvertFrom-PSTermIosTransceiver @('Diagnostic Monitoring is not implemented.')).Count
     }
@@ -323,7 +330,7 @@ $t = $t -replace '(?s)(GigabitEthernet0/1 is up.*?)0 input errors, 0 CRC', '${1}
 
     Test-Case 'a MAC address in any usual notation becomes the Cisco form, anything else becomes nothing' {
         foreach ($m in 'aa:bb:cc:dd:ee:ff', 'AA-BB-CC-DD-EE-FF', 'aabb.ccdd.eeff', 'AABBCCDDEEFF', ' aabb.ccdd.eeff ') { Assert-Equal 'aabb.ccdd.eeff' (ConvertTo-PSTermMac $m) "for '$m'" }
-        foreach ($m in '', 'hello', 'aabb.ccdd.eef', '192.168.1.1', 'gg:bb:cc:dd:ee:ff') { Assert-Equal '' (ConvertTo-PSTermMac $m) "for '$m'" }
+        foreach ($m in '', 'hello', 'aabb.ccdd.eef', '192.168.1.1', '169.254.100.100', '192.168.100.101', '100.100.100.100', 'gg:bb:cc:dd:ee:ff') { Assert-Equal '' (ConvertTo-PSTermMac $m) "for '$m'" }
     }
     Test-Case 'the MAC table, the ARP table and the interface descriptions are read' {
         $mac = @(ConvertFrom-PSTermIosMacTable (Lines 'lab-edge-show-mac-0011.2233.4455.txt'))

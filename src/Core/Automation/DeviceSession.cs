@@ -562,7 +562,9 @@ namespace PSTerm.Automation
                 }
 
                 // Never while a password is being checked: that Enter would be taken as an answer to whatever comes next.
-                if (pending.Length == 0 && QuietMs >= WakeAfterMs && unchecked(Environment.TickCount - lastWake) >= WakeEveryMs &&
+                // A line of console noise alone (a %SYS-5-CONFIG_I that IOS prints after the prompt without redrawing it,
+                // seen by a session opened a moment after a change) is no prompt either: it needs the same key.
+                if ((pending.Length == 0 || Hit(_noise, pending)) && QuietMs >= WakeAfterMs && unchecked(Environment.TickCount - lastWake) >= WakeEveryMs &&
                     unchecked(Environment.TickCount - secretTick) >= 10000)
                 {
                     // A serial console showing nothing is usually waiting for a key. Asked again

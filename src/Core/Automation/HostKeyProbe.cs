@@ -96,6 +96,11 @@ namespace PSTerm.Automation
                 // The same connection, aimed at an empty known_hosts that it may fill.
                 SshLaunchOptions probe = Clone(options);
                 probe.RemoteCommand = null;
+                // ssh takes the FIRST value it is given for an option, so these go before the connection's own extra
+                // options: a connection with a UserKnownHostsFile of its own would otherwise win, the temporary file
+                // would never be written and the probe would report that the server offered no key.
+                List<string> own = probe.ExtraOptions;
+                probe.ExtraOptions = new List<string>();
                 probe.ExtraOptions.Add("UserKnownHostsFile=" + temp);
                 probe.ExtraOptions.Add("GlobalKnownHostsFile=NUL");
                 probe.ExtraOptions.Add("StrictHostKeyChecking=no");
@@ -104,6 +109,7 @@ namespace PSTerm.Automation
                 probe.ExtraOptions.Add("KbdInteractiveAuthentication=no");
                 probe.ExtraOptions.Add("ConnectTimeout=8");
                 probe.ExtraOptions.Add("LogLevel=ERROR");
+                probe.ExtraOptions.AddRange(own);
 
                 string commandLine = ConPtyCommands.BuildSshCommandLine(probe);
                 string exe, args;

@@ -156,6 +156,18 @@ Test-Case 'a silent serial console is still woken with an Enter after a short si
     $t.Session.Dispose()
 }
 
+Test-Case 'a console that shows only a log line, with no prompt redrawn, is woken with an Enter' {
+    # Found on a real Catalyst 9200: a session opened just after a change sees %SYS-5-CONFIG_I and nothing else,
+    # because IOS prints it after the prompt and does not draw the prompt again.
+    $t = New-Device -StartDelayMs 600000                             # says nothing of its own but the log line
+    $t.Session.WakeAfterMs = 700; $t.Session.WakeEveryMs = 700
+    $t.Device.Emit("`r`n*Dec 21 08:22:39.673: %SYS-5-CONFIG_I: Configured from console by console")     # the cursor stays on that line
+    $problem = $t.Session.Open($null, $null, $null, $false, 15000)
+    Assert-Equal '' $problem 'a lone log line was taken for the prompt'
+    Assert-True (@($t.Device.Sent) -contains '') 'the console was never woken'
+    $t.Session.Dispose()
+}
+
 Test-Case 'a login that asks for a password nobody supplied says so' {
     $t = New-Device -Login
     $problem = $t.Session.Open($null, $null, $null, $false, 8000)

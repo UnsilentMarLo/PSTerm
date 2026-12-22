@@ -227,8 +227,13 @@ function ConvertFrom-PSTermIosTransceiver {
             $row = $lines[$j]
             if (-not $row.Trim()) { break }
             $obj = [ordered]@{}
+            # A Catalyst 9200 (IOS XE 17) prints its values at other columns than its dashes, so slicing at the
+            # dashes reads half a number or the next column's. A row with exactly one word per column is split at
+            # its spaces instead; a row with an empty cell still goes by the dashes.
+            $words = @($row.Trim() -split '\s+')
+            $byWord = ($words.Count -eq $keys.Count)
             for ($c = 0; $c -lt $keys.Count; $c++) {
-                $raw = & $slice $row $spans[$c]
+                $raw = $(if ($byWord) { $words[$c] } else { & $slice $row $spans[$c] })
                 if ($c -eq 0) { $obj['Port'] = $raw; continue }
                 $key = $keys[$c]
                 if ($raw -match '^(-?\d+(?:\.\d+)?)\s*(\+\+|--|\+|-)?$') {

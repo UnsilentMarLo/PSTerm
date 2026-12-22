@@ -2688,6 +2688,43 @@ try {
         Assert-Equal $c.id $saved.loginCredentialId 'the saved login was dropped'
     }
 
+    Test-Case 'credentials: Show reads out the saved password (the box is empty by design), and does nothing where none is saved' {
+        # Bug report: clicking Show made the ******** disappear and showed nothing.
+        Reset-Store
+        $null = Set-PSTermCredential -Store $state.Store -Root $state.Root -Name 'Core' -Username 'netadmin' -Secret 'core-secret'
+        $null = Set-PSTermCredential -Store $state.Store -Root $state.Root -Name 'Bare' -Username 'nobody'
+        Save-PSTermProfiles -Root $state.Root -Store $state.Store
+        $got = @{}
+        Use-Editor { Show-PSTermCredentialManager -State $state } {
+            param($f)
+            $all = New-Object System.Collections.ArrayList
+            $stack = New-Object System.Collections.Stack; $stack.Push($f)
+            while ($stack.Count) { $c = $stack.Pop(); [void]$all.Add($c); foreach ($k in $c.Controls) { $stack.Push($k) } }
+            $list = @($all | Where-Object { $_ -is [System.Windows.Forms.ListBox] })[0]
+            $box = @($all | Where-Object { $_ -is [System.Windows.Forms.TextBox] -and $_.UseSystemPasswordChar })[0]
+            $show = @($all | Where-Object { $_ -is [System.Windows.Forms.Button] -and $_.Text -eq 'Show' })[0]
+            $names = @($list.Items)
+            $list.SelectedIndex = $names.IndexOf('Core')
+            $got.Empty = $box.Text
+            $show.PerformClick()
+            $got.Shown = $box.Text; $got.Visible = -not $box.UseSystemPasswordChar; $got.Label = $show.Text
+            $show.PerformClick()
+            $got.Hidden = $box.UseSystemPasswordChar; $got.LabelAgain = $show.Text
+            $list.SelectedIndex = $names.IndexOf('Bare')
+            $got.BareAfterSwitch = $box.Text
+            $show.PerformClick()
+            $got.BareShown = $box.Text
+        }
+        Assert-Equal '' $got.Empty 'the saved password was put in the box without being asked for'
+        Assert-Equal 'core-secret' $got.Shown 'Show did not read out the saved password'
+        Assert-True $got.Visible 'the password stayed hidden after Show'
+        Assert-Equal 'Hide' $got.Label
+        Assert-True $got.Hidden 'Hide did not hide it again'
+        Assert-Equal 'Show' $got.LabelAgain
+        Assert-Equal '' $got.BareAfterSwitch 'the password of the other credential was still in the box'
+        Assert-Equal '' $got.BareShown 'a credential without a password showed one'
+    }
+
     Test-Case 'the editor offers the saved credentials: picking one replaces the typed user and password' {
         Reset-Store
         $c = Set-PSTermCredential -Store $state.Store -Root $state.Root -Name 'Core' -Username 'netadmin' -Secret 'core-secret'

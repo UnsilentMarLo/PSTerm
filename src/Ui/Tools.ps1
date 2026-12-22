@@ -107,7 +107,9 @@ function New-PSTermPasswordField {
         A password box with a Show/Hide button. The text box is on the .Tag of the
         returned panel.
     #>
-    param([string]$Value = '', $Tips, [string]$Tip = '')
+    # -Reveal: for a box that is left empty although a password is saved. Show asks it for the saved password,
+    # so the button shows something instead of only taking the cue away.
+    param([string]$Value = '', $Tips, [string]$Tip = '', [scriptblock]$Reveal = $null)
 
     $panel = New-Object System.Windows.Forms.TableLayoutPanel
     $panel.ColumnCount = 2
@@ -137,8 +139,13 @@ function New-PSTermPasswordField {
     $toggle.Margin = New-Object System.Windows.Forms.Padding(0)
     $toggle.TabStop = $false
     $toggle.Add_Click({
+        $showing = $box.UseSystemPasswordChar        # about to be shown
         $box.UseSystemPasswordChar = -not $box.UseSystemPasswordChar
         $toggle.Text = if ($box.UseSystemPasswordChar) { 'Show' } else { 'Hide' }
+        if ($showing -and $Reveal -and $box.Text.Length -eq 0) {
+            $saved = & $Reveal
+            if ($saved) { $box.Text = [string]$saved }
+        }
     }.GetNewClosure())
 
     $panel.Controls.Add($box, 0, 0)
@@ -313,12 +320,21 @@ function Show-PSTermCredentialManager {
     $right.Dock = 'Top'
     $nameBox = Add-PSTermField $right 'Name' (New-PSTermTextField '') $theme -Tip 'What the credential is for, for example "Core switches" or "Lab enable". It is the name you pick it by.' -Tips $shell.Tips
     $userBox = Add-PSTermField $right 'User name' (New-PSTermTextField '') $theme -Tip 'The name to log in with. Leave empty for a password that is used on its own, such as an enable password.' -Tips $shell.Tips
-    $secretPanel = New-PSTermPasswordField -Tips $shell.Tips -Tip 'Stored encrypted and never written to the connection file.'
+    # One object shared by the handlers below (a closure copies variables, but not what a variable points at).
+    $edit = @{ Id = '' }
+    # Show on a credential that has a saved password: the box is empty by design, so Show reads the password out.
+    $reveal = {
+        $c = if ($edit.Id) { Get-PSTermCredentialById -Store $State.Store -Id $edit.Id } else { $null }
+        if (-not $c) { return '' }
+        $s = Get-PSTermSecret -Root $State.Root -Key ([string]$c.secretKey)
+        if ($null -eq $s) { '' } else { [string]$s }
+    }.GetNewClosure()
+    $secretPanel = New-PSTermPasswordField -Tips $shell.Tips -Tip 'Stored encrypted and never written to the connection file. Show reads out the saved password.' -Reveal $reveal
     [void](Add-PSTermField $right 'Password' $secretPanel $theme)
     $secretBox = $secretPanel.Tag
 
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = "$($script:PSTermSavedPasswordMark) means a password is saved. Type a new one to replace it."
+    $hint.Text = "$($script:PSTermSavedPasswordMark) means a password is saved. Type a new one to replace it, or press Show to read it out."
     $hint.ForeColor = $theme.TextMuted
     $hint.Tag = 'muted'
     $hint.Dock = 'Top'
@@ -362,8 +378,6 @@ function Show-PSTermCredentialManager {
     $shell.Body.Controls.Add($right)
     $shell.Body.Controls.Add($list)
 
-    # One object shared by the handlers below (a closure copies variables, but not what a variable points at).
-    $edit = @{ Id = '' }
     $mark = $script:PSTermSavedPasswordMark
     $refresh = {
         $list.Items.Clear()

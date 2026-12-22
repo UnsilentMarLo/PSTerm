@@ -18,6 +18,8 @@ function ConvertTo-PSTermMac {
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
 
+    # An IPv4 address is not a MAC: four three-digit octets (169.254.100.100) are twelve digits once the dots are gone.
+    if ($Text.Trim() -match '^\d{1,3}(\.\d{1,3}){3}$') { return '' }
     $hex = ($Text.Trim() -replace '[:\-.\s]', '').ToLowerInvariant()
     if ($hex -notmatch '^[0-9a-f]{12}$') { return '' }
     '{0}.{1}.{2}' -f $hex.Substring(0, 4), $hex.Substring(4, 4), $hex.Substring(8, 4)
