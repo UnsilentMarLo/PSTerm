@@ -1395,6 +1395,35 @@ try {
         Assert-True ($probe.Error.Length -gt 0) 'no error text'
     }
 
+    Test-Case 'a connection with its own known_hosts file has it looked in, and a trusted key is saved there' {
+        $files = { param($options) [PSTerm.Automation.HostKeyProbe]::KnownHostsFilesFor([string[]]@($options), 'sw1') -join '|' }
+        $usual = [PSTerm.Automation.HostKeyProbe]::KnownHostsPath
+        $home1 = [Environment]::GetFolderPath('UserProfile')
+        $own = Join-Path $sandbox 'own hosts\known_hosts'        # a space on purpose
+        Assert-Equal $usual (& $files @('ConnectTimeout=5'))
+        Assert-Equal "$own|second" (& $files @('ConnectTimeout=5', "UserKnownHostsFile=`"$own`" second"))
+        Assert-Equal (Join-Path $home1 'kh_sw1') (& $files @('userknownhostsfile ~/kh_%h'))
+        Assert-Equal $usual (& $files @('UserKnownHostsFile=NUL', 'UserKnownHostsFile=ignored')) 'ssh takes the first value'
+
+        $profile = New-PSTermProfile; $profile.ssh.host = '127.0.0.1'; $profile.ssh.port = 1
+        $profile.ssh.extraOptions = @("UserKnownHostsFile=`"$own`"")
+        $probe = [PSTerm.Automation.HostKeyProbe]::Start((New-PSTermSshOptions -Profile $profile -User 'x'))
+        Assert-True (Wait-Until { $probe.Done } 20000) 'the probe never finished'
+        Assert-True (-not $probe.Known) 'known before anything was saved'
+        # nothing answers on that port, so a key is put into the probe by hand
+        $key = New-Object PSTerm.Automation.HostKeyInfo
+        $key.KnownHostsLine = '[127.0.0.1]:1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+        $list = [PSTerm.Automation.HostKeyProbe].GetField('_keys', [System.Reflection.BindingFlags]'Instance,NonPublic').GetValue($probe)
+        $list.Add($key)
+        [PSTerm.Automation.HostKeyProbe]::Trust($probe)
+        Assert-True (Test-Path -LiteralPath $own) 'the key was not saved in the connection''s own file'
+        Assert-Equal $key.KnownHostsLine (@(Get-Content -LiteralPath $own)[0])
+
+        $again = [PSTerm.Automation.HostKeyProbe]::Start((New-PSTermSshOptions -Profile $profile -User 'x'))
+        Assert-True (Wait-Until { $again.Done } 20000) 'the second probe never finished'
+        Assert-True $again.Known "the key saved in the connection's own file was not found: $($again.Error)"
+    }
+
     Test-Case 'the real ssh.exe is used to read a public server''s host keys, without logging in' -Network {
         $profile = New-PSTermProfile; $profile.ssh.host = 'ssh.github.com'; $profile.ssh.port = 443
         $probe = [PSTerm.Automation.HostKeyProbe]::Start((New-PSTermSshOptions -Profile $profile -User 'git'))
@@ -2039,6 +2068,51 @@ try {
             Set-PSTermPaneLayout -State $state -Layout 'Single' -NoSave
             while ($strip.Count -gt $baseline) { Close-PSTermTab -State $state -Index ($strip.Count - 1) -Force }
             foreach ($p in $profiles) { try { [void](Remove-PSTermProfile -Store $state.Store -Id ([string]$p.id)) } catch { } }
+        }
+    }
+    Test-Case 'the resize pointer of the gap between panes does not stay over the terminals' {
+        $baseline = $state.TabStrip.Count
+        $paneHost = $state.PaneHost
+        try {
+            foreach ($n in 'ptr-1', 'ptr-2') {
+                $p = New-PSTermProfile -Name $n -Type 'Shell'; $p.shell.commandLine = 'cmd.exe /q /k prompt sw1#'
+                [void](New-PSTermSessionTab -State $state -Profile $p)
+                Pump 300
+                if ($paneHost.PaneCount -eq 1) { Set-PSTermPaneLayout -State $state -Layout 'Columns' -NoSave; Pump 300 }
+            }
+            Pump 800
+            $panes = @($paneHost.Panes)
+            Assert-Equal 2 $panes.Count 'two panes'
+            Assert-True ($panes[0] -and $panes[1]) 'both panes need a terminal'
+            $gapX = [int](($panes[0].Right + $panes[1].Left) / 2)
+            $midY = [int]($panes[0].Top + $panes[0].Height / 2)
+
+            # the messages Windows sends: a move in the gap, then "the mouse left" when it goes on into a terminal
+            if (-not ('PSTerm.Tests.Msg' -as [type])) {
+                Add-Type -Namespace PSTerm.Tests -Name Msg -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, int msg, System.IntPtr w, System.IntPtr l);'
+            }
+            $at = [IntPtr](($midY -shl 16) -bor $gapX)
+            [void][PSTerm.Tests.Msg]::SendMessage($paneHost.Handle, 0x0200, [IntPtr]::Zero, $at)
+            Assert-True ($paneHost.Cursor -eq [System.Windows.Forms.Cursors]::VSplit) "no resize pointer over the gap: $($paneHost.Cursor)"
+            [void][PSTerm.Tests.Msg]::SendMessage($paneHost.Handle, 0x02A3, [IntPtr]::Zero, [IntPtr]::Zero)
+            Assert-True ($panes[0].Cursor -ne [System.Windows.Forms.Cursors]::VSplit) 'the left terminal still shows the resize pointer'
+            Assert-True ($panes[1].Cursor -ne [System.Windows.Forms.Cursors]::VSplit) 'the right terminal still shows the resize pointer'
+
+            # a gap dragged and let go with the pointer over a terminal
+            $bindings = [System.Reflection.BindingFlags]'Instance,NonPublic'
+            $mouse = {
+                param($method, $x)
+                [System.Windows.Forms.MouseEventArgs]$ev = New-Object System.Windows.Forms.MouseEventArgs([System.Windows.Forms.MouseButtons]::Left, 1, $x, $midY, 0)
+                [void]$paneHost.GetType().GetMethod($method, $bindings).Invoke($paneHost, [object[]]@(,$ev))
+            }
+            & $mouse 'OnMouseDown' $gapX
+            & $mouse 'OnMouseMove' ($gapX + 40)
+            & $mouse 'OnMouseUp' ($gapX + 160)
+            Assert-True ($paneHost.Cursor -ne [System.Windows.Forms.Cursors]::VSplit) 'the resize pointer stayed after the drag'
+        }
+        finally {
+            Set-PSTermPaneLayout -State $state -Layout 'Single' -NoSave
+            while ($state.TabStrip.Count -gt $baseline) { Close-PSTermTab -State $state -Index ($state.TabStrip.Count - 1) -Force }
         }
     }
     Test-Case 'closing a tab to the left of the selected one keeps the same tab selected' {
@@ -2714,6 +2788,10 @@ try {
             $got.BareAfterSwitch = $box.Text
             $show.PerformClick()
             $got.BareShown = $box.Text
+            # left on Show, then another one picked
+            if ($box.UseSystemPasswordChar) { $show.PerformClick() }
+            $list.SelectedIndex = $names.IndexOf('Core')
+            $got.SwitchHidden = $box.UseSystemPasswordChar; $got.SwitchLabel = $show.Text
         }
         Assert-Equal '' $got.Empty 'the saved password was put in the box without being asked for'
         Assert-Equal 'core-secret' $got.Shown 'Show did not read out the saved password'
@@ -2723,6 +2801,8 @@ try {
         Assert-Equal 'Show' $got.LabelAgain
         Assert-Equal '' $got.BareAfterSwitch 'the password of the other credential was still in the box'
         Assert-Equal '' $got.BareShown 'a credential without a password showed one'
+        Assert-True $got.SwitchHidden 'the next credential was left unmasked'
+        Assert-Equal 'Show' $got.SwitchLabel
     }
 
     Test-Case 'the editor offers the saved credentials: picking one replaces the typed user and password' {

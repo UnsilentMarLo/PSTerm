@@ -338,7 +338,7 @@ function Show-PSTermCredentialManager {
     $hint.ForeColor = $theme.TextMuted
     $hint.Tag = 'muted'
     $hint.Dock = 'Top'
-    $hint.Height = [int]((New-PSTermFont).Height * 1.8)
+    $hint.Height = [int]((New-PSTermFont).Height * 3.0)
     $hint.Padding = New-Object System.Windows.Forms.Padding(8, 4, 0, 0)
 
     # Where the selected one is used: a change here reaches all of those.
@@ -385,6 +385,10 @@ function Show-PSTermCredentialManager {
     }.GetNewClosure()
     & $refresh
 
+    # Another credential starts hidden again, whatever Show was last set to.
+    $secretToggle = @($secretPanel.Controls | Where-Object { $_ -is [System.Windows.Forms.Button] })[0]
+    $mask = { $secretBox.UseSystemPasswordChar = $true; $secretToggle.Text = 'Show' }.GetNewClosure()
+
     $load = {
         $index = $list.SelectedIndex
         $creds = @($State.Store.credentials)
@@ -394,6 +398,7 @@ function Show-PSTermCredentialManager {
         $nameBox.Text = [string]$c.name
         $userBox.Text = [string]$c.username
         $secretBox.Text = ''
+        & $mask
         $where = & $usageText (Get-PSTermCredentialUse -Store $State.Store -Id $edit.Id)
         $usage.Text = if ($where) { "Used by $where." } else { 'Not used by any connection or folder.' }
         $saved = Test-PSTermSecretSaved -Root $State.Root -Key ([string]$c.secretKey)
@@ -406,6 +411,7 @@ function Show-PSTermCredentialManager {
         $list.ClearSelected()
         $edit.Id = ''
         $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''; $usage.Text = ''
+        & $mask
         [PSTerm.Render.NativeTheme]::SetCueBanner($secretBox, '')
         $nameBox.Focus() | Out-Null
     }.GetNewClosure())
@@ -444,6 +450,7 @@ function Show-PSTermCredentialManager {
         Remove-PSTermCredential -Store $State.Store -Root $State.Root -Id $edit.Id
         $edit.Id = ''
         $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''; $usage.Text = ''
+        & $mask
         [PSTerm.Render.NativeTheme]::SetCueBanner($secretBox, '')
         & $refresh
         $delete.Enabled = $false

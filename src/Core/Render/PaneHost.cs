@@ -770,18 +770,27 @@ namespace PSTerm.Render
                     return;
                 }
             }
-            PaneDivider gap = DividerAt(e.Location);
-            Cursor = gap == null ? Cursors.Default : (gap.Vertical ? Cursors.VSplit : Cursors.HSplit);
+            ShowGapPointer(e.Location);
             int hover = -1;
             Rectangle[] panes = PaneBounds();
             if (PaneCount > 1) for (int i = 0; i < panes.Length; i++) if (HeaderOf(panes[i]).Contains(e.Location)) hover = i;
             if (hover != _hoverHeader) { _hoverHeader = hover; Invalidate(); }
         }
 
+        // The terminals have no pointer of their own and take this host's, so the resize pointer of a gap
+        // must not outlive the stay in the gap.
+        private void ShowGapPointer(Point at)
+        {
+            PaneDivider gap = DividerAt(at);
+            Cursor = gap == null ? Cursors.Default : (gap.Vertical ? Cursors.VSplit : Cursors.HSplit);
+        }
+
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            if (_dragParent != null) { EndDrag(true); return; }
+            // Let go away from the gap (a drag shown as a line, or stopped at the smallest size) there is no
+            // further move to put the pointer back.
+            if (_dragParent != null) { EndDrag(true); ShowGapPointer(e.Location); return; }
             int pressed = _pressPane;
             int dragged = _dragPane;
             _pressPane = -1;
@@ -823,6 +832,7 @@ namespace PSTerm.Render
                 _dragParent = null;
                 _dragIndex = -1;
                 _dragPreview = false;
+                Cursor = Cursors.Default;
                 Invalidate();
             }
             if (!Capture && (_pressPane >= 0 || _dragPane >= 0))
@@ -843,6 +853,8 @@ namespace PSTerm.Render
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            // Going on from a gap into a terminal counts as leaving: the host hears no more moves after this.
+            if (_dragParent == null && _dragPane < 0) Cursor = Cursors.Default;
             if (_hoverHeader != -1) { _hoverHeader = -1; Invalidate(); }
         }
 

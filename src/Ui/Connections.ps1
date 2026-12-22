@@ -366,7 +366,11 @@ function Start-PSTermConnection {
                 # does not seem to hang there while ssh is being started.
                 Set-PSTermStatusMessage -State $State -Message "Connecting to $hostName..."
                 $State.Form.Refresh()
-                [PSTerm.Automation.HostKeyProbe]::Trust($probe)
+                try { [PSTerm.Automation.HostKeyProbe]::Trust($probe) }
+                catch {
+                    # A connection's own known_hosts can be somewhere that cannot be written; ssh then asks in the terminal.
+                    Set-PSTermStatusMessage -State $State -Message "The host key could not be saved: $($_.Exception.Message)"
+                }
                 if ($decision -eq 'Always') {
                     $profile.ssh.autoAcceptHostKey = $true
                     $stored = Get-PSTermProfileById -Store $State.Store -Id ([string]$profile.id)

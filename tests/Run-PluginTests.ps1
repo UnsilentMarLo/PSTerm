@@ -101,6 +101,20 @@ try {
         Assert-Equal 'Te1/1/4' $t[0].Port; Assert-Equal 34.3 $t[0].Temperature; Assert-Equal 3.3 $t[0].Voltage; Assert-Equal 3.4 $t[0].BiasCurrent
         Assert-Equal -6.5 $t[0].TxPower; Assert-Equal -40 $t[0].RxPower
     }
+    Test-Case 'a Catalyst 9200CX row with alarm flags is read too' {
+        # The captured heading and row, with alarm flags added by hand in the form the legend gives.
+        $head = @((Lines 'lab-c9200cx-show-transceiver.txt') | Where-Object { $_ -notmatch '^(Te|\s*$)' })
+        $t = @(ConvertFrom-PSTermIosTransceiver (@($head) + @(
+            'Te1/1/4      34.3       3.30       3.4      -6.5     -40.0 --',
+            'Te1/1/3      80.1 ++    3.30       0.0 --   -6.5 -   -40.0 --', '')))
+        Assert-Equal 2 $t.Count
+        Assert-Equal 34.3 $t[0].Temperature; Assert-Equal 3.3 $t[0].Voltage; Assert-Equal -6.5 $t[0].TxPower
+        Assert-Equal -40 $t[0].RxPower; Assert-Equal '--' $t[0].RxPowerFlag
+        Assert-Equal 80.1 $t[1].Temperature; Assert-Equal '++' $t[1].TemperatureFlag
+        Assert-Equal 0 $t[1].BiasCurrent; Assert-Equal '--' $t[1].BiasCurrentFlag
+        Assert-Equal -6.5 $t[1].TxPower; Assert-Equal '-' $t[1].TxPowerFlag
+        Assert-Equal -40 $t[1].RxPower
+    }
     Test-Case 'a device without transceiver data gives no rows' {
         Assert-Equal 0 @(ConvertFrom-PSTermIosTransceiver @('Diagnostic Monitoring is not implemented.')).Count
     }

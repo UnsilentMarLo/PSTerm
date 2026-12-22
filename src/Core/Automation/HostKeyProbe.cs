@@ -17,6 +17,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using PSTerm.Backends;
 
@@ -46,6 +47,8 @@ namespace PSTerm.Automation
         /// <summary>Why the keys could not be read, or empty.</summary>
         public string Error { get { return _error; } }
         public HostKeyInfo[] Keys { get { lock (_keys) { return _keys.ToArray(); } } }
+        // The known_hosts files ssh will read for this connection; a key that is trusted goes into the first.
+        private string[] _files;
 
         private HostKeyProbe(string host, int port)
         {
@@ -57,6 +60,7 @@ namespace PSTerm.Automation
         public static HostKeyProbe Start(SshLaunchOptions options)
         {
             HostKeyProbe probe = new HostKeyProbe(options.Host, options.Port);
+            probe._files = KnownHostsFilesFor(options.ExtraOptions, options.Host);
             Thread t = new Thread(delegate() { probe.Run(options); });
             t.IsBackground = true;
             t.Name = "PSTerm host key probe";
@@ -73,6 +77,38 @@ namespace PSTerm.Automation
             }
         }
 
+        /// <summary>
+        /// The known_hosts files ssh reads for a connection with these options: those of its own
+        /// UserKnownHostsFile option, split as ssh splits it, or else the usual one.
+        /// </summary>
+        public static string[] KnownHostsFilesFor(IEnumerable<string> options, string host)
+        {
+            foreach (string option in options)
+            {
+                if (option == null) continue;
+                Match m = Regex.Match(option.Trim(), "^UserKnownHostsFile(?:\\s*=\\s*|\\s+)(.+)$", RegexOptions.IgnoreCase);
+                if (!m.Success) continue;
+
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                List<string> files = new List<string>();
+                foreach (Match word in Regex.Matches(m.Groups[1].Value, "\"([^\"]*)\"|'([^']*)'|[^\\s\"']+"))
+                {
+                    string file = word.Groups[1].Success ? word.Groups[1].Value
+                        : word.Groups[2].Success ? word.Groups[2].Value : word.Value;
+                    // No file at all: there is nowhere to keep a key.
+                    if (file.Length == 0 || string.Equals(file, "none", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(file, "NUL", StringComparison.OrdinalIgnoreCase) || file == "/dev/null") continue;
+                    file = file.Replace("%d", home).Replace("%h", host);
+                    if (file.StartsWith("~/", StringComparison.Ordinal) || file.StartsWith("~\\", StringComparison.Ordinal))
+                        file = Path.Combine(home, file.Substring(2));
+                    files.Add(file);
+                }
+                if (files.Count > 0) return files.ToArray();
+                break;      // ssh takes the first value it is given
+            }
+            return new string[] { KnownHostsPath };
+        }
+
         private static string HostPattern(string host, int port)
         {
             return port == 22 ? host : "[" + host + "]:" + port.ToString();
@@ -86,10 +122,11 @@ namespace PSTerm.Automation
                 string keygen = SiblingTool("ssh-keygen");
 
                 // Already trusted: nothing to ask.
-                if (keygen != null && File.Exists(KnownHostsPath))
+                foreach (string file in _files)
                 {
+                    if (keygen == null || !File.Exists(file)) continue;
                     string found;
-                    int code = RunTool(keygen, "-F " + Quote(HostPattern(Host, Port)) + " -f " + Quote(KnownHostsPath), 8000, out found);
+                    int code = RunTool(keygen, "-F " + Quote(HostPattern(Host, Port)) + " -f " + Quote(file), 8000, out found);
                     if (code == 0 && found.Trim().Length > 0) { _known = true; return; }
                 }
 
@@ -101,7 +138,8 @@ namespace PSTerm.Automation
                 // would never be written and the probe would report that the server offered no key.
                 List<string> own = probe.ExtraOptions;
                 probe.ExtraOptions = new List<string>();
-                probe.ExtraOptions.Add("UserKnownHostsFile=" + temp);
+                // Quoted for ssh, which would split a temp folder with a space in its name into two files.
+                probe.ExtraOptions.Add("UserKnownHostsFile=\"" + temp + "\"");
                 probe.ExtraOptions.Add("GlobalKnownHostsFile=NUL");
                 probe.ExtraOptions.Add("StrictHostKeyChecking=no");
                 probe.ExtraOptions.Add("BatchMode=yes");
@@ -250,25 +288,26 @@ namespace PSTerm.Automation
         }
 
         /// <summary>
-        /// Trust the keys that were shown. They are appended to known_hosts, so the
-        /// connection that follows finds the host already known and never prompts.
+        /// Trust the keys that were shown. They are appended to the known_hosts file the connection
+        /// reads, so the connection that follows finds the host already known and never prompts.
         /// </summary>
         public static void Trust(HostKeyProbe probe)
         {
             if (probe == null) return;
-            string dir = Path.GetDirectoryName(KnownHostsPath);
-            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            string file = probe._files[0];
+            string dir = Path.GetDirectoryName(file);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
 
             StringBuilder sb = new StringBuilder();
             bool needsBreak = false;
-            if (File.Exists(KnownHostsPath))
+            if (File.Exists(file))
             {
-                string existing = File.ReadAllText(KnownHostsPath);
+                string existing = File.ReadAllText(file);
                 needsBreak = existing.Length > 0 && !existing.EndsWith("\n", StringComparison.Ordinal);   // (culture-sensitive, "\r\n" does not end with "\n" under ICU)
             }
             if (needsBreak) sb.Append('\n');
             foreach (HostKeyInfo key in probe.Keys) sb.Append(key.KnownHostsLine).Append('\n');
-            File.AppendAllText(KnownHostsPath, sb.ToString(), new UTF8Encoding(false));
+            File.AppendAllText(file, sb.ToString(), new UTF8Encoding(false));
         }
 
         private static string Quote(string s)
