@@ -121,6 +121,22 @@ are kept untouched. Session logs go to `Logs/` there (*Shell > Show Logs Folder*
   one, and Cmd+] / Cmd+[ (Ctrl+Alt+] / [ on Linux) move to the next pane; *Settings > Keys* can put the
   layouts, splitting, closing and moving between panes (left, right, up, down) on keys. The arrangement,
   gap sizes included, is kept for the next start, in the same written form as on Windows.
+- Tab groups, as in a web browser: *Tab group* in a tab's menu puts it in a new group (it asks for a name) or an
+  existing one, or takes it out again. The tabs of a group stand next to each other behind a coloured chip with
+  its name, and are tinted with a line of the same colour along their top. A click on the chip folds the tabs
+  away (the chip then says how many, as "Core (3)"; the selected tab and any tab on screen in the split view
+  stay), another click shows them, and choosing a folded tab opens its group. The chip's right-click menu has
+  *Fold the tabs away* / *Show the tabs*, *Rename group...*, *Colour* (eight), *Ungroup* and *Close group*. A tab
+  dragged along the row joins the group it is let go inside and leaves it when moved out, but never joins a
+  folded one; tabs gathered for the split view move with their whole group. With the setting that opens the
+  sessions again at the next start, the groups come back with the saved connections: name, colour and whether they were folded.
+- Opening by drag and drop: drag a connection, several picked ones, or a folder out of the session list. Over the
+  tab row a marker shows the gap it goes to and the connection opens there; over a pane, the pane is tinted where
+  it would go: a side makes a new pane beside it, the middle puts it in that pane (the tab that was there stays
+  open); over the start page, with nothing open, it just opens. With several, the first goes where it is let
+  go and the others follow as tabs; more than ten are asked about first. A folder brings every connection in it
+  and below, and when a folder is all that was dragged the tabs are grouped under its name. *Open all in a tab
+  group* on a folder's menu does the same without dragging. Dragging inside the list still moves entries as before.
 - Arranging the session list: drag connections, folders and separator lines into folders, between
   rows or onto *Pinned*; Option+Up and Down (Alt on Linux) move the selected entry one place. A move
   inside a sorted folder switches it to *By hand*; *Sort* on a folder's menu sorts it again. Folders can
@@ -235,3 +251,8 @@ The commands are in the ribbon and the Menu button. Serial ports need the `dialo
   *Tell me when*. Renaming a tab is missing too.
 - Developer ID signing and notarization. The Linux build is compiled by CI but has not been tried on a
   Linux desktop yet.
+- Tab groups and dragging connections out of the list were checked only in a headless run on a Windows PC
+  (mouse presses, moves and releases sent to the window, the pictures it draws, the menus' entries, the saved
+  settings read back), in the dark and the light theme. They have not been tried by hand on a real Mac or Linux
+  desktop. The drag is done by PSTerm itself (the list keeps the mouse while it is held), not by the system's
+  drag and drop, so nothing is handed to other applications and a drop from another program is not accepted.

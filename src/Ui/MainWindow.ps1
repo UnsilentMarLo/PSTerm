@@ -417,6 +417,7 @@ function New-PSTermMainWindow {
     $tabHost.Controls.Add($paneHost)
     $paneHost.BringToFront()
     $state.StartPage = New-PSTermStartPage -State $state -Scale $scale
+    Set-PSTermStartPageDrop -State $state -Control $state.StartPage.Panel
     $tabHost.Controls.Add($state.StartPage.Panel)
     $state.StartPage.Panel.BringToFront()
     $split.Panel2.Controls.Add($tabHost)
@@ -506,19 +507,25 @@ function New-PSTermMainWindow {
         param($sender, $e)
         $tab = @($state.Tabs) | Where-Object { $_.Item -eq $e.Item } | Select-Object -First 1
         if (-not $tab) { return }
-        if ($e.Edge -eq [PSTerm.Layout.DockEdge]::Centre) {
-            $paneHost.SetPane($e.Pane, $tab.Control, $tab.Item)
-            $paneHost.ActivePane = $e.Pane
-        }
-        elseif (-not $paneHost.SplitPane($e.Pane, $e.Edge, $tab.Control, $tab.Item)) {
-            Set-PSTermStatusMessage -State $state -Message "No more than $([PSTerm.Layout.PaneTree]::MaxPanes) panes."
-            return
-        }
-        $position = $state.TabStrip.IndexOf($tab.Item)
-        if ($state.TabStrip.SelectedIndex -ne $position) { $state.TabStrip.SelectedIndex = $position }
-        else { Show-PSTermTabContent -State $state }
-        $state.TabStrip.GatherShown()
-        Save-PSTermPaneLayout -State $state
+        [void](Move-PSTermTabToPane -State $state -Tab $tab -Pane $e.Pane -Edge $e.Edge)
+    }.GetNewClosure())
+    # Connections dragged from the session list: over the tab row they get tabs there, over a pane (a side of it,
+    # or its middle) the first of them is shown there. Opened after the drag is over, not inside it.
+    $paneHost.Add_SessionsDropped({
+        param($sender, $e)
+        $pick = Get-PSTermDropSelection -Nodes $e.Nodes
+        $pane = $e.Pane; $edge = $e.Edge
+        [void]$state.Form.BeginInvoke([System.Action]{ Open-PSTermDroppedSessions -State $state -Pick $pick -Pane $pane -Edge $edge }.GetNewClosure())
+    }.GetNewClosure())
+    $tabs.Add_SessionsDropped({
+        param($sender, $e)
+        $pick = Get-PSTermDropSelection -Nodes $e.Nodes
+        $index = $e.Index
+        [void]$state.Form.BeginInvoke([System.Action]{ Open-PSTermDroppedSessions -State $state -Pick $pick -Index $index }.GetNewClosure())
+    }.GetNewClosure())
+    $tabs.Add_GroupContextRequested({
+        param($sender, $e)
+        Show-PSTermGroupContext -State $state -Group $e.Group -Location $e.ScreenLocation
     }.GetNewClosure())
     # A pane added, closed or moved, or a gap dragged: the tabs are placed again and the arrangement remembered.
     $paneHost.Add_LayoutChanged({

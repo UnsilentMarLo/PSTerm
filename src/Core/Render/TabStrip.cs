@@ -44,9 +44,48 @@ namespace PSTerm.Render
         public bool Shown;
         /// <summary>Anything the host wants to associate with this tab.</summary>
         public object Tag;
+        /// <summary>The group the tab belongs to (see TabGroup), or null. The tabs of a group lie next to each other.</summary>
+        public TabGroup Group;
 
         internal Rectangle Bounds;
         internal Rectangle CloseBounds;
+    }
+
+    /// <summary>
+    /// A named, coloured run of tabs, as a browser's tab group: a chip with the name stands before its tabs,
+    /// a click on the chip folds them away, and they are drawn in the group's colour.
+    /// </summary>
+    public sealed class TabGroup
+    {
+        public string Title = "";
+        public Color Colour = Color.FromArgb(91, 174, 255);
+        /// <summary>The tabs are folded away, leaving the chip (a tab in front, or on screen, stays).</summary>
+        public bool Collapsed;
+
+        internal Rectangle Chip;
+    }
+
+    public class TabGroupEventArgs : EventArgs
+    {
+        public readonly TabGroup Group;
+        public readonly Point ScreenLocation;
+        public TabGroupEventArgs(TabGroup group, Point screenLocation) { Group = group; ScreenLocation = screenLocation; }
+    }
+
+    /// <summary>
+    /// Connections from the session list let go over the strip (Index: the place between tabs where they go) or
+    /// over a pane (Pane and Edge, the side of it; Centre: onto the pane itself). The host opens them.
+    /// </summary>
+    public class SessionDropEventArgs : EventArgs
+    {
+        public readonly TreeNode[] Nodes;
+        public readonly int Index;
+        public readonly int Pane;
+        public readonly PSTerm.Layout.DockEdge Edge;
+        public SessionDropEventArgs(TreeNode[] nodes, int index, int pane, PSTerm.Layout.DockEdge edge)
+        {
+            Nodes = nodes; Index = index; Pane = pane; Edge = edge;
+        }
     }
 
     public class TabStripMenuEventArgs : EventArgs
@@ -82,6 +121,9 @@ namespace PSTerm.Render
         private int _pressIndex = -1;
         private Point _pressPoint;
         private int _dragIndex = -1;
+        private TabGroup _hoverChip;
+        // While connections are dragged over the strip: where they would go (the x of the gap), or -1.
+        private int _dropMarker = -1;
 
         // Colours, set by the host from the application theme.
         public Color StripBackground = Color.FromArgb(24, 26, 32);
@@ -133,6 +175,12 @@ namespace PSTerm.Render
         public event EventHandler<TabDragEventArgs> TabDropped;
         /// <summary>A drag of a tab is over, dropped or not: whatever it showed can go.</summary>
         public event EventHandler<TabDragEventArgs> TabDragEnded;
+        /// <summary>A right click on a group's chip.</summary>
+        public event EventHandler<TabGroupEventArgs> GroupContextRequested;
+        /// <summary>A group was folded or unfolded by a click on its chip.</summary>
+        public event EventHandler<TabGroupEventArgs> GroupToggled;
+        /// <summary>Connections from the session list were let go over the strip.</summary>
+        public event EventHandler<SessionDropEventArgs> SessionsDropped;
 
         public TabStrip()
         {
@@ -142,6 +190,7 @@ namespace PSTerm.Render
                      ControlStyles.ResizeRedraw, true);
             Height = 30;
             Dock = DockStyle.Top;
+            AllowDrop = true;
 
             // The shared tooltip: same colours, font and placement as every other tip.
         }
@@ -167,6 +216,8 @@ namespace PSTerm.Render
                 if (next >= _items.Count) next = _items.Count - 1;
                 if (next == _selectedIndex) return;
 
+                // A tab folded away inside its group comes back with its group when it is chosen.
+                if (next >= 0 && IsHidden(_items[next], next)) _items[next].Group.Collapsed = false;
                 _selectedIndex = next;
                 EnsureVisible(_selectedIndex);
                 Invalidate();
@@ -216,7 +267,7 @@ namespace PSTerm.Render
 
             // Fewer tabs need less room: without this the row stayed scrolled, with the first tab cut off.
             int viewport = Math.Max(0, Width - TrailingWidth);
-            int maxScroll = Math.Max(0, _items.Count * TabWidth - viewport);
+            int maxScroll = Math.Max(0, ContentWidth() - viewport);
             if (_scrollOffset > maxScroll) _scrollOffset = maxScroll;
 
             // Re-announce the selection: the tab at this index is a different one now.
@@ -249,18 +300,221 @@ namespace PSTerm.Render
         /// <summary>
         /// The tabs on screen together (Shown) are put next to each other, behind the first of them, keeping
         /// their order, so they read as one group in the row. Tabs that are not in the view keep their places.
+        /// A tab in a tab group moves with all the tabs of its group, so the groups stay in one piece.
         /// </summary>
         public void GatherShown()
         {
-            int first = -1;
+            // Blocks: a group is one block, any other tab a block of its own.
+            List<List<TabStripItem>> blocks = Blocks();
+            int firstBlock = -1;
             int next = 0;
-            for (int i = 0; i < _items.Count; i++)
+            for (int b = 0; b < blocks.Count; b++)
             {
-                if (!_items[i].Shown) continue;
-                if (first < 0) { first = i; next = i + 1; continue; }
-                if (i != next) MoveItem(i, next);
+                bool shown = false;
+                foreach (TabStripItem item in blocks[b]) if (item.Shown) { shown = true; break; }
+                if (!shown) continue;
+                if (firstBlock < 0) { firstBlock = b; next = b + 1; continue; }
+                if (b != next)
+                {
+                    List<TabStripItem> block = blocks[b];
+                    blocks.RemoveAt(b);
+                    blocks.Insert(next, block);
+                }
                 next++;
             }
+            if (firstBlock < 0) return;
+
+            List<TabStripItem> order = new List<TabStripItem>();
+            foreach (List<TabStripItem> block in blocks) order.AddRange(block);
+            bool same = true;
+            for (int i = 0; i < order.Count; i++) if (!ReferenceEquals(order[i], _items[i])) { same = false; break; }
+            if (same) return;
+
+            TabStripItem selected = SelectedItem;
+            _items.Clear();
+            _items.AddRange(order);
+            _selectedIndex = selected != null ? _items.IndexOf(selected) : -1;
+            if (_selectedIndex >= 0) EnsureVisible(_selectedIndex);
+            Invalidate();
+        }
+
+        private List<List<TabStripItem>> Blocks()
+        {
+            List<List<TabStripItem>> blocks = new List<List<TabStripItem>>();
+            TabGroup previous = null;
+            foreach (TabStripItem item in _items)
+            {
+                if (item.Group != null && ReferenceEquals(item.Group, previous)) blocks[blocks.Count - 1].Add(item);
+                else
+                {
+                    List<TabStripItem> block = new List<TabStripItem>();
+                    block.Add(item);
+                    blocks.Add(block);
+                }
+                previous = item.Group;
+            }
+            return blocks;
+        }
+
+        // =====================================================================
+        // Groups
+        // =====================================================================
+
+        /// <summary>The groups, in the order of their first tab.</summary>
+        public IList<TabGroup> Groups
+        {
+            get
+            {
+                List<TabGroup> list = new List<TabGroup>();
+                foreach (TabStripItem item in _items)
+                    if (item.Group != null && !list.Contains(item.Group)) list.Add(item.Group);
+                return list;
+            }
+        }
+
+        /// <summary>The tabs of a group, left to right.</summary>
+        public IList<TabStripItem> ItemsOf(TabGroup group)
+        {
+            List<TabStripItem> list = new List<TabStripItem>();
+            foreach (TabStripItem item in _items) if (ReferenceEquals(item.Group, group)) list.Add(item);
+            return list;
+        }
+
+        /// <summary>Put these tabs in a new group, together behind the first of them, keeping their order.</summary>
+        public TabGroup CreateGroup(TabStripItem[] items, string title, Color colour)
+        {
+            List<TabStripItem> members = new List<TabStripItem>();
+            foreach (TabStripItem item in _items) if (Array.IndexOf(items, item) >= 0) members.Add(item);
+            if (members.Count == 0) return null;
+
+            TabGroup group = new TabGroup();
+            group.Title = title ?? "";
+            group.Colour = colour;
+
+            TabStripItem selected = SelectedItem;
+            int at = _items.IndexOf(members[0]);
+            foreach (TabStripItem item in members) _items.Remove(item);
+            if (at > _items.Count) at = _items.Count;
+            _items.InsertRange(at, members);
+            foreach (TabStripItem item in members) item.Group = group;
+            _selectedIndex = selected != null ? _items.IndexOf(selected) : -1;
+            Invalidate();
+            return group;
+        }
+
+        /// <summary>Put a tab at the end of a group.</summary>
+        public void AddToGroup(TabStripItem item, TabGroup group)
+        {
+            int from = _items.IndexOf(item);
+            if (from < 0 || group == null || ReferenceEquals(item.Group, group)) return;
+            int last = -1;
+            for (int i = 0; i < _items.Count; i++) if (ReferenceEquals(_items[i].Group, group)) last = i;
+            if (last < 0) return;
+            TabStripItem selected = SelectedItem;
+            _items.RemoveAt(from);
+            if (from < last) last--;
+            _items.Insert(last + 1, item);
+            item.Group = group;
+            _selectedIndex = selected != null ? _items.IndexOf(selected) : -1;
+            Invalidate();
+        }
+
+        /// <summary>Take a tab out of its group; it goes to the place right after it.</summary>
+        public void RemoveFromGroup(TabStripItem item)
+        {
+            TabGroup group = item.Group;
+            if (group == null) return;
+            int from = _items.IndexOf(item);
+            int last = -1;
+            for (int i = 0; i < _items.Count; i++) if (ReferenceEquals(_items[i].Group, group)) last = i;
+            item.Group = null;
+            if (from >= 0 && from < last)
+            {
+                TabStripItem selected = SelectedItem;
+                _items.RemoveAt(from);
+                _items.Insert(last, item);
+                _selectedIndex = selected != null ? _items.IndexOf(selected) : -1;
+            }
+            Invalidate();
+        }
+
+        /// <summary>Dissolve a group; its tabs stay where they are.</summary>
+        public void Ungroup(TabGroup group)
+        {
+            foreach (TabStripItem item in _items) if (ReferenceEquals(item.Group, group)) item.Group = null;
+            Invalidate();
+        }
+
+        public void SetCollapsed(TabGroup group, bool collapsed)
+        {
+            if (group == null || group.Collapsed == collapsed) return;
+            group.Collapsed = collapsed;
+            int viewport = Math.Max(0, Width - TrailingWidth);
+            _scrollOffset = Math.Max(0, Math.Min(_scrollOffset, ContentWidth() - viewport));
+            Invalidate();
+        }
+
+        /// <summary>
+        /// Move a tab to a place in the row. It joins the group it lands inside (between two tabs of one group)
+        /// and leaves its own group when it is moved out of it. Returns the place it ended up at.
+        /// </summary>
+        public int MoveItemToPlace(int from, int to)
+        {
+            if (from < 0 || from >= _items.Count) return from;
+            if (to < 0) to = 0;
+            if (to >= _items.Count) to = _items.Count - 1;
+            if (from != to) MoveItem(from, to);
+            return AdoptGroup(to);
+        }
+
+        private int AdoptGroup(int index)
+        {
+            TabStripItem item = _items[index];
+            TabGroup previous = index > 0 ? _items[index - 1].Group : null;
+            TabGroup following = index + 1 < _items.Count ? _items[index + 1].Group : null;
+            TabGroup old = item.Group;
+            TabGroup target = null;
+            if (previous != null && ReferenceEquals(previous, following)) target = previous;
+            else if (old != null && previous != null && ReferenceEquals(previous, old)) target = old;
+
+            // Not into a folded group by a slip of the pointer: it goes behind it instead.
+            if (target != null && target.Collapsed && !ReferenceEquals(target, old))
+            {
+                int last = index;
+                for (int i = 0; i < _items.Count; i++) if (ReferenceEquals(_items[i].Group, target)) last = i;
+                if (last > index)
+                {
+                    TabStripItem selected = SelectedItem;
+                    _items.RemoveAt(index);
+                    _items.Insert(last, item);
+                    _selectedIndex = selected != null ? _items.IndexOf(selected) : -1;
+                    index = last;
+                }
+                target = null;
+            }
+            item.Group = target;
+            Invalidate();
+            return index;
+        }
+
+        /// <summary>Where a tab is in the row now: no width when it is folded away.</summary>
+        public Rectangle TabBounds(int index)
+        {
+            LayoutTabs();
+            return index >= 0 && index < _items.Count ? _items[index].Bounds : Rectangle.Empty;
+        }
+
+        /// <summary>Where a group's chip is in the row now.</summary>
+        public Rectangle ChipBounds(TabGroup group)
+        {
+            LayoutTabs();
+            return group.Chip;
+        }
+
+        /// <summary>Hidden: the tab is folded away in its group (the selected tab and tabs on screen stay).</summary>
+        private bool IsHidden(TabStripItem item, int index)
+        {
+            return item.Group != null && item.Group.Collapsed && index != _selectedIndex && !item.Shown;
         }
 
         // =====================================================================
@@ -296,12 +550,62 @@ namespace PSTerm.Render
                     return Math.Min(widest, MaxTabWidth);
                 }
 
-                int available = Math.Max(0, Width - TrailingWidth);
-                int ideal = available / _items.Count;
+                // The chips of the groups take their room first; the tabs that are not folded away share the rest.
+                int visible = 0;
+                int chips = 0;
+                TabGroup previous = null;
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    TabStripItem item = _items[i];
+                    if (item.Group != null && !ReferenceEquals(item.Group, previous)) chips += ChipWidth(item.Group);
+                    previous = item.Group;
+                    if (!IsHidden(item, i)) visible++;
+                }
+                if (visible == 0) return MaxTabWidth;
+                int available = Math.Max(0, Width - TrailingWidth - chips);
+                int ideal = available / visible;
                 if (ideal > MaxTabWidth) ideal = MaxTabWidth;
                 if (ideal < MinTabWidth) ideal = MinTabWidth;
                 return ideal;
             }
+        }
+
+        /// <summary>The room a group's chip takes: its name, as wide as the name needs within limits.</summary>
+        private int ChipWidth(TabGroup group)
+        {
+            float scale = NativeTheme.GetScale(Font);
+            int pad = (int)Math.Round(10 * scale);
+            string text = ChipText(group);
+            int min = (int)Math.Round(26 * scale);
+            int max = (int)Math.Round(150 * scale);
+            if (string.IsNullOrEmpty(text)) return min;
+            int width = TextRenderer.MeasureText(text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix).Width + 2 * pad;
+            return Math.Max(min, Math.Min(max, width)) + 4;
+        }
+
+        private string ChipText(TabGroup group)
+        {
+            if (group == null) return "";
+            if (!group.Collapsed) return group.Title;
+            int count = 0;
+            foreach (TabStripItem item in _items) if (ReferenceEquals(item.Group, group)) count++;
+            return string.IsNullOrEmpty(group.Title) ? count.ToString() : group.Title + " (" + count + ")";
+        }
+
+        /// <summary>How wide all the chips and the tabs that are shown are together.</summary>
+        private int ContentWidth()
+        {
+            int tab = TabWidth;
+            int x = 0;
+            TabGroup previous = null;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                TabStripItem item = _items[i];
+                if (item.Group != null && !ReferenceEquals(item.Group, previous)) x += ChipWidth(item.Group);
+                previous = item.Group;
+                if (!IsHidden(item, i)) x += tab;
+            }
+            return x;
         }
 
         private void LayoutTabs()
@@ -310,10 +614,25 @@ namespace PSTerm.Render
             int x = -_scrollOffset;
             // Sized with the interface, not in raw pixels: 16 px is a speck on a scaled display.
             int closeSize = (int)Math.Round(20 * NativeTheme.GetScale(Font));
+            TabGroup previous = null;
 
             for (int i = 0; i < _items.Count; i++)
             {
                 TabStripItem item = _items[i];
+                if (item.Group != null && !ReferenceEquals(item.Group, previous))
+                {
+                    int chip = ChipWidth(item.Group);
+                    item.Group.Chip = new Rectangle(x, 0, chip, Height);
+                    x += chip;
+                }
+                previous = item.Group;
+
+                if (IsHidden(item, i))
+                {
+                    item.Bounds = new Rectangle(x, 0, 0, Height);
+                    item.CloseBounds = Rectangle.Empty;
+                    continue;
+                }
                 item.Bounds = new Rectangle(x, 0, width, Height);
                 item.CloseBounds = new Rectangle(
                     x + width - closeSize - 6,
@@ -329,7 +648,7 @@ namespace PSTerm.Render
         {
             base.OnSizeChanged(e);
             int viewport = Math.Max(0, Width - TrailingWidth);
-            int maxScroll = Math.Max(0, _items.Count * TabWidth - viewport);
+            int maxScroll = Math.Max(0, ContentWidth() - viewport);
             if (_scrollOffset > maxScroll) _scrollOffset = maxScroll;
             if (_selectedIndex >= 0) EnsureVisible(_selectedIndex);
             Invalidate();
@@ -339,15 +658,16 @@ namespace PSTerm.Render
         {
             if (index < 0 || index >= _items.Count) return;
 
-            int width = TabWidth;
-            int left = index * width;
-            int right = left + width;
+            LayoutTabs();
+            // Where the tab lies in the whole row, not in the part that is scrolled into view.
+            int left = _items[index].Bounds.Left + _scrollOffset;
+            int right = _items[index].Bounds.Right + _scrollOffset;
             int viewport = Math.Max(0, Width - TrailingWidth);
 
             if (left - _scrollOffset < 0) _scrollOffset = left;
             else if (right - _scrollOffset > viewport) _scrollOffset = right - viewport;
 
-            int maxScroll = Math.Max(0, _items.Count * width - viewport);
+            int maxScroll = Math.Max(0, ContentWidth() - viewport);
             if (_scrollOffset > maxScroll) _scrollOffset = maxScroll;
             if (_scrollOffset < 0) _scrollOffset = 0;
         }
@@ -359,7 +679,7 @@ namespace PSTerm.Render
                 if (!ShowNewTabButton) return Rectangle.Empty;
                 // Straight after the last tab while there is room, then pinned to the
                 // right edge, which is where a browser puts it too.
-                int afterTabs = _items.Count * TabWidth - _scrollOffset;
+                int afterTabs = ContentWidth() - _scrollOffset;
                 int x = Math.Min(afterTabs + 4, Width - NewTabButtonWidth);
                 return new Rectangle(Math.Max(0, x), 3, NewTabButtonWidth, Height - 7);
             }
@@ -386,11 +706,13 @@ namespace PSTerm.Render
 
             for (int i = 0; i < _items.Count; i++)
             {
-                if (_items[i].Bounds.Right < 0 || _items[i].Bounds.Left > clip.Right) continue;
+                if (_items[i].Bounds.Width <= 0 || _items[i].Bounds.Right < 0 || _items[i].Bounds.Left > clip.Right) continue;
                 DrawTab(g, _items[i], i);
             }
 
             DrawGroups(g, clip);
+            DrawChips(g, clip);
+            DrawDropMarker(g);
             g.Clip = saved;
 
             if (ShowNewTabButton) DrawNewTabButton(g);
@@ -426,6 +748,58 @@ namespace PSTerm.Render
             }
         }
 
+        /// <summary>The name of each group, on a pill in the group's colour, at the head of its tabs.</summary>
+        private void DrawChips(Graphics g, Rectangle clip)
+        {
+            TabGroup previous = null;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                TabGroup group = _items[i].Group;
+                bool first = group != null && !ReferenceEquals(group, previous);
+                previous = group;
+                if (!first) continue;
+                Rectangle chip = group.Chip;
+                if (chip.Right < 0 || chip.Left > clip.Right) continue;
+
+                Rectangle pill = new Rectangle(chip.Left + 3, 5, chip.Width - 6, Height - 11);
+                bool hot = ReferenceEquals(group, _hoverChip);
+                Color fill = hot ? Blend(group.Colour, Color.White, 0.18) : group.Colour;
+                using (GraphicsPath path = RoundedRect(pill, 6))
+                using (SolidBrush brush = new SolidBrush(fill))
+                    g.FillPath(brush, path);
+
+                string text = ChipText(group);
+                if (string.IsNullOrEmpty(text)) continue;
+                double luminance = (0.299 * fill.R + 0.587 * fill.G + 0.114 * fill.B) / 255.0;
+                Color ink = luminance > 0.58 ? Color.FromArgb(20, 22, 28) : Color.White;
+                using (StringFormat format = new StringFormat())
+                {
+                    format.Alignment = StringAlignment.Center;
+                    format.LineAlignment = StringAlignment.Center;
+                    format.Trimming = StringTrimming.EllipsisCharacter;
+                    format.FormatFlags = StringFormatFlags.NoWrap;
+                    using (SolidBrush brush = new SolidBrush(ink))
+                        g.DrawString(text, Font, brush, new RectangleF(pill.Left + 2, pill.Top, pill.Width - 4, pill.Height), format);
+                }
+            }
+        }
+
+        private static Color Blend(Color a, Color b, double amount)
+        {
+            return Color.FromArgb(
+                (int)Math.Round(a.R + (b.R - a.R) * amount),
+                (int)Math.Round(a.G + (b.G - a.G) * amount),
+                (int)Math.Round(a.B + (b.B - a.B) * amount));
+        }
+
+        /// <summary>A line where connections dragged from the session list would be put.</summary>
+        private void DrawDropMarker(Graphics g)
+        {
+            if (_dropMarker < 0) return;
+            using (SolidBrush brush = new SolidBrush(AccentColor))
+                g.FillRectangle(brush, _dropMarker - 1, 3, 3, Height - 7);
+        }
+
         private static GraphicsPath RoundedRectangle(Rectangle r, int radius)
         {
             int d = radius * 2;
@@ -446,6 +820,15 @@ namespace PSTerm.Render
             Color back = selected ? ActiveTabBackground : (hovered ? HoverTabBackground : TabBackground);
             using (SolidBrush brush = new SolidBrush(back))
                 g.FillRectangle(brush, item.Bounds);
+
+            // A tab in a group is washed with the group's colour and has a line of it along its top.
+            if (item.Group != null)
+            {
+                using (SolidBrush wash = new SolidBrush(Color.FromArgb(selected ? 38 : 24, item.Group.Colour)))
+                    g.FillRectangle(wash, item.Bounds);
+                using (SolidBrush line = new SolidBrush(item.Group.Colour))
+                    g.FillRectangle(line, item.Bounds.Left, 0, item.Bounds.Width, 3);
+            }
 
             // The active tab is marked with a rule along its top edge, which reads
             // faster at a glance than a shape or border change.
@@ -618,9 +1001,30 @@ namespace PSTerm.Render
             return -1;
         }
 
+        /// <summary>The group whose chip is under a point, or null.</summary>
+        private TabGroup ChipAt(Point location)
+        {
+            LayoutTabs();
+            TabGroup previous = null;
+            foreach (TabStripItem item in _items)
+            {
+                TabGroup group = item.Group;
+                if (group != null && !ReferenceEquals(group, previous) && group.Chip.Contains(location)) return group;
+                previous = group;
+            }
+            return null;
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+
+            bool chipChanged = false;
+            if (_dragIndex < 0)
+            {
+                TabGroup chip = ChipAt(e.Location);
+                if (!ReferenceEquals(chip, _hoverChip)) { _hoverChip = chip; chipChanged = true; }
+            }
 
             if (_pressIndex >= 0 && (e.Button & MouseButtons.Left) != 0)
             {
@@ -644,7 +1048,7 @@ namespace PSTerm.Render
                         int over = HitTest(e.Location, out ignored);
                         if (over >= 0 && over != _dragIndex)
                         {
-                            MoveItem(_dragIndex, over);
+                            over = MoveItemToPlace(_dragIndex, over);
                             _dragIndex = over;
                             _pressIndex = over;
                             Update();
@@ -660,7 +1064,7 @@ namespace PSTerm.Render
             int index = HitTest(e.Location, out onClose);
             bool onNewTab = NewTabBounds.Contains(e.Location);
 
-            if (index != _hoverIndex || onClose != (_hoverCloseIndex == index) || onNewTab != _hoverNewTab)
+            if (index != _hoverIndex || onClose != (_hoverCloseIndex == index) || onNewTab != _hoverNewTab || chipChanged)
             {
                 _hoverIndex = index;
                 _hoverCloseIndex = onClose ? index : -1;
@@ -669,6 +1073,8 @@ namespace PSTerm.Render
 
                 string tip = "";
                 if (onNewTab) tip = "New connection (Ctrl+Shift+T)";
+                else if (_hoverChip != null)
+                    tip = (string.IsNullOrEmpty(_hoverChip.Title) ? "Group" : _hoverChip.Title) + ": click to " + (_hoverChip.Collapsed ? "show" : "fold away") + " its tabs, right-click for more";
                 else if (index >= 0) tip = string.IsNullOrEmpty(_items[index].Tooltip) ? _items[index].Title : _items[index].Tooltip;
                 if (tip != _shownTip)
                 {
@@ -685,6 +1091,7 @@ namespace PSTerm.Render
             _hoverIndex = -1;
             _hoverCloseIndex = -1;
             _hoverNewTab = false;
+            _hoverChip = null;
             _shownTip = "";
             _tips.Hide(this);
             Invalidate();
@@ -698,6 +1105,23 @@ namespace PSTerm.Render
             {
                 EventHandler h = NewTabRequested;
                 if (h != null) h(this, EventArgs.Empty);
+                return;
+            }
+
+            TabGroup chip = ChipAt(e.Location);
+            if (chip != null)
+            {
+                if (e.Button == MouseButtons.Left)
+                {
+                    SetCollapsed(chip, !chip.Collapsed);
+                    EventHandler<TabGroupEventArgs> toggled = GroupToggled;
+                    if (toggled != null) toggled(this, new TabGroupEventArgs(chip, PointToScreen(e.Location)));
+                }
+                else if (e.Button == MouseButtons.Right)
+                {
+                    EventHandler<TabGroupEventArgs> context = GroupContextRequested;
+                    if (context != null) context(this, new TabGroupEventArgs(chip, PointToScreen(e.Location)));
+                }
                 return;
             }
 
@@ -763,6 +1187,67 @@ namespace PSTerm.Render
             _dragIndex = -1;
             EventHandler<TabDragEventArgs> ended = TabDragEnded;
             if (ended != null && dragged < _items.Count) ended(this, new TabDragEventArgs(_items[dragged], Point.Empty));
+        }
+
+        // =====================================================================
+        // Connections dragged in from the session list
+        // =====================================================================
+
+        /// <summary>The place in the row (before the tab at that index) and the x of the gap for a point in the strip.</summary>
+        private int DropGapAt(Point client, out int gapX)
+        {
+            LayoutTabs();
+            gapX = 4;
+            int index = _items.Count;
+            TabGroup previous = null;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                TabStripItem item = _items[i];
+                if (item.Group != null && !ReferenceEquals(item.Group, previous))
+                {
+                    if (client.X < item.Group.Chip.Right) { gapX = item.Group.Chip.Left; return i; }
+                    gapX = item.Group.Chip.Right;
+                }
+                previous = item.Group;
+                if (item.Bounds.Width <= 0) continue;
+                if (client.X < item.Bounds.Left + item.Bounds.Width / 2) { gapX = item.Bounds.Left; return i; }
+                gapX = item.Bounds.Right;
+                index = i + 1;
+            }
+            return index;
+        }
+
+        private void SetDropMarker(int x)
+        {
+            if (_dropMarker == x) return;
+            _dropMarker = x;
+            Invalidate();
+        }
+
+        private void UpdateSessionDrag(DragEventArgs e)
+        {
+            TreeNode[] nodes = ThemedTreeView.DraggedSessions(e.Data);
+            if (nodes == null) { e.Effect = DragDropEffects.None; SetDropMarker(-1); return; }
+            e.Effect = DragDropEffects.Copy;
+            int gap;
+            DropGapAt(PointToClient(new Point(e.X, e.Y)), out gap);
+            SetDropMarker(gap);
+        }
+
+        protected override void OnDragEnter(DragEventArgs e) { base.OnDragEnter(e); UpdateSessionDrag(e); }
+        protected override void OnDragOver(DragEventArgs e) { base.OnDragOver(e); UpdateSessionDrag(e); }
+        protected override void OnDragLeave(EventArgs e) { base.OnDragLeave(e); SetDropMarker(-1); }
+
+        protected override void OnDragDrop(DragEventArgs e)
+        {
+            base.OnDragDrop(e);
+            SetDropMarker(-1);
+            TreeNode[] nodes = ThemedTreeView.DraggedSessions(e.Data);
+            if (nodes == null) return;
+            int gap;
+            int index = DropGapAt(PointToClient(new Point(e.X, e.Y)), out gap);
+            EventHandler<SessionDropEventArgs> handler = SessionsDropped;
+            if (handler != null) handler(this, new SessionDropEventArgs(nodes, index, -1, PSTerm.Layout.DockEdge.Centre));
         }
 
         private void RaiseClose(int index)

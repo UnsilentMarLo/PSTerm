@@ -229,8 +229,13 @@ function ConvertFrom-PSTermIosTransceiver {
             $obj = [ordered]@{}
             # A Catalyst 9200 (IOS XE 17) prints its values at other columns than its dashes, so slicing at the
             # dashes reads half a number or the next column's. A row with exactly one word per column is split at
-            # its spaces instead; a row with an empty cell still goes by the dashes.
-            $words = @($row.Trim() -split '\s+')
+            # its spaces instead; a row with an empty cell still goes by the dashes. An alarm flag
+            # ("-40.0 --") is part of the value before it, not a word of its own.
+            $words = New-Object System.Collections.Generic.List[string]
+            foreach ($word in @($row.Trim() -split '\s+')) {
+                if ($words.Count -gt 1 -and $word -match '^(\+\+|--|\+|-)$') { $words[$words.Count - 1] += " $word" }
+                else { $words.Add($word) }
+            }
             $byWord = ($words.Count -eq $keys.Count)
             for ($c = 0; $c -lt $keys.Count; $c++) {
                 $raw = $(if ($byWord) { $words[$c] } else { & $slice $row $spans[$c] })

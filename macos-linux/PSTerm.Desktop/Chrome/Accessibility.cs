@@ -107,6 +107,7 @@ public sealed class TabStripPeer : ControlAutomationPeer, ISelectionProvider
 {
     private readonly TabStripControl _strip;
     private readonly Dictionary<StripItem, TabPeer> _peers = new();
+    private readonly Dictionary<TabGroup, GroupChipPeer> _chips = new();
     private NewTabPeer? _new;
 
     public TabStripPeer(TabStripControl owner) : base(owner) { _strip = owner; }
@@ -116,7 +117,18 @@ public sealed class TabStripPeer : ControlAutomationPeer, ISelectionProvider
     protected override IReadOnlyList<AutomationPeer>? GetChildrenCore()
     {
         foreach (var gone in _peers.Keys.Except(_strip.Items).ToList()) _peers.Remove(gone);
-        var list = _strip.Items.Select(i => _peers.TryGetValue(i, out var p) ? p : _peers[i] = new TabPeer(_strip, this, i)).ToList<AutomationPeer>();
+        var groups = _strip.Groups;
+        foreach (var gone in _chips.Keys.Except(groups).ToList()) _chips.Remove(gone);
+        // In the order of the row: a group's chip stands before its tabs.
+        var list = new List<AutomationPeer>();
+        TabGroup? previous = null;
+        foreach (var i in _strip.Items)
+        {
+            if (i.Group != null && !ReferenceEquals(i.Group, previous))
+                list.Add(_chips.TryGetValue(i.Group, out var c) ? c : _chips[i.Group] = new GroupChipPeer(_strip, this, i.Group));
+            previous = i.Group;
+            list.Add(_peers.TryGetValue(i, out var p) ? p : _peers[i] = new TabPeer(_strip, this, i));
+        }
         list.Add(_new ??= new NewTabPeer(_strip, this));
         return list;
     }
@@ -148,6 +160,7 @@ public sealed class TabPeer : PartPeer, ISelectionItemProvider, IInvokeProvider
         else if (Item.State == StripState.Failed) name += " (connection failed)";
         else if (Item.State == StripState.Connecting) name += " (connecting)";
         if (Item.Activity) name += " (new output)";
+        if (Item.Group is { } group) name += group.Title.Length > 0 ? " (in group " + group.Title + ")" : " (in a group)";
         return name;
     }
     protected override string? GetHelpTextCore() => Item.Tooltip;
@@ -158,6 +171,21 @@ public sealed class TabPeer : PartPeer, ISelectionItemProvider, IInvokeProvider
     public void Invoke() => Select();
     public void AddToSelection() => Select();
     public void RemoveFromSelection() { }
+}
+
+/// <summary>The chip of a tab group: pressing it folds the group's tabs away or shows them again.</summary>
+public sealed class GroupChipPeer : PartPeer, IInvokeProvider
+{
+    private readonly TabStripControl _strip;
+    private readonly TabGroup _group;
+    public GroupChipPeer(TabStripControl strip, AutomationPeer parent, TabGroup group) : base(strip, parent) { _strip = strip; _group = group; }
+
+    protected override Rect Place => _strip.ChipRect(_group);
+    protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Button;
+    protected override string? GetNameCore()
+        => (_group.Title.Length > 0 ? "Group " + _group.Title : "Group") + (_group.Collapsed ? " (folded away)" : "");
+    protected override string? GetHelpTextCore() => "Fold the tabs of this group away, or show them again.";
+    public void Invoke() => _strip.ToggleGroup(_group);
 }
 
 public sealed class NewTabPeer : PartPeer, IInvokeProvider

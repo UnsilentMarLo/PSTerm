@@ -836,6 +836,12 @@ function Show-PSTermTreeContext {
         }
         'f' {
             $path = $info.Value
+            $folderNode = $Node
+            $inside = @(Get-PSTermNodeProfileIds -Node $Node)
+            [void](Add-PSTermMenuItem $menu 'Open all in a tab group' {
+                Open-PSTermDroppedSessions -State $State -Pick ([pscustomobject]@{ Ids = $inside; GroupName = @($path -split '[\\/]')[-1] })
+            }.GetNewClosure() 'Open every connection in this folder and its subfolders, each in a tab, together in a group named after the folder.' ($inside.Count -gt 0))
+            [void]$menu.Items.Add('-')
             [void](Add-PSTermMenuItem $menu 'New connection here...' { Invoke-PSTermNewConnection -State $State -Folder $path }.GetNewClosure() 'Create a connection in this folder, starting from the folder''s default settings.')
             [void](Add-PSTermMenuItem $menu 'New subfolder...' { Invoke-PSTermNewFolder -State $State -Parent $path }.GetNewClosure())
             [void]$menu.Items.Add('-')
