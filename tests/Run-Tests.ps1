@@ -1460,6 +1460,39 @@ Test-Case 'a share is recognised as one' {
     Assert-True (-not (Test-PSTermNetworkPath -Path $env:SystemRoot)) 'the system drive'
 }
 
+Test-Case 'on a share the key of the compiled core comes from the folder listing, and still changes with the files' {
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('usk-' + [guid]::NewGuid().ToString('N'))
+    try {
+        [void][System.IO.Directory]::CreateDirectory($work)
+        $file = Join-Path $work 'a.cs'
+        [System.IO.File]::WriteAllText($file, 'class A { }')
+        $key = { param([switch]$ByListing) Get-PSTermSourceHash -Sources @(Get-ChildItem -LiteralPath $work -File) -ByListing:$ByListing }
+        $content = & $key; $listing = & $key -ByListing
+        # A file another program holds cannot be opened: the listing does not need to.
+        $held = [System.IO.File]::Open($file, 'Open', 'Read', 'None')
+        try { Assert-Equal $listing (& $key -ByListing) 'the listing key' } finally { $held.Dispose() }
+        [System.IO.File]::SetLastWriteTimeUtc($file, [datetime]::UtcNow.AddMinutes(5))
+        Assert-Equal $content (& $key) 'the content key changed with the date alone'
+        Assert-True ($listing -ne (& $key -ByListing)) 'a newer file kept the old key'
+        [System.IO.File]::WriteAllText($file, 'class Ab { }')
+        Assert-True ($content -ne (& $key)) 'changed content kept the old key'
+    }
+    finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+Test-Case 'the start log says where the time went and keeps the last 30 starts' {
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('usl-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $log = Join-Path $work 'startup.log'
+        foreach ($i in 1..32) { Write-PSTermStartLog -Marks @('core', 1.5, 'window', $i) -Root 'R:\PSTerm' -Path $log }
+        $lines = @(Get-Content -LiteralPath $log)
+        Assert-Equal 30 $lines.Count
+        Assert-True ($lines[-1] -match 'total 33\.5 s  \(core 1\.5, window 32\.0\).*R:\\PSTerm$') $lines[-1]
+        Write-PSTermStartLog -Marks @('core', 1) -Path (Join-Path $work 'startup.log\not-possible')    # must not throw
+    }
+    finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 Test-Case 'PSTerm on a share, or with a DLL Windows blocks, builds and loads the core on this PC' {
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ('usc-' + [guid]::NewGuid().ToString('N'))
     try {

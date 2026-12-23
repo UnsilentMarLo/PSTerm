@@ -27,6 +27,31 @@ Set-StrictMode -Version Latest
 
 $script:PSTermCoreLoaded = $false
 
+function Write-PSTermStartLog {
+    <#
+    .SYNOPSIS
+        Note where the time of one start went, in %LOCALAPPDATA%\PSTerm\startup.log (the last 30 starts), so that
+        a slow one - the first after a restart, say, from a share - can be looked at afterwards.
+    .PARAMETER Marks
+        Name and seconds in turn, in the order the steps happened.
+    #>
+    param([Parameter(Mandatory)][object[]]$Marks, [string]$Root = '', [string]$Path = '')
+    try {
+        if (-not $Path) { $Path = Join-Path $env:LOCALAPPDATA 'PSTerm\startup.log' }
+        $total = 0.0
+        $steps = for ($i = 0; $i -lt $Marks.Count; $i += 2) {
+            $total += [double]$Marks[$i + 1]
+            [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0} {1:0.0}', $Marks[$i], [double]$Marks[$i + 1])
+        }
+        $line = [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:yyyy-MM-dd HH:mm:ss}  total {1:0.0} s  ({2})  PowerShell {3}  {4}',
+            (Get-Date), $total, ($steps -join ', '), $PSVersionTable.PSVersion, $Root)
+        $old = @(if (Test-Path -LiteralPath $Path) { Get-Content -LiteralPath $Path -Encoding UTF8 } )
+        [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($Path))
+        [System.IO.File]::WriteAllLines($Path, [string[]]@(@($old | Select-Object -Last 29) + $line))
+    }
+    catch { }    # a note about the start must never stop it
+}
+
 function Get-PSTermCoreSources {
     param([Parameter(Mandatory)][string]$Root)
     Get-ChildItem -Path (Join-Path $Root 'src\Core') -Filter '*.cs' -Recurse -File |
@@ -34,15 +59,22 @@ function Get-PSTermCoreSources {
 }
 
 function Get-PSTermSourceHash {
-    param([Parameter(Mandatory)][System.IO.FileInfo[]]$Sources)
+    <#
+        A key for the state of the sources. With -ByListing it is made of the names, sizes and dates that one
+        look at the folder already gave, without opening a file: on a share every file opened takes its time,
+        and most of all after a restart, when nothing is cached yet.
+    #>
+    param([Parameter(Mandatory)][System.IO.FileInfo[]]$Sources, [switch]$ByListing)
 
     # Hash the concatenated content so a change anywhere invalidates the cache.
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
         $buffer = New-Object System.IO.MemoryStream
         foreach ($file in $Sources) {
-            $nameBytes = [System.Text.Encoding]::UTF8.GetBytes($file.Name)
+            $name = $(if ($ByListing) { "$($file.Name)|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)`n" } else { $file.Name })
+            $nameBytes = [System.Text.Encoding]::UTF8.GetBytes($name)
             $buffer.Write($nameBytes, 0, $nameBytes.Length)
+            if ($ByListing) { continue }
             $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
             $buffer.Write($bytes, 0, $bytes.Length)
         }
@@ -199,7 +231,10 @@ function Initialize-PSTermCore {
     # The cache key includes the PowerShell edition: the two editions compile
     # against different reference assemblies and cannot share an output.
     $edition = if ($PSVersionTable.PSEdition -eq 'Core') { 'core' } else { 'fx' }
-    $hash = Get-PSTermSourceHash -Sources $sources
+    # Not on this PC's own disk: a package ships its compiled core keyed on the content, and unpacking it
+    # changes the dates.
+    $onShare = Test-PSTermNetworkPath -Path $Root
+    $hash = Get-PSTermSourceHash -Sources $sources -ByListing:$onShare
     $dllName = "PSTerm.Core.$edition.dll"
     $stampName = "PSTerm.Core.$edition.hash"
 
@@ -207,7 +242,7 @@ function Initialize-PSTermCore {
     # that folder cannot be written) in a folder of this user's, one for each state of the sources.
     $localCache = Get-PSTermLocalCoreCache
     $folders = @(Join-Path $localCache $hash.Substring(0, 16))
-    if (-not (Test-PSTermNetworkPath -Path $Root)) { $folders = @(Join-Path $Root 'bin') + $folders }
+    if (-not $onShare) { $folders = @(Join-Path $Root 'bin') + $folders }
 
     if (-not $Force) {
         foreach ($folder in $folders) {

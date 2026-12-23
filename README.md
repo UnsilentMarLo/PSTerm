@@ -38,8 +38,8 @@ nothing but the question is sent, and *Settings > Check for a new version once a
 day* turns it off. When there is one, an **Update** button appears beside *Menu*:
 it shows what is new, downloads the release, checks it against its `SHA256SUMS`,
 replaces the program files and restarts. Your connections, settings, logs and own
-plugins are not touched, the replaced files are kept under `Logs`, and a git
-checkout is left to `git pull`. *Menu > Check for updates* asks at any time. The
+plugins are not touched, the replaced files of the last two updates are kept
+under `Logs`, and a git checkout is left to `git pull`. *Menu > Check for updates* asks at any time. The
 checksum comes from the same release, so it catches a damaged download, not a
 release somebody else managed to publish; the packages are not signed.
 
@@ -319,7 +319,7 @@ The same functions are a module for scripts and scheduled tasks, with no window:
 A show command can also come back as a table: `Invoke-PSTermCommand $s 'show ip interface brief' -Parse` adds
 `Rows` (one object per interface, with the columns of the template) and `Template` to the result. PSTerm reads the
 TextFSM templates of the [ntc-templates](https://github.com/networktocode/ntc-templates) project (Apache 2.0,
-shipped unchanged in `src\Templates\ntc`, see the NOTICE there, never downloaded), the same ones Netmiko and Ansible use. The
+shipped unchanged, packed in `src\Templates\ntc\ntc.zip`, see the NOTICE there, never downloaded), the same ones Netmiko and Ansible use. The
 driver says which platform it is (`"platform": "cisco_ios"`); a command no template knows gives no rows, never a
 guess. `ConvertFrom-PSTermTextFsm -TemplatePath <file> -Text <text>` parses any text with any template of your own.
 
@@ -558,6 +558,7 @@ copying the folder to another machine carries the connections but not the passwo
 
 **PSTerm on a network share** works: Windows will not load the compiled core from most shares, so each PC builds
 its own on first start (a few seconds) and keeps it under `%LOCALAPPDATA%` in `PSTerm`, then `core`.
+If a start is slow, `%LOCALAPPDATA%\PSTerm\startup.log` says where the time of the last 30 starts went.
 
 **Several PCs, one profile folder**: each save adds only what was changed on that PC to what is in the file,
 so two PSTerm windows do not undo each other's work, and what the other saved appears in the list within a

@@ -1,7 +1,7 @@
 # A TextFSM interpreter, so that the output of a show command can become a table. TextFSM is the template language the
 # ntc-templates project (about 980 templates for Cisco, Juniper, Arista, HP, Fortinet, Palo Alto and many more) is
-# written in; Netmiko, Ansible and Nornir use the same templates. The templates are shipped in Templates\ntc (see the
-# NOTICE there) and are only read, never downloaded.
+# written in; Netmiko, Ansible and Nornir use the same templates. The templates are shipped packed in Templates\ntc\ntc.zip
+# (see the NOTICE there) and are only read, never downloaded.
 #
 # Supported: Value lines with the options Filldown, Fillup, Required, List and Key; states with rules; the line
 # operations Next, Continue and Error; the record operations Record, NoRecord, Clear and Clearall; the states Start,
@@ -189,14 +189,100 @@ function Get-PSTermTextFsmTemplate {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
-    $full = (Resolve-Path -LiteralPath $Path).ProviderPath
-    $stamp = (Get-Item -LiteralPath $full).LastWriteTimeUtc.Ticks
+    $source = Get-PSTermTextFsmSource -Path $Path
     $cache = Get-PSTermTextFsmCache -Name PSTermTextFsmCache
-    $hit = $cache[$full]
-    if ($hit -and $hit.Stamp -eq $stamp) { return $hit.Template }
-    $template = ConvertTo-PSTermTextFsmTemplate -Text ([System.IO.File]::ReadAllText($full))
-    $cache[$full] = @{ Stamp = $stamp; Template = $template }
+    $hit = $cache[$source.Path]
+    if ($hit -and $hit.Stamp -eq $source.Stamp) { return $hit.Template }
+    $template = ConvertTo-PSTermTextFsmTemplate -Text (Read-PSTermTextFsmFile -Path $source.Path)
+    $cache[$source.Path] = @{ Stamp = $source.Stamp; Template = $template }
     $template
+}
+
+# The bundled templates are packed into ntc.zip: almost a thousand small files made copying, moving and updating
+# PSTerm slow, above all on a share. A template or index is still named by the path it would have in that folder
+# (...\Templates\ntc\cisco_ios_show_version.textfsm); a file that is really there is used before the packed one.
+function Get-PSTermTextFsmArchive {
+    <# The files packed in a folder's ntc.zip as name -> text, read in one go and kept; nothing without that file. #>
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Folder)
+    if (-not $Folder) { return $null }
+    $zip = New-Object System.IO.FileInfo ([System.IO.Path]::Combine($Folder, 'ntc.zip'))
+    if (-not $zip.Exists) { return $null }
+    $cache = Get-PSTermTextFsmCache -Name PSTermTextFsmArchiveCache
+    $stamp = "$($zip.LastWriteTimeUtc.Ticks)|$($zip.Length)"
+    $hit = $cache[$zip.FullName]
+    if ($hit -and $hit.Stamp -eq $stamp) { return $hit }
+    if (-not ('System.IO.Compression.ZipArchive' -as [type])) { Add-Type -AssemblyName System.IO.Compression }
+    $files = @{}
+    $memory = New-Object System.IO.MemoryStream (, [System.IO.File]::ReadAllBytes($zip.FullName))
+    $archive = New-Object System.IO.Compression.ZipArchive ($memory, [System.IO.Compression.ZipArchiveMode]::Read)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $reader = New-Object System.IO.StreamReader ($entry.Open())
+            try { $files[$entry.FullName] = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        }
+    }
+    finally { $archive.Dispose() }
+    $hit = @{ Stamp = $stamp; Files = $files }
+    $cache[$zip.FullName] = $hit
+    $hit
+}
+
+function Get-PSTermTextFsmSource {
+    <#
+    .SYNOPSIS
+        Where a template or index file comes from: its full path and a stamp that changes when it does. Nothing when
+        there is no such file, neither on its own nor packed.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $file = New-Object System.IO.FileInfo $full
+    if ($file.Exists) { return @{ Path = $full; Stamp = [string]$file.LastWriteTimeUtc.Ticks } }
+    $packed = Get-PSTermTextFsmArchive -Folder ([System.IO.Path]::GetDirectoryName($full))
+    if ($packed -and $packed.Files.ContainsKey([System.IO.Path]::GetFileName($full))) { return @{ Path = $full; Stamp = $packed.Stamp } }
+    $null
+}
+
+function Test-PSTermTextFsmFile {
+    param([Parameter(Mandatory)][string]$Path)
+    $null -ne (Get-PSTermTextFsmSource -Path $Path)
+}
+
+function Read-PSTermTextFsmFile {
+    <# The text of a template or index file, from the file itself or from the ntc.zip of its folder. #>
+    param([Parameter(Mandatory)][string]$Path)
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if ([System.IO.File]::Exists($full)) { return [System.IO.File]::ReadAllText($full) }
+    $packed = Get-PSTermTextFsmArchive -Folder ([System.IO.Path]::GetDirectoryName($full))
+    $name = [System.IO.Path]::GetFileName($full)
+    if (-not $packed -or -not $packed.Files.ContainsKey($name)) { throw "There is no template file '$full'." }
+    $packed.Files[$name]
+}
+
+function Remove-PSTermLooseTemplates {
+    <#
+    .SYNOPSIS
+        An update only adds and replaces files, so the single template files of an older version stay behind the new
+        ntc.zip. Take them away: only the ones that are packed in it, and only in the src folder. Returns how many.
+    #>
+    param([Parameter(Mandatory)][string]$Root)
+    try {
+        $folder = [System.IO.Path]::Combine($Root, 'src\Templates\ntc')
+        # One look on every start; the rest only once, after an update.
+        if (-not [System.IO.File]::Exists([System.IO.Path]::Combine($folder, 'index'))) { return 0 }
+        if (Test-Path -LiteralPath (Join-Path $Root '.git')) { return 0 }    # a clone is git's to tidy
+        $packed = Get-PSTermTextFsmArchive -Folder $folder
+        if (-not $packed) { return 0 }
+        $removed = 0
+        # The index last: while it is there, the next start carries on with what is left.
+        foreach ($name in @($packed.Files.Keys | Where-Object { $_ -ne 'index' }) + 'index') {
+            $path = [System.IO.Path]::Combine($folder, $name)
+            if (-not [System.IO.File]::Exists($path)) { continue }
+            [System.IO.File]::Delete($path)    # a folder this user cannot change ends it at the first file
+            $removed++
+        }
+        $removed
+    }
+    catch { 0 }
 }
 
 function ConvertFrom-PSTermTextFsm {
@@ -344,15 +430,16 @@ function Get-PSTermTextFsmIndex {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Folder)
-    $file = Join-Path $Folder 'index'
-    if (-not (Test-Path -LiteralPath $file)) { return @() }
-    $stamp = (Get-Item -LiteralPath $file).LastWriteTimeUtc.Ticks
+    $source = Get-PSTermTextFsmSource -Path (Join-Path $Folder 'index')
+    if (-not $source) { return @() }
+    $file = $source.Path
+    $stamp = $source.Stamp
     $cache = Get-PSTermTextFsmCache -Name PSTermTextFsmIndexCache
     $hit = $cache[$file]
     if ($hit -and $hit.Stamp -eq $stamp) { return $hit.Rows }
     $rows = New-Object System.Collections.ArrayList
     $header = $true
-    foreach ($line in [System.IO.File]::ReadAllLines($file)) {
+    foreach ($line in ((Read-PSTermTextFsmFile -Path $file) -split "\r?\n")) {
         if ($line -match '^\s*(#|$)') { continue }
         if ($header) { $header = $false; continue }
         $f = @($line -split ',\s*', 4)
@@ -407,7 +494,7 @@ function Find-PSTermTextFsmTemplate {
         }
         catch [System.Text.RegularExpressions.RegexMatchTimeoutException] { continue }
         $paths = @($row.Templates | ForEach-Object { Join-Path $Folder $_ })
-        if (@($paths | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0) { return $paths }
+        if (@($paths | Where-Object { -not (Test-PSTermTextFsmFile -Path $_) }).Count -eq 0) { return $paths }
     }
     $null
 }

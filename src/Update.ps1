@@ -229,6 +229,9 @@ function Install-PSTermUpdate {
     $files = @(Get-ChildItem -LiteralPath $from -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($from.Length + 1) } |
         Where-Object { ($_ -split '\\')[0] -notin @('Profiles', 'Logs', 'Plugins', 'bin', '.git') })
     if (-not $files.Count) { throw 'The package holds nothing to install.' }
+    # Only what differs is backed up and written: most files are the same from one version to the next, and
+    # each one written to a share takes its time.
+    $files = @($files | Where-Object { -not (Test-PSTermSameFile -First (Join-Path $from $_) -Second (Join-Path $to $_)) })
     # The version file last: an installation that was interrupted still says the old version, and is offered again.
     $files = @($files | Where-Object { $_ -ne 'src\version.txt' }) + @($files | Where-Object { $_ -eq 'src\version.txt' })
 
@@ -276,7 +279,46 @@ function Install-PSTermUpdate {
         if ($stuck.Count) { throw "The update failed and these files could not be put back: $($stuck -join ', '). The old ones are in '$backup'. $why" }
         throw "Nothing was changed: the update could not be written. $why"
     }
+    Remove-PSTermOldUpdateBackups -Root $to
     [pscustomobject]@{ Files = $files.Count; Backup = $backup }
+}
+
+function Test-PSTermSameFile {
+    <# Whether two files hold the same bytes. A file that is not there or cannot be read counts as different. #>
+    param([Parameter(Mandatory)][string]$First, [Parameter(Mandatory)][string]$Second)
+    try {
+        $a = New-Object System.IO.FileInfo $First
+        $b = New-Object System.IO.FileInfo $Second
+        if (-not $a.Exists -or -not $b.Exists -or $a.Length -ne $b.Length) { return $false }
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $one = [Convert]::ToBase64String($sha.ComputeHash([System.IO.File]::ReadAllBytes($First)))
+            $two = [Convert]::ToBase64String($sha.ComputeHash([System.IO.File]::ReadAllBytes($Second)))
+        }
+        finally { $sha.Dispose() }
+        $one -ceq $two
+    }
+    catch { $false }
+}
+
+function Remove-PSTermOldUpdateBackups {
+    <#
+    .SYNOPSIS
+        Keep the files replaced by the last -Keep updates (Logs\update-backup-...) and delete the older ones. They
+        hold program files only, and piled up they make PSTerm's folder slow to copy and move.
+    #>
+    param([Parameter(Mandatory)][string]$Root, [int]$Keep = 2)
+    try {
+        $logs = Join-Path $Root 'Logs'
+        if (-not (Test-Path -LiteralPath $logs)) { return }
+        # Newest first by the date and time at the end of the name; a folder named otherwise is not one of these.
+        $backups = @(Get-ChildItem -LiteralPath $logs -Directory -Filter 'update-backup-*' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '-\d{8}-\d{6}$' } | Sort-Object { $_.Name.Substring($_.Name.Length - 15) } -Descending)
+        foreach ($old in @($backups | Select-Object -Skip $Keep)) {
+            Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    catch { }
 }
 
 function Initialize-PSTermUpdatedCore {
