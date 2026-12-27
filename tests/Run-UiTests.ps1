@@ -3878,6 +3878,9 @@ try {
             $area = [System.Windows.Forms.Screen]::FromControl($dlg.Form).WorkingArea
             if ($dlg.Form.Width -lt $area.Width) { $dlg.Form.Width = $area.Width; Pump 100 }
             $before = $dlg.DevicePanel.Width
+            # Even then, the list's smallest width and the output's leave nothing over on such a screen where the
+            # font is a little larger (the runner's). The output is given a smaller minimum there.
+            if ((& $most $dlg) -le $before) { $dlg.Splitter.MinExtra = [int](250 * $dlg.Shell.Scale); $dlg.Form.Width -= 2; Pump 100; $dlg.Form.Width += 2; Pump 100; $before = $dlg.DevicePanel.Width }
             Assert-True ((& $most $dlg) -gt $before) "no room to widen the list: $(& $most $dlg) for a list $before wide, window $($dlg.Form.Width) on a screen $($area.Width) wide"
             $dlg.Splitter.SplitPosition = $before + 60; Pump 100
             $wider = $dlg.DevicePanel.Width
