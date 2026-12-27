@@ -324,9 +324,9 @@ namespace PSTerm.Transfer
                     int left = (int)Math.Max(1, (answerBy - DateTime.UtcNow).TotalMilliseconds);
                     reply = (DateTime.UtcNow >= answerBy) ? -1 : Read(link, o, left);
                     if (reply == -1) Trace("timeout waiting for the answer to " + what);
-                    if (reply == -3) { cancelled = true; return "Cancelled."; }
+                    if (reply == -3) { cancelled = true; return "Canceled."; }
                     if (reply == ACK) return null;
-                    if (reply == CAN && IsCancelled(link, o, reply)) return "The other side cancelled the transfer.";
+                    if (reply == CAN && IsCancelled(link, o, reply)) return "The other side canceled the transfer.";
                     if (reply == -2) return "The connection closed.";
                     if (reply == NAK || reply == -1) break;
                     // Anything else (a stray C the receiver sent before it saw our block, an echo) is skipped.
@@ -352,7 +352,7 @@ namespace PSTerm.Transfer
             while (!started)
             {
                 int b = Read(link, o, (int)Math.Max(1, Math.Min(1000, (end - DateTime.UtcNow).TotalMilliseconds)));
-                if (b == -3) return Fail(link, r, "Cancelled.", true);
+                if (b == -3) return Fail(link, r, "Canceled.", true);
                 if (b == -2) return Fail(link, r, "The connection closed.", false);
                 if (b == CHAR_C) { crc = true; started = true; }
                 else if (b == NAK)
@@ -360,7 +360,7 @@ namespace PSTerm.Transfer
                     if (o.AllowChecksum) { crc = false; started = true; }
                     else if (DateTime.UtcNow >= end) return Fail(link, r, "The receiver asked for the one-byte checksum (NAK) and only CRC is allowed.", true);
                 }
-                else if (b == CAN && IsCancelled(link, o, b)) return Fail(link, r, "The other side cancelled the transfer.", false);
+                else if (b == CAN && IsCancelled(link, o, b)) return Fail(link, r, "The other side canceled the transfer.", false);
                 else if (DateTime.UtcNow >= end) return Fail(link, r, "The other side did not start the transfer (no C or NAK arrived).", true);
             }
 
@@ -393,7 +393,7 @@ namespace PSTerm.Transfer
             {
                 Put(link, EOT);
                 int reply = Read(link, o, o.TimeoutMs);
-                if (reply == -3) return Fail(link, r, "Cancelled.", true);
+                if (reply == -3) return Fail(link, r, "Canceled.", true);
                 if (reply == ACK) break;
                 tries++;
                 if (tries > o.MaxRetries) return Fail(link, r, "The receiver did not acknowledge the end of the file.", true);
@@ -428,11 +428,11 @@ namespace PSTerm.Transfer
             while (true)
             {
                 int b = Read(link, o, (int)Math.Max(1, Math.Min(1000, (end - DateTime.UtcNow).TotalMilliseconds)));
-                if (b == -3) return Fail(link, r, "Cancelled.", true);
+                if (b == -3) return Fail(link, r, "Canceled.", true);
                 if (b == -2) return Fail(link, r, "The connection closed.", false);
                 if (b == CHAR_C) break;
                 if (b == CHAR_G) return Fail(link, r, "The receiver asked for YMODEM-G, which is not supported.", true);
-                if (b == CAN && IsCancelled(link, o, b)) return Fail(link, r, "The other side cancelled the transfer.", false);
+                if (b == CAN && IsCancelled(link, o, b)) return Fail(link, r, "The other side canceled the transfer.", false);
                 if (DateTime.UtcNow >= end) return Fail(link, r, "The other side did not start the transfer (no C arrived).", true);
             }
 
@@ -453,7 +453,7 @@ namespace PSTerm.Transfer
             if (error != null) return Fail(link, r, error, cancelled || error.StartsWith("Too many"));
             // After the header the receiver asks again for the data.
             int c = Read(link, o, o.TimeoutMs);
-            if (c == -3) return Fail(link, r, "Cancelled.", true);
+            if (c == -3) return Fail(link, r, "Canceled.", true);
             if (c != CHAR_C && c != -1) { /* a receiver that does not ask again: go on */ }
             link.Discard();
 
@@ -481,7 +481,7 @@ namespace PSTerm.Transfer
             {
                 Put(link, EOT);
                 int reply = Read(link, o, o.TimeoutMs);
-                if (reply == -3) return Fail(link, r, "Cancelled.", true);
+                if (reply == -3) return Fail(link, r, "Canceled.", true);
                 if (reply == ACK) done = true;
                 else if (reply == NAK) { Put(link, EOT); int again = Read(link, o, o.TimeoutMs); if (again == ACK) done = true; }
                 if (!done) { tries++; if (tries > o.MaxRetries) return Fail(link, r, "The receiver did not acknowledge the end of the file.", true); }
@@ -491,7 +491,7 @@ namespace PSTerm.Transfer
             // The file itself is acknowledged by now, so this is courtesy: a receiver that has already finished (lrzsz's rb
             // leaves after one file) does not answer, and that must not turn a good transfer into a failure.
             int ask = Read(link, o, Math.Min(o.TimeoutMs, 3000));
-            if (ask == -3) return Fail(link, r, "Cancelled.", true);
+            if (ask == -3) return Fail(link, r, "Canceled.", true);
             if (ask == CHAR_C)
             {
                 byte[] endBlock = BuildBlock(SOH, 0, new byte[128], 128, true);
@@ -616,7 +616,7 @@ namespace PSTerm.Transfer
 
             while (true)
             {
-                if (p.Kind == BlockKind.Cancelled) return Fail(link, r, o.Cancel ? "Cancelled." : "The other side cancelled the transfer.", o.Cancel);
+                if (p.Kind == BlockKind.Cancelled) return Fail(link, r, o.Cancel ? "Canceled." : "The other side canceled the transfer.", o.Cancel);
                 if (p.Kind == BlockKind.Closed) return Fail(link, r, "The connection closed.", false);
                 if (p.Kind == BlockKind.End)
                 {
@@ -678,7 +678,7 @@ namespace PSTerm.Transfer
                 int errors = 0;
                 while (p.Kind != BlockKind.Data || p.Number != 0)
                 {
-                    if (p.Kind == BlockKind.Cancelled) return Fail(link, r, o.Cancel ? "Cancelled." : "The other side cancelled the transfer.", o.Cancel);
+                    if (p.Kind == BlockKind.Cancelled) return Fail(link, r, o.Cancel ? "Canceled." : "The other side canceled the transfer.", o.Cancel);
                     if (p.Kind == BlockKind.Closed) return Fail(link, r, "The connection closed.", false);
                     if (p.Kind == BlockKind.End) { Put(link, ACK); p = ReadPacket(link, o, true, o.TimeoutMs); continue; }
                     errors++; r.Retries++;
@@ -724,7 +724,7 @@ namespace PSTerm.Transfer
                     while (true)
                     {
                         Packet d = ReadPacket(link, o, true, o.TimeoutMs);
-                        if (d.Kind == BlockKind.Cancelled) return Fail(link, r, o.Cancel ? "Cancelled." : "The other side cancelled the transfer.", o.Cancel);
+                        if (d.Kind == BlockKind.Cancelled) return Fail(link, r, o.Cancel ? "Canceled." : "The other side canceled the transfer.", o.Cancel);
                         if (d.Kind == BlockKind.Closed) return Fail(link, r, "The connection closed.", false);
                         if (d.Kind == BlockKind.End)
                         {

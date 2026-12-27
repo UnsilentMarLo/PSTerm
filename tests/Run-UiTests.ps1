@@ -30,8 +30,8 @@ Add-Type -AssemblyName System.Drawing
 try { [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::ThrowException) } catch { }
 . (Join-Path $root 'src\Bootstrap.ps1')
 Initialize-PSTermCore -Root $root
-foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'CloudLmc', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'TextFsm', 'SshNegotiation', 'HostKeyChange', 'Version', 'Update', 'Shortcuts', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
-foreach ($f in 'Theme', 'Dialogs', 'Tools', 'CloudUi', 'UpdateUi', 'PluginDialog', 'RolloutDialog', 'TransferUi', 'SnippetRun', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
+foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'CloudLmc', 'Connect', 'Device', 'DeviceParsers', 'DeviceParsersNet', 'TextFsm', 'SshNegotiation', 'HostKeyChange', 'Version', 'Update', 'Shortcuts', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'Workspaces', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
+foreach ($f in 'Theme', 'Dialogs', 'Tools', 'CloudUi', 'UpdateUi', 'PluginDialog', 'RolloutDialog', 'TransferUi', 'SnippetRun', 'SnippetBar', 'Workspaces', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
 # Windows PowerShell resolves framework assemblies by name; PowerShell 7 needs the
@@ -403,7 +403,7 @@ try {
         $state.QuickBox.Focus() | Out-Null
     }
 
-    Test-Case 'a greyed menu entry says why when the pointer is over it' {
+    Test-Case 'a grayed menu entry says why when the pointer is over it' {
         $seen = New-Object System.Collections.ArrayList
         $tip = [pscustomobject]@{}
         $tip | Add-Member -MemberType ScriptMethod -Name ShowAt -Value { param($owner, $text, $at) [void]$seen.Add([string]$text) }.GetNewClosure()
@@ -1210,15 +1210,15 @@ try {
             $ticked = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Checked })
             Assert-Equal 1 $ticked.Count
             Assert-Equal 'One tab' $ticked[0].Text
-            $close = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Close this pane' })[0]
+            $close = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Close pane' })[0]
             Assert-True (-not $close.Enabled) 'the only pane can be closed'
-            @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Split this pane to the right' })[0].PerformClick()
+            @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Split pane to the right' })[0].PerformClick()
             Pump 100
             Assert-Equal 2 $ph.PaneCount
             $menu2 = New-PSTermMenu -Theme $state.Theme
             Add-PSTermLayoutItems -State $state -Items $menu2.Items
-            Assert-Equal 'Two side by side' (@($menu2.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Checked })[0].Text) 'the layout made by splitting is not recognised'
-            @($menu2.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Close this pane' })[0].PerformClick()
+            Assert-Equal 'Two side by side' (@($menu2.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Checked })[0].Text) 'the layout made by splitting is not recognized'
+            @($menu2.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Close pane' })[0].PerformClick()
             Assert-Equal 1 $ph.PaneCount
         }
         finally { Set-PSTermPaneLayout -State $state -Layout Single }
@@ -1453,7 +1453,7 @@ try {
         Assert-True ((Get-Content -Raw -LiteralPath $known) -match 'ssh.github.com') 'wrong host recorded'
     }
 
-    Test-Case 'if ssh still asks, the prompt is recognised and handed to the window' -Network {
+    Test-Case 'if ssh still asks, the prompt is recognized and handed to the window' -Network {
         $known = Join-Path $sandbox 'known_hosts_b'
         $profile = New-PSTermProfile; $profile.ssh.host = 'ssh.github.com'; $profile.ssh.port = 443
         $profile.ssh.extraOptions = @("UserKnownHostsFile=$known", 'StrictHostKeyChecking=ask')
@@ -1467,7 +1467,7 @@ try {
         $session.Add_RuleMatched({ param($s, $e) if ($e.Message -eq 'hostkey-prompt') { $script:asked = $true; $s.Send("no`r") } })
         $session.SynchronizingObject = $form
         $session.Connect()
-        Assert-True (Wait-Until { $script:asked } 25000) 'the prompt was not recognised'
+        Assert-True (Wait-Until { $script:asked } 25000) 'the prompt was not recognized'
         [void](Wait-Until { $session.HasClosed } 10000)
         $session.Dispose()
         Assert-True (-not (Test-Path -LiteralPath $known) -or (Get-Item -LiteralPath $known).Length -eq 0) 'answering no still recorded the key'
@@ -1571,13 +1571,13 @@ try {
         }
         finally { $frm.Close(); $frm.Dispose() }
     }
-    Test-Case 'text in a colour the background swallows is moved away from it; other colours, spaces and hidden text are left alone' {
+    Test-Case 'text in a color the background swallows is moved away from it; other colors, spaces and hidden text are left alone' {
         $dark = New-Object PSTerm.Render.TerminalPalette
         $black = $dark[0]
         $moved = [PSTerm.Render.TerminalPalette]::Readable($black, $dark.Background)
         Assert-True ([Math]::Abs([PSTerm.Render.TerminalPalette]::Luminance($moved) - [PSTerm.Render.TerminalPalette]::Luminance($dark.Background)) -ge [PSTerm.Render.TerminalPalette]::ReadableDifference) 'black on the dark background is still not readable'
         Assert-True ($moved.R -ge $black.R) 'the text was not lightened on a dark background'
-        Assert-Equal $dark[1] ([PSTerm.Render.TerminalPalette]::Readable($dark[1], $dark.Background)) 'a colour that reads well was changed'
+        Assert-Equal $dark[1] ([PSTerm.Render.TerminalPalette]::Readable($dark[1], $dark.Background)) 'a color that reads well was changed'
         $light = New-Object PSTerm.Render.TerminalPalette; $light.LoadDefaultLight()
         $paler = [PSTerm.Render.TerminalPalette]::Readable($light[0], $light.Background)
         Assert-True ($paler.R -lt $light[0].R) 'white on the light background was not darkened'
@@ -1601,18 +1601,18 @@ try {
                 @{ fore = $a[4]; back = $a[5] }
             }
             $one = & $colours 0
-            Assert-True ([Math]::Abs([PSTerm.Render.TerminalPalette]::Luminance($one.fore) - [PSTerm.Render.TerminalPalette]::Luminance($one.back)) -ge [PSTerm.Render.TerminalPalette]::ReadableDifference) 'black text was painted in a colour the background swallows'
+            Assert-True ([Math]::Abs([PSTerm.Render.TerminalPalette]::Luminance($one.fore) - [PSTerm.Render.TerminalPalette]::Luminance($one.back)) -ge [PSTerm.Render.TerminalPalette]::ReadableDifference) 'black text was painted in a color the background swallows'
             Assert-Equal $term.Palette[1] (& $colours 7).fore 'red text was changed'
             $gone = & $colours 11
             Assert-Equal $gone.back $gone.fore 'text hidden with SGR 8 was made visible'
             $block = & $colours 16
             Assert-Equal $term.Palette[0] $block.fore 'a character drawn black on black was changed'
             $term.KeepReadable = $false
-            Assert-Equal $term.Palette[0] (& $colours 0).fore 'with the option off the colour was still changed'
+            Assert-Equal $term.Palette[0] (& $colours 0).fore 'with the option off the color was still changed'
         }
         finally { $frm.Close(); $frm.Dispose() }
     }
-    Test-Case 'a highlighted word is painted in its colour, and the text, selection and copy are untouched' {
+    Test-Case 'a highlighted word is painted in its color, and the text, selection and copy are untouched' {
         $term = New-Object PSTerm.Render.TerminalControl
         $term.SetFont((New-Object System.Drawing.Font('Consolas', 14)))
         $frm = New-Object System.Windows.Forms.Form; $frm.ClientSize = New-Object System.Drawing.Size(700, 200); $frm.Controls.Add($term); $term.Dock = 'Fill'
@@ -1635,7 +1635,7 @@ try {
             $term.SelectAll()
             Assert-True ($term.GetSelectedText() -match '^ERROR foo bar') 'the copied text changed'
             $term.SetHighlights($null); Pump 300
-            Assert-Equal $before (& $count $term) 'the colour stayed after the rules were removed'
+            Assert-Equal $before (& $count $term) 'the color stayed after the rules were removed'
         }
         finally { $frm.Close(); $frm.Dispose() }
     }
@@ -1841,7 +1841,7 @@ try {
         $t = New-Object System.Windows.Forms.Timer; $t.Interval = 250
         $t.Add_Tick({
             $seen.Ticks++
-            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Send to several tabs' } | Select-Object -First 1
+            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Broadcast to several tabs' } | Select-Object -First 1
             try {
                 if ($f) {
                     $seen.Found = $true
@@ -1958,7 +1958,7 @@ try {
         Assert-Equal 'bc' ((@($strip.ItemsOf($group)) | ForEach-Object { $_.Title }) -join '') 'the group lost a tab'
         $strip.Dispose()
     }
-    Test-Case 'tab groups are kept with the open sessions, with their name, colour and fold' {
+    Test-Case 'tab groups are kept with the open sessions, with their name, color and fold' {
         $settingsBefore = Import-PSTermSettings -Root $state.Root
         $strip = New-Object PSTerm.Render.TabStrip
         $a = New-PSTermProfile -Name 'grp-a'; $a.ssh.host = '192.0.2.21'
@@ -1993,7 +1993,7 @@ try {
             Assert-Equal 'edge' ([string]$groups[0].Title)
             Assert-Equal 2 @($strip2.ItemsOf($groups[0])).Count
             Assert-True $groups[0].Collapsed 'the fold was not restored'
-            Assert-Equal ([System.Drawing.Color]::FromArgb(245, 164, 66).ToArgb()) $groups[0].Colour.ToArgb() 'the colour changed'
+            Assert-Equal ([System.Drawing.Color]::FromArgb(245, 164, 66).ToArgb()) $groups[0].Colour.ToArgb() 'the color changed'
             Remove-Item Function:\New-PSTermSessionTab -ErrorAction SilentlyContinue
         }
         finally {
@@ -2544,16 +2544,16 @@ try {
             $accept = Find-Field $f $script:AcceptText
             Assert-True ($accept.Checked -and -not $accept.Enabled) "trust: checked=$($accept.Checked) enabled=$($accept.Enabled)"
             Assert-Equal 'from folder' (Get-Mark $accept)
-            Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'Username')) 'an empty user name'
+            Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'User name')) 'an empty user name'
             Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'Password')) 'an empty password'
             $port = Find-Field $f 'Port'
             Assert-Equal '' (Get-Mark $port) 'a port that differs'
             $port.Text = '2222'
             Assert-Equal 'same as folder' (Get-Mark $port)
-            (Find-Field $f 'Username').Text = 'somebody'
-            Assert-Equal '' (Get-Mark (Find-Field $f 'Username')) 'a user of its own'
+            (Find-Field $f 'User name').Text = 'somebody'
+            Assert-Equal '' (Get-Mark (Find-Field $f 'User name')) 'a user of its own'
             Assert-Equal '' (Get-Mark (Find-Field $f 'Password')) 'the folder password does not go with another user'
-            (Find-Field $f 'Username').Text = ''
+            (Find-Field $f 'User name').Text = ''
 
             $folder = Find-Field $f 'Folder'
             $folder.Text = 'Other'
@@ -2581,7 +2581,7 @@ try {
             while ($stack.Count) { $c = $stack.Pop(); if ($c -is [PSTerm.Render.TabStrip]) { $strip = $c }; if ($c -is [System.Windows.Forms.Label]) { $labels += $c }; foreach ($k in $c.Controls) { $stack.Push($k) } }
             $strip.SelectedIndex = 4   # Logging
             $on = Find-Field $f 'Log this session to a file'
-            $follow = Find-Field $f 'Log like the folder while this connection does not log itself'
+            $follow = Find-Field $f 'Use the folder''s log settings when logging is off here'
             $hint = @($labels | Where-Object { $_.Text -like "The folder 'Lab' has logging on*" })
             Assert-Equal 1 $hint.Count 'the page does not say the folder logs'
             Assert-True $hint[0].Visible
@@ -2655,12 +2655,12 @@ try {
         $p = Add-TestProfile 'sw1' 'Lab/Floor 1'
         Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
             param($f)
-            Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'Username')) 'the connection: user'
+            Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'User name')) 'the connection: user'
             Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'Password')) 'the connection: password'
         }
         Use-Editor { [void](Invoke-PSTermEditProfile -State $state -FolderMode -FolderPath 'Lab/Floor 1') } {
             param($f)
-            $user = Find-Field $f 'Username'
+            $user = Find-Field $f 'User name'
             Assert-Equal 'from folder' (Get-Mark $user) 'the subfolder: user'
             Assert-Equal 'from folder' (Get-Mark (Find-Field $f 'Password')) 'the subfolder: password'
             $user.Text = 'somebody'
@@ -2682,7 +2682,7 @@ try {
             param($f)
             Pump 200
             $attached = @([TipTools]::Windows())
-            foreach ($name in 'Host', 'Username', 'Password', 'Port', 'Key file', 'Type', 'Folder', $script:AcceptText) {
+            foreach ($name in 'Host', 'User name', 'Password', 'Port', 'Key file', 'Type', 'Folder', $script:AcceptText) {
                 $box = Find-Field $f $name
                 if ($box.Tag -is [System.Windows.Forms.TextBox]) { $box = $box.Tag }
                 Assert-True ($attached -contains $box.Handle) "no tooltip on the '$name' box"
@@ -2696,7 +2696,7 @@ try {
         Use-Editor { $made.Profile = Invoke-PSTermEditProfile -State $state } {
             param($f)
             (Find-Field $f 'Type').SelectedItem = 'Serial'
-            (Find-Field $f 'COM port').SelectedItem = 'First available port'
+            (Find-Field $f 'Serial port').SelectedItem = 'First available port'
         }
         $p = $made.Profile
         Assert-Equal 'auto' $p.serial.portName
@@ -2716,7 +2716,7 @@ try {
         finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Pump 200 }
     }
 
-    function Get-LoginCombo { param($Dialog) $row = Find-Field $Dialog 'Saved login'; if ($row -is [PSTerm.Render.ThemedComboBox]) { $row } else { $row.Tag } }
+    function Get-LoginCombo { param($Dialog) $row = Find-Field $Dialog 'Saved credential'; if ($row -is [PSTerm.Render.ThemedComboBox]) { $row } else { $row.Tag } }
     function Test-FieldShown { param($Dialog, [string]$Name) try { [void](Find-Field $Dialog $Name); $true } catch { $false } }
 
     Test-Case 'saving the editor keeps what another PC changed while it was open' {
@@ -2814,9 +2814,9 @@ try {
         $got = @{}
         Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
             param($f)
-            $got.Before = (Test-FieldShown $f 'Username') -and (Test-FieldShown $f 'Password')
+            $got.Before = (Test-FieldShown $f 'User name') -and (Test-FieldShown $f 'Password')
             (Get-LoginCombo $f).SelectedItem = 'Core'
-            $got.After = (Test-FieldShown $f 'Username') -or (Test-FieldShown $f 'Password')
+            $got.After = (Test-FieldShown $f 'User name') -or (Test-FieldShown $f 'Password')
         }
         Assert-True $got.Before 'the typed fields were not there to begin with'
         Assert-True (-not $got.After) 'the typed fields stayed beside the saved login'
@@ -2832,7 +2832,7 @@ try {
             $combo = Get-LoginCombo $f
             $got.Shown = [string]$combo.SelectedItem
             $combo.SelectedItem = '(none)'
-            (Find-Field $f 'Username').Text = 'again'
+            (Find-Field $f 'User name').Text = 'again'
         }
         Assert-Equal 'Core' $got.Shown
         $saved = Get-PSTermProfileById -Store $state.Store -Id $p.id
@@ -2853,7 +2853,7 @@ try {
         $got = @{}
         Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
             param($f)
-            $got.Mark = Get-Mark (Find-Field $f 'Username')
+            $got.Mark = Get-Mark (Find-Field $f 'User name')
             $got.Combo = [string](Get-LoginCombo $f).SelectedItem
         }
         Assert-Equal '(none)' $got.Combo
@@ -2873,7 +2873,7 @@ try {
             $as = $menu.Items[0]
             Assert-Equal 'Connect as' $as.Text
             $names = @($as.DropDownItems | ForEach-Object { [string]$_.Text }) -join '|'
-            Assert-Equal 'Core  (netadmin)|R&&D  (lab)||Other user...|Manage credentials...' $names
+            Assert-Equal 'Core  (netadmin)|R&&D  (lab)||Other user...|Manage credentials' $names
             $before = $state.Tabs.Count
             $as.DropDownItems[1].PerformClick()
             Pump 300
@@ -2985,7 +2985,7 @@ try {
         Assert-Equal $c.id $saved.ssh.passphraseCredentialId
     }
 
-    Test-Case 'an open terminal takes the colours of its folder, and a change of the folder reaches it' {
+    Test-Case 'an open terminal takes the colors of its folder, and a change of the folder reaches it' {
         Reset-Store
         $record = Add-PSTermFolder -Store $state.Store -Path 'Prod'
         $record.defaults = New-PSTermProfile; $record.defaults.terminal.background = '#3B0D0D'
@@ -2999,9 +2999,9 @@ try {
                 $stack = New-Object System.Collections.Stack; $stack.Push($f)
                 while ($stack.Count) {
                     $x = $stack.Pop()
-                    if ($x.AccessibleName -eq 'Colour scheme') { $x.SelectedItem = 'Blue' }
-                    if ($x.AccessibleName -eq 'Background colour' -and $x -is [System.Windows.Forms.TextBox]) { $x.Text = '' }
-                    if ($x.AccessibleName -eq 'Text colour' -and $x -is [System.Windows.Forms.TextBox]) { $x.Text = 'fc0' }
+                    if ($x.AccessibleName -eq 'Color scheme') { $x.SelectedItem = 'Blue' }
+                    if ($x.AccessibleName -eq 'Background color' -and $x -is [System.Windows.Forms.TextBox]) { $x.Text = '' }
+                    if ($x.AccessibleName -eq 'Text color' -and $x -is [System.Windows.Forms.TextBox]) { $x.Text = 'fc0' }
                     foreach ($k in $x.Controls) { $stack.Push($k) }
                 }
             }
@@ -3013,7 +3013,7 @@ try {
         finally { Close-PSTermTab -State $state -Index ($state.Tabs.Count - 1) -Force; Pump 200 }
     }
 
-    Test-Case 'the Window page of Settings changes the window colours, and emptying them brings PSTerm''s back' {
+    Test-Case 'the Window page of Settings changes the window colors, and emptying them brings PSTerm''s back' {
         $mode = [string]$state.Theme.Mode
         $original = $state.Theme.Surface
         $settingsBefore = Import-PSTermSettings -Root $state.Root
@@ -3047,7 +3047,7 @@ try {
         }
     }
 
-    Test-Case 'one window colour of your own is enough (each of the four, in both themes)' {
+    Test-Case 'one window color of your own is enough (each of the four, in both themes)' {
         foreach ($mode in 'Dark', 'Light') {
             foreach ($part in 'Background', 'Surface', 'Text', 'Accent') {
                 $own = [pscustomobject]@{}
@@ -3078,7 +3078,7 @@ try {
                 $got.DarkBox = (& $box 'Highlight').Text
                 $window = $all | Where-Object { $_.Tag -is [hashtable] -and $_.Tag.ContainsKey('Theme') } | Select-Object -First 1
                 $got.WindowAccent = [PSTerm.Render.TerminalPalette]::ColorToHex($window.Tag.Theme.Accent)
-                (& $box 'Cursor colour').Text = '#FF00FF'
+                (& $box 'Cursor color').Text = '#FF00FF'
                 $strip = $all | Where-Object { $_ -is [PSTerm.Render.TabStrip] } | Select-Object -First 1
                 $strip.SelectedIndex = 1; Pump 200
                 $terminal = $all | Where-Object { $_.Tag -is [hashtable] -and $_.Tag.ContainsKey('Palette') } | Select-Object -First 1
@@ -3088,8 +3088,8 @@ try {
                 $got.CursorPixel = [PSTerm.Render.TerminalPalette]::ColorToHex($picture.GetPixel($c.X + [int]($c.Width / 2), $c.Y + [int]($c.Height / 2)))
                 $picture.Dispose()
             }
-            Assert-Equal '' $got.LightBox 'the dark colour followed into the light theme'
-            Assert-Equal '#C42B1C' $got.DarkBox 'the dark colour was lost on the way back'
+            Assert-Equal '' $got.LightBox 'the dark color followed into the light theme'
+            Assert-Equal '#C42B1C' $got.DarkBox 'the dark color was lost on the way back'
             Assert-Equal '#C42B1C' $got.WindowAccent 'window preview'
             Assert-Equal '#FF00FF' $got.CursorPixel 'the cursor in the terminal preview'
             $saved = Import-PSTermSettings -Root $state.Root
@@ -3115,7 +3115,7 @@ try {
                 $all = New-Object System.Collections.ArrayList
                 $stack = New-Object System.Collections.Stack; $stack.Push($f)
                 while ($stack.Count) { $x = $stack.Pop(); [void]$all.Add($x); foreach ($k in $x.Controls) { $stack.Push($k) } }
-                ($all | Where-Object { $_.AccessibleName -eq 'Text colour' -and $_ -is [System.Windows.Forms.TextBox] } | Select-Object -First 1).Text = '#FFAA00'
+                ($all | Where-Object { $_.AccessibleName -eq 'Text color' -and $_ -is [System.Windows.Forms.TextBox] } | Select-Object -First 1).Text = '#FFAA00'
             }
             $saved = Import-PSTermSettings -Root $state.Root
             Assert-Equal 'Light' $saved.theme
@@ -3145,7 +3145,7 @@ try {
                 $stack = New-Object System.Collections.Stack; $stack.Push($f)
                 while ($stack.Count) { $x = $stack.Pop(); [void]$all.Add($x); foreach ($k in $x.Controls) { $stack.Push($k) } }
                 $boxes = @($all | Where-Object { $_ -is [System.Windows.Forms.TextBox] -and $_.AccessibleName })
-                $sidebar = $boxes | Where-Object { $_.AccessibleName -eq 'Show or hide the session list' } | Select-Object -First 1
+                $sidebar = $boxes | Where-Object { $_.AccessibleName -eq 'Show or hide connection list' } | Select-Object -First 1
                 [void](& $press $sidebar ([System.Windows.Forms.Keys]'Control, Shift, F9'))
                 if ($sidebar.Text -ne 'Ctrl+Shift+F9') { throw "the box shows '$($sidebar.Text)'" }
                 $palette = $boxes | Where-Object { $_.AccessibleName -eq 'Command palette' } | Select-Object -First 1
@@ -3180,6 +3180,19 @@ try {
                 $e = New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]'Control, B')
                 Invoke-PSTermShortcut -State $state -EventArgs $e
                 Assert-True (-not $e.SuppressKeyPress) 'Ctrl+B was taken from the terminal'
+
+                # Ctrl+Shift+6 stops a Cisco command: with six or more tabs open it must still reach the device.
+                $strip = $state.TabStrip
+                $state.TabStrip = [pscustomobject]@{ Count = 9; SelectedIndex = 0 }
+                try {
+                    $e = New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]'Control, Shift, D6')
+                    Invoke-PSTermShortcut -State $state -EventArgs $e
+                    Assert-True (-not $e.SuppressKeyPress -and $state.TabStrip.SelectedIndex -eq 0) 'Ctrl+Shift+6 was taken from the terminal'
+                    $e = New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]'Control, Shift, D3')
+                    Invoke-PSTermShortcut -State $state -EventArgs $e
+                    Assert-True ($e.SuppressKeyPress -and $state.TabStrip.SelectedIndex -eq 2) 'Ctrl+Shift+3 no longer goes to tab 3'
+                }
+                finally { $state.TabStrip = $strip }
             }
             finally { $state.TabHost.Controls.Remove($term); $term.Dispose() }
             $state.QuickBox.Focus() | Out-Null; Pump 100
@@ -3195,11 +3208,11 @@ try {
         }
     }
 
-    Test-Case 'the colour picker keeps the wheel, the numbers and the box in step' {
+    Test-Case 'the color picker keeps the wheel, the numbers and the box in step' {
         $got = @{}
         $t = New-Object System.Windows.Forms.Timer; $t.Interval = 400
         $t.Add_Tick({
-            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Probe colour' } | Select-Object -First 1
+            $f = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Probe color' } | Select-Object -First 1
             if (-not $f) { return }
             $t.Stop()
             try {
@@ -3211,18 +3224,18 @@ try {
                 $got.Red = (& $box 'Red').Text; $got.Blue = (& $box 'Blue').Text
                 $got.Wheel = [PSTerm.Render.TerminalPalette]::ColorToHex($wheel.Color)
                 (& $box 'Green').Text = '128'
-                $got.Hex = (& $box 'Colour as #RRGGBB').Text
+                $got.Hex = (& $box 'Color as #RRGGBB').Text
                 # a click on the wheel: right of the middle is red, at the rim fully saturated
                 $point = $wheel.PointOf(0, 0.99)
                 $l = [IntPtr](($point.Y -shl 16) -bor $point.X)
                 [void][System.Windows.Forms.Control].GetMethod('OnMouseDown', [System.Reflection.BindingFlags]'NonPublic,Instance').Invoke($wheel, [object[]]@([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Left, 1, $point.X, $point.Y, 0)))
-                $got.Clicked = (& $box 'Colour as #RRGGBB').Text
+                $got.Clicked = (& $box 'Color as #RRGGBB').Text
                 $f.DialogResult = 'OK'
             }
             catch { $got.Error = $_.ToString(); $f.DialogResult = 'Cancel' }
         }.GetNewClosure())
         $t.Start()
-        $got.Result = Show-PSTermColorPicker -State $state -Title 'Probe colour' -Value '#204060'
+        $got.Result = Show-PSTermColorPicker -State $state -Title 'Probe color' -Value '#204060'
         $t.Dispose()
         Assert-True (-not $got.ContainsKey('Error')) "$($got['Error'])"
         Assert-Equal '32' $got.Red; Assert-Equal '96' $got.Blue
@@ -3344,7 +3357,7 @@ try {
         $menuShown = $null
         $null = $state.Ribbon
         $m = New-PSTermMenu -Theme $state.Theme
-        $item = $m.Items.Add('Manage credentials...')
+        $item = $m.Items.Add('Manage credentials')
         Assert-True $item.Enabled 'the manage entry is dimmed'
         $m.Dispose()
     }
@@ -3433,6 +3446,305 @@ try {
         Assert-Equal 'my block v2' $mine.name 'the second save did not update the first'
         Assert-Equal "hostname {{h}}`ninterface Vlan1" $mine.text
     }
+    # The Enter key as a window gets it: the button with the keyboard, or else the window's own, answers it.
+    function Send-EnterTo {
+        param($Window)
+        [void][System.Windows.Forms.Form].GetMethod('ProcessDialogKey', [System.Reflection.BindingFlags]'NonPublic,Instance').Invoke($Window, [object[]]@([System.Windows.Forms.Keys]::Enter))
+    }
+    function Get-EveryControl {
+        param($Root)
+        $stack = New-Object System.Collections.Stack; $stack.Push($Root)
+        while ($stack.Count) { $c = $stack.Pop(); $c; foreach ($k in $c.Controls) { $stack.Push($k) } }
+    }
+    function Use-Window {
+        # The window $Open shows is modal. A timer runs one of $Steps at each tick, in it: a click that closes a window
+        # takes effect only after the step, so what it did is looked at in the next one. Every question PSTerm asks
+        # meanwhile is answered from $global:PSTermTestAsk, and what is still open at the end is closed, so nothing
+        # ever waits for a person.
+        param([scriptblock]$Open, [scriptblock[]]$Steps)
+        $seen = @{ Ticks = 0; Step = 0; Window = $null; Error = $null; Forced = $false }
+        $global:PSTermTestAsk = @{ Answer = 'Yes'; Questions = New-Object System.Collections.ArrayList }
+        $real = ${function:Show-PSTermMessage}
+        ${function:script:Show-PSTermMessage} = {
+            param($Theme, $Owner, $Title, [string]$Message, $Buttons, $Level, $YesText, $NoText, [switch]$Monospace)
+            [void]$global:PSTermTestAsk.Questions.Add($Message); $global:PSTermTestAsk.Answer
+        }
+        $t = New-Object System.Windows.Forms.Timer; $t.Interval = 300
+        $t.Add_Tick({
+            $seen.Ticks++
+            if (-not $seen.Window) {
+                $seen.Window = @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form -and $_.Visible }) | Select-Object -Last 1
+                if (-not $seen.Window -and $seen.Ticks -le 40) { return }
+            }
+            if ($seen.Window -and $seen.Step -lt $Steps.Count -and -not $seen.Error) {
+                $step = $Steps[$seen.Step]
+                $seen.Step++
+                try { & $step $seen.Window } catch { $seen.Error = "$_" }
+                return
+            }
+            $seen.Forced = $true
+            $global:PSTermTestAsk.Answer = 'Yes'
+            foreach ($other in @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form })) { try { $other.Close() } catch { } }
+        })     # not a closure: the helpers above must be reachable from the tick, and this frame is still there
+        try { $t.Start(); & $Open }
+        finally {
+            $t.Stop(); $t.Dispose()
+            ${function:script:Show-PSTermMessage} = $real
+            Remove-Variable -Name PSTermTestAsk -Scope Global
+        }
+        if ($seen.Error) { throw $seen.Error }
+        Assert-True ($null -ne $seen.Window) 'the window did not open'
+        Assert-Equal $Steps.Count $seen.Step 'the window closed before the test was through with it'
+        $seen
+    }
+    function Get-ManagerParts {
+        # The text boxes of a manager window from the top down, and its buttons by their text.
+        param($Window)
+        $all = @(Get-EveryControl $Window)
+        $button = @{}; foreach ($b in $all | Where-Object { $_ -is [System.Windows.Forms.Button] }) { $button[$b.Text] = $b }
+        @{ Boxes = @($all | Where-Object { $_ -is [System.Windows.Forms.TextBox] } | Sort-Object { $_.PointToScreen([System.Drawing.Point]::Empty).Y }); Button = $button }
+    }
+
+    Test-Case 'Enter on the unknown host key dialog does not trust the key' {
+        $got = @{}
+        $seen = Use-Window {
+            $got.Result = Show-PSTermHostKeyDialog -State $state -HostName 'lab-sw1' -Keys @([pscustomobject]@{ KeyType = 'ED25519'; Fingerprint = 'SHA256:made-up' })
+        } {
+            param($f)
+            $got.Accept = $f.AcceptButton
+            $got.Focused = [string]$f.ActiveControl.Text
+            Send-EnterTo $f
+        }
+        Assert-True ($null -eq $got.Accept) 'the dialog has a button that Enter presses from anywhere'
+        Assert-Equal 'Cancel' $got.Focused 'the keyboard does not start on Cancel'
+        Assert-True (-not $seen.Forced) 'Enter did nothing'
+        Assert-Equal 'Reject' $got.Result
+    }
+    Test-Case 'Enter on a yes/no question answers No, whatever it asks' {
+        foreach ($level in 'Info', 'Warning', 'Danger') {
+            $got = @{ Ticks = 0; Forced = $false }
+            $t = New-Object System.Windows.Forms.Timer; $t.Interval = 300
+            $t.Add_Tick({
+                $got.Ticks++
+                $f = @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Question under test' }) | Select-Object -First 1
+                if (-not $f) { return }
+                if ($got.Ticks -lt 4) {
+                    $got.Focused = [string]$f.ActiveControl.Text
+                    $got.Accept = [string]$f.AcceptButton.Text
+                    Send-EnterTo $f
+                }
+                else { $got.Forced = $true; $f.Close() }
+            })
+            try { $t.Start(); $got.Answer = Show-PSTermMessage -Theme $state.Theme -Owner $form -Title 'Question under test' -Message 'Trust it and continue connecting?' -Buttons YesNo -Level $level }
+            finally { $t.Stop(); $t.Dispose() }
+            Assert-True (-not $got.Forced) "$level`: Enter did nothing"
+            Assert-Equal 'No' $got.Focused "$level`: the keyboard does not start on No"
+            Assert-Equal 'No' $got.Accept "$level`: the question does not name No as what Enter presses"
+            Assert-Equal 'No' $got.Answer "$level`: Enter did not answer No"
+        }
+    }
+    function Get-ButtonRow {
+        # The row the button reading $Ending stands in: how it reads from left to right, and the order Tab takes.
+        param($Window, [string]$Ending)
+        $last = @(Get-EveryControl $Window | Where-Object { $_ -is [System.Windows.Forms.Button] -and $_.Text -eq $Ending }) | Select-Object -First 1
+        $row = @($last.Parent.Controls | Where-Object { $_ -is [System.Windows.Forms.Button] })
+        [pscustomobject]@{
+            Seen = @($row | Sort-Object Left | ForEach-Object { $_.Text }) -join ', '
+            Tab  = @($row | Sort-Object TabIndex | ForEach-Object { $_.Text }) -join ', '
+        }
+    }
+    Test-Case 'a dialog has the button that does it on the left and Cancel on the right, and Tab follows' {
+        $got = @{}
+        [void](Use-Window {
+            $shell = New-PSTermDialogShell -State $state -Title 'Order under test' -OkText 'Do it'
+            $more = New-Object System.Windows.Forms.Button; $more.Text = 'Reset'
+            $shell.Flow.Controls.Add($more)
+            [void](Show-PSTermDialogShell -Shell $shell -State $state)
+        } {
+            param($f)
+            $got.Shell = Get-ButtonRow $f 'Cancel'
+            $got.Enter = $f.AcceptButton.Text; $got.Escape = $f.CancelButton.Text
+            $f.Close()
+        })
+        Assert-Equal 'Reset, Do it, Cancel' $got.Shell.Seen 'shell, seen'
+        Assert-Equal 'Reset, Do it, Cancel' $got.Shell.Tab 'shell, Tab'
+        Assert-Equal 'Do it' $got.Enter
+        Assert-Equal 'Cancel' $got.Escape
+
+        $ask = ${function:Show-PSTermMessage}     # the real one: Use-Window answers questions for itself
+        [void](Use-Window { [void](& $ask -Theme $state.Theme -Owner $form -Title 'Order under test' -Message 'Delete it?' -Buttons YesNo -YesText 'Delete' -NoText 'Keep') } {
+            param($f)
+            $got.Message = Get-ButtonRow $f 'Keep'
+            $f.Close()
+        })
+        Assert-Equal 'Delete, Keep' $got.Message.Seen 'message, seen'
+        Assert-Equal 'Delete, Keep' $got.Message.Tab 'message, Tab'
+
+        Reset-Store
+        $saved = Add-TestProfile 'order-sw1'
+        [void](Use-Window { Invoke-PSTermEditProfile -State $state -Profile $saved } {
+            param($f)
+            $got.Editor = Get-ButtonRow $f 'Cancel'
+            $f.CancelButton.PerformClick()
+        })
+        Assert-Equal 'Save, Cancel' $got.Editor.Seen 'editor, seen'
+        Assert-Equal 'Save, Cancel' $got.Editor.Tab 'editor, Tab'
+    }
+    Test-Case 'a Windows contrast theme takes the system colors, and nothing changes without one' {
+        $before = $env:PSTERM_HIGH_CONTRAST
+        try {
+            $env:PSTERM_HIGH_CONTRAST = '0'
+            $normal = New-PSTermChromeTheme -Mode Light
+            Assert-True (-not $normal.HighContrast) 'contrast theme without one'
+            Assert-Equal $normal.Text.ToArgb() $normal.SelectionText.ToArgb() 'text on a selected row changed'
+
+            $env:PSTERM_HIGH_CONTRAST = '1'
+            $system = New-PSTermChromeTheme -Mode Dark
+            Assert-True $system.HighContrast 'the contrast theme was not taken'
+            foreach ($pair in @(@('Surface', 'Window'), @('Background', 'Control'), @('Text', 'WindowText'), @('Selection', 'Highlight'), @('SelectionText', 'HighlightText'), @('TextDisabled', 'GrayText'))) {
+                Assert-Equal ([System.Drawing.SystemColors]::($pair[1]).ToArgb()) $system.($pair[0]).ToArgb() $pair[0]
+            }
+            $made = New-PSTermContrastTheme -Colors @{ Window = [System.Drawing.Color]::Black; WindowText = [System.Drawing.Color]::White; Highlight = [System.Drawing.Color]::Aqua; HighlightText = [System.Drawing.Color]::Black }
+            $controls = New-PSTermControlTheme -Theme $made
+            Assert-Equal 'Dark' $made.Mode
+            Assert-True $controls.IsHighContrast 'the controls do not know'
+            Assert-Equal ([System.Drawing.Color]::Black.ToArgb()) $controls.OnSelection.ToArgb() 'text on the selection'
+            Assert-Equal ([System.Drawing.Color]::White.ToArgb()) $controls.ControlOutline.ToArgb() 'outlines'
+        }
+        finally { $env:PSTERM_HIGH_CONTRAST = $before }
+    }
+    Test-Case 'the light theme outlines buttons, drop-downs and text boxes at 3:1' {
+        $ratio = {
+            param($One, $Two)
+            $light = foreach ($c in $One, $Two) {
+                $parts = foreach ($v in $c.R, $c.G, $c.B) { $s = $v / 255.0; if ($s -le 0.04045) { $s / 12.92 } else { [Math]::Pow(($s + 0.055) / 1.055, 2.4) } }
+                0.2126 * $parts[0] + 0.7152 * $parts[1] + 0.0722 * $parts[2]
+            }
+            ([Math]::Max($light[0], $light[1]) + 0.05) / ([Math]::Min($light[0], $light[1]) + 0.05)
+        }
+        $before = $env:PSTERM_HIGH_CONTRAST
+        $box = New-Object System.Windows.Forms.TextBox
+        try {
+            $env:PSTERM_HIGH_CONTRAST = '0'
+            $light = New-PSTermChromeTheme -Mode Light
+            $line = (New-PSTermControlTheme -Theme $light).ControlOutline
+            foreach ($behind in 'Background', 'Surface') {
+                $r = & $ratio $line $light.$behind
+                Assert-True ($r -ge 3) "outline against $behind is $r"
+            }
+            Set-PSTermFormTheme -Control $box -Theme $light
+            Assert-Equal $line.ToArgb() ([PSTerm.Render.TextBoxOutlines]::LineOf($box)).ToArgb() 'text box'
+            $dark = New-PSTermChromeTheme -Mode Dark
+            Assert-Equal $dark.Border.ToArgb() (New-PSTermControlTheme -Theme $dark).ControlOutline.ToArgb() 'the dark outlines changed'
+            Set-PSTermFormTheme -Control $box -Theme $dark
+            Assert-True ([PSTerm.Render.TextBoxOutlines]::LineOf($box)).IsEmpty 'a dark text box is painted over'
+        }
+        finally { $box.Dispose(); $env:PSTERM_HIGH_CONTRAST = $before }
+    }
+    Test-Case 'Enter in the credential manager saves the entry, and what is not saved is not dropped without a question' {
+        Reset-Store
+        $got = @{}
+        $seen = Use-Window { Show-PSTermCredentialManager -State $state } {
+            param($f)
+            $p = Get-ManagerParts $f
+            $p.Boxes[0].Text = 'one'; $p.Boxes[2].Text = 'secret-1'
+            [void]$p.Boxes[2].Focus()
+            Send-EnterTo $f
+        }, {
+            param($f)
+            $p = Get-ManagerParts $f
+            $got.OpenAfterEnter = $f.Visible
+            $got.Saved = @($state.Store.credentials | Where-Object { $_.name -eq 'one' }).Count
+            $got.AskedAfterSave = $global:PSTermTestAsk.Questions.Count
+            $global:PSTermTestAsk.Answer = 'No'     # keep editing
+            $p.Boxes[0].Text = 'changed'
+            $p.Button['New'].PerformClick()
+            $got.NameAfterNew = $p.Boxes[0].Text
+            $p.Button['Close'].PerformClick()
+        }, {
+            param($f)
+            $p = Get-ManagerParts $f
+            $got.OpenAfterClose = $f.Visible
+            $got.Questions = $global:PSTermTestAsk.Questions.Count
+            $global:PSTermTestAsk.Answer = 'Yes'    # discard
+            $p.Button['Close'].PerformClick()
+        }
+        Assert-True $got.OpenAfterEnter 'Enter closed the manager'
+        Assert-Equal 1 $got.Saved 'Enter did not save'
+        Assert-Equal 0 $got.AskedAfterSave 'a question although everything was saved'
+        Assert-Equal 'changed' $got.NameAfterNew 'New dropped the change'
+        Assert-True $got.OpenAfterClose 'closed although the answer was to keep editing'
+        Assert-Equal 2 $got.Questions 'New and Close did not both ask'
+        Assert-True (-not $seen.Forced) 'Discard did not close'
+        Assert-Equal 'one' ([string]@($state.Store.credentials)[0].name) 'the discarded change was saved'
+    }
+    Test-Case 'the snippet manager saves on Enter and asks before it drops what is not saved' {
+        $file = Get-PSTermSnippetPath -Root $sandbox
+        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+        $got = @{}
+        $seen = Use-Window { Show-PSTermSnippetManager -State $state } {
+            param($f)
+            $p = Get-ManagerParts $f
+            $p.Button['New'].PerformClick()
+            $p.Boxes[0].Text = 'kept'; $p.Boxes[1].Text = 'show clock'
+            [void]$p.Boxes[0].Focus()
+            Send-EnterTo $f
+        }, {
+            param($f)
+            $p = Get-ManagerParts $f
+            $got.OpenAfterEnter = $f.Visible
+            $global:PSTermTestAsk.Answer = 'No'
+            $p.Boxes[1].Text = 'show version'
+            $p.Button['Close'].PerformClick()
+        }, {
+            param($f)
+            $p = Get-ManagerParts $f
+            $got.OpenAfterClose = $f.Visible
+            $got.Questions = $global:PSTermTestAsk.Questions.Count
+            $global:PSTermTestAsk.Answer = 'Yes'
+            $p.Button['Close'].PerformClick()
+        }
+        Assert-True $got.OpenAfterEnter 'Enter closed the manager'
+        Assert-True $got.OpenAfterClose 'closed although the answer was to keep editing'
+        Assert-Equal 1 $got.Questions
+        Assert-True (-not $seen.Forced) 'Discard did not close'
+        $mine = @(Import-PSTermSnippets -Root $sandbox | Where-Object { $_.name -eq 'kept' })
+        Assert-Equal 1 $mine.Count 'Enter did not save'
+        Assert-Equal 'show clock' $mine[0].text 'the discarded change was saved'
+    }
+    Test-Case 'the editor refuses what it cannot use, and shows the page it is on' {
+        $cases = @(
+            @{ Name = 'a serial line without a port'; Page = 0; Says = 'Serial port: choose'
+               Set = { param($f) (Find-Field $f 'Type').SelectedItem = 'Serial'; (Find-Field $f 'Serial port').Text = '' } }
+            @{ Name = 'a keep-alive that is no number'; Page = 0; Says = 'Keep-alive'
+               Set = { param($f) (Find-Field $f 'Host').Text = 'lab-sw1'; (Find-Field $f 'Keep-alive (s)').Text = 'abc' } }
+            @{ Name = 'scrollback lines such as 50k'; Page = 3; Says = 'Scrollback lines'
+               Set = { param($f) (Find-Field $f 'Host').Text = 'lab-sw1'; $strip.SelectedIndex = 3; (Find-Field $f 'Scrollback lines').Text = '50k'; $strip.SelectedIndex = 0 } }
+            @{ Name = 'a font size out of range'; Page = 3; Says = 'Font size'
+               Set = { param($f) (Find-Field $f 'Host').Text = 'lab-sw1'; $strip.SelectedIndex = 3; (Find-Field $f 'Font size').Text = '500'; $strip.SelectedIndex = 0 } }
+        )
+        foreach ($case in $cases) {
+            Reset-Store
+            $got = @{}
+            $seen = Use-Window { [void](Invoke-PSTermNewConnection -State $state) } {
+                param($f)
+                $strip = @(Get-EveryControl $f | Where-Object { $_ -is [PSTerm.Render.TabStrip] })[0]
+                (Find-Field $f 'Name').Text = 'checked'
+                & $case.Set $f
+                $f.AcceptButton.PerformClick()
+            }, {
+                param($f)
+                $got.Open = $f.Visible
+                $got.Page = @(Get-EveryControl $f | Where-Object { $_ -is [PSTerm.Render.TabStrip] })[0].SelectedIndex
+                $got.Said = [string]($global:PSTermTestAsk.Questions -join ' | ')
+            }
+            Assert-True $got.Open "$($case.Name): the editor closed"
+            Assert-True ($got.Said -like "*$($case.Says)*") "$($case.Name): said '$($got.Said)'"
+            Assert-Equal $case.Page $got.Page "$($case.Name): the wrong page"
+            Assert-Equal 0 @($state.Store.profiles).Count "$($case.Name): it was saved"
+        }
+    }
+
     Test-Case 'hovering a menu item with a tooltip raises no error' {
         $m = New-PSTermMenu -Theme $state.Theme
         $item = $m.Items.Add('Entry'); $item.ToolTipText = 'A tip'
@@ -3485,18 +3797,18 @@ try {
         }
         finally { Close-PluginDialog $dlg }
     }
-    Test-Case 'the window follows the theme: muted text stays muted, lists and grid use the theme colours, it fits the screen' {
+    Test-Case 'the window follows the theme: muted text stays muted, lists and grid use the theme colors, it fits the screen' {
         $dlg = New-PluginDialog
         try {
             $theme = $state.Theme
             Set-PSTermFormTheme -Control $dlg.Form -Theme $theme    # what showing the dialog does
-            Assert-True ($dlg.Status.ForeColor.ToArgb() -eq $theme.TextMuted.ToArgb()) 'the status line lost its muted colour'
+            Assert-True ($dlg.Status.ForeColor.ToArgb() -eq $theme.TextMuted.ToArgb()) 'the status line lost its muted color'
             Assert-Equal 'OwnerDrawFixed' ([string]$dlg.PluginList.DrawMode) 'the plugin list is drawn by the system (blue highlight)'
             Assert-Equal 'OwnerDrawFixed' ([string]$dlg.TargetList.DrawMode) 'the device list is drawn by the system (blue highlight)'
             Assert-True ($dlg.Grid.BackgroundColor.ToArgb() -eq $theme.Surface.ToArgb()) 'grid background'
             $buffered = [System.Windows.Forms.DataGridView].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic,Instance').GetValue($dlg.Grid, $null)
             Assert-True $buffered 'the results table is not double-buffered (scrolling flickers)'
-            Assert-True ($dlg.Grid.ColumnHeadersDefaultCellStyle.BackColor.ToArgb() -eq $theme.Field.ToArgb()) 'grid header colour'
+            Assert-True ($dlg.Grid.ColumnHeadersDefaultCellStyle.BackColor.ToArgb() -eq $theme.Field.ToArgb()) 'grid header color'
             $area = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
             Assert-True ($dlg.Form.Width -le $area.Width -and $dlg.Form.Height -le $area.Height) "window $($dlg.Form.Width)x$($dlg.Form.Height) is larger than the screen $($area.Width)x$($area.Height)"
         }
@@ -3631,7 +3943,7 @@ try {
         try {
             Select-Plugin $dlg 'Device health'
             $dlg.RunButton.PerformClick(); Pump 200
-            Assert-True ($dlg.Status.Text -match 'Pick at least one') $dlg.Status.Text
+            Assert-True ($dlg.Status.Text -match 'Select at least one device') $dlg.Status.Text
             Assert-True ($null -eq $dlg.State.Run) 'a run started'
         }
         finally { Close-PluginDialog $dlg }
@@ -3654,10 +3966,10 @@ try {
         }
         finally { Close-PluginDialog $dlg }
     }
-    Test-Case 'the neighbour plugin shows a diagram' {
+    Test-Case 'the neighbor plugin shows a diagram' {
         $dlg = New-PluginDialog
         try {
-            Select-Plugin $dlg 'Neighbours'
+            Select-Plugin $dlg 'Neighbors'
             $dlg.PickAll.PerformClick(); Pump 100
             $dlg.RunButton.PerformClick()
             Wait-PluginRun $dlg
@@ -3819,12 +4131,19 @@ File transfer window" -ForegroundColor Yellow
         Assert-True ((Get-Item -LiteralPath $out).Length -ge 3000) 'no file'
         $session.Dispose()
     }
-    Test-Case 'transfer: the ribbon has the Transfer button, off without a tab' {
+    Test-Case 'transfer: the toolbar has the Transfer button, also with nothing open (its menu says what is missing)' {
         Assert-True ($null -ne $state.Ribbon.Find('transfer')) 'no transfer item in the ribbon'
+        while ($state.Tabs.Count) { Close-PSTermTab -State $state -Index 0 -Force }
+        Update-PSTermStatus -State $state
+        Assert-True $state.Ribbon.Find('transfer').Enabled 'the button is off with no tab open'
     }
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'AccessibilityTests.ps1')
 
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'FeatureUiTests.ps1')
+
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'SnippetRunUiTests.ps1')
+
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'WorkspaceBarUiTests.ps1')
 
     Test-Case 'rollout: the ribbon has the Rollout button' {
         Assert-True ($null -ne $state.Ribbon.Find('rollout')) 'no rollout item in the ribbon'

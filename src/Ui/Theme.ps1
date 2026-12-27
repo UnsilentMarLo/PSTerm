@@ -31,6 +31,9 @@ function New-PSTermChromeTheme {
         $Settings
     )
 
+    # A Windows contrast theme is chosen to be able to read: it takes the place of these and the user's own.
+    if (Test-PSTermHighContrast) { return New-PSTermContrastTheme }
+
     $theme = if ($Mode -eq 'Light') {
         [pscustomobject]@{
             Mode          = 'Light'
@@ -75,7 +78,64 @@ function New-PSTermChromeTheme {
     }
 
     if ($Settings) { Set-PSTermOwnColours -Theme $theme -Settings $Settings }
+    # What a contrast theme sets differently; in these two they are the ordinary ones.
+    $theme | Add-Member -NotePropertyName SelectionText -NotePropertyValue $theme.Text
+    $theme | Add-Member -NotePropertyName HighContrast -NotePropertyValue $false
     $theme
+}
+
+function Test-PSTermHighContrast {
+    <#
+    .SYNOPSIS
+        True while Windows is in a contrast theme. PSTERM_HIGH_CONTRAST set to 1 or 0 decides instead, for the
+        tests and for looking at PSTerm without changing Windows.
+    #>
+    if ($env:PSTERM_HIGH_CONTRAST -eq '1') { return $true }
+    if ($env:PSTERM_HIGH_CONTRAST -eq '0') { return $false }
+    [System.Windows.Forms.SystemInformation]::HighContrast
+}
+
+function New-PSTermContrastTheme {
+    <#
+    .SYNOPSIS
+        The window palette while Windows is in a contrast theme: the system's own colours.
+    .PARAMETER Colors
+        Colours to take instead of the system's, by SystemColors name, to look at a theme without switching to it.
+    #>
+    param([hashtable]$Colors = @{})
+
+    # Taken as plain values: a system colour changes under whatever holds on to it.
+    $take = {
+        param([string]$name)
+        $colour = $(if ($Colors.ContainsKey($name)) { $Colors[$name] } else { [System.Drawing.SystemColors]::$name })
+        [System.Drawing.Color]::FromArgb($colour.ToArgb())
+    }
+    $window = & $take 'Window'
+    $control = & $take 'Control'
+    $text = & $take 'WindowText'
+    $highlight = & $take 'Highlight'
+    $onHighlight = & $take 'HighlightText'
+    [pscustomobject]@{
+        Mode          = $(if ([PSTerm.Render.TerminalPalette]::Luminance($window) -gt 0.5) { 'Light' } else { 'Dark' })
+        Background    = $control
+        Surface       = $window
+        SurfaceAlt    = $control
+        Field         = $window
+        FieldHover    = $window
+        Border        = $text
+        BorderStrong  = $text
+        Text          = $text
+        TextMuted     = $text
+        TextDisabled  = & $take 'GrayText'
+        Accent        = $highlight
+        AccentText    = $onHighlight
+        Selection     = $highlight
+        Success       = $text
+        Warning       = $text
+        Danger        = $text
+        SelectionText = $onHighlight
+        HighContrast  = $true
+    }
 }
 
 function Set-PSTermOwnColours {
@@ -162,6 +222,8 @@ function New-PSTermControlTheme {
     $ct.Selection    = $Theme.Selection
     $ct.Success      = $Theme.Success
     $ct.IsDark       = ($Theme.Mode -eq 'Dark')
+    $ct.SelectionText = $Theme.SelectionText
+    $ct.IsHighContrast = $Theme.HighContrast
     $ct
 }
 
@@ -254,7 +316,9 @@ function Set-PSTermAppChrome {
             try { [PSTerm.Render.ThemedForm]::AppIcon = New-Object System.Drawing.Icon($iconPath) } catch { }
         }
     }
-    [PSTerm.Render.NativeTheme]::ApplyTitleBars(($Theme.Mode -eq 'Dark'), $Theme.Surface, $Theme.Text)
+    # In a contrast theme the title bars are left to Windows.
+    if ($Theme.HighContrast) { [PSTerm.Render.NativeTheme]::ApplyTitleBars($false, [System.Drawing.Color]::Empty, [System.Drawing.Color]::Empty) }
+    else { [PSTerm.Render.NativeTheme]::ApplyTitleBars(($Theme.Mode -eq 'Dark'), $Theme.Surface, $Theme.Text) }
 }
 
 function Set-PSTermTitleBarTheme {
@@ -273,10 +337,10 @@ function Use-PSTermDarkScrollBars {
         A scroll bar belongs to the control's own window, and a dialog is themed while it is built, before
         any of its controls has a window: asking only then is a no-op, and the scroll bar stays the light
         system one (a white strip in a dark window). So the request is repeated when the window is created.
-        Only in dark mode; the light scroll bars are the system's own.
+        Only in dark mode; the light scroll bars are the system's own, and so are those of a contrast theme.
     #>
     param([Parameter(Mandatory)][System.Windows.Forms.Control]$Control, [Parameter(Mandatory)]$Theme)
-    if ($Theme.Mode -ne 'Dark') { return }
+    if ($Theme.Mode -ne 'Dark' -or $Theme.HighContrast) { return }
     try { [PSTerm.Render.NativeTheme]::UseDarkScrollBars($Control) } catch { }
     # The handler carries no outside variables: it runs long after this function has returned.
     $Control.Add_HandleCreated({ param($s, $e) try { [PSTerm.Render.NativeTheme]::UseDarkScrollBars($s) } catch { } })
@@ -313,9 +377,9 @@ function Set-PSTermFormTheme {
 
     switch ($true) {
         ($Control -is [PSTerm.Render.FieldFrame]) {
-            # The frame themes its own text box; only the placeholder colour is ours.
+            # The frame themes its own text box and its hint.
             $Control.ApplyTheme($ControlTheme)
-            $Control.Input.ForeColor = $(if (Test-PSTermPlaceholderActive -TextBox $Control.Input) { $Theme.TextMuted } else { $Theme.Text })
+            $Control.Input.ForeColor = $Theme.Text
             return
         }
         ($Control -is [PSTerm.Render.RibbonBar]) {
@@ -344,16 +408,13 @@ function Set-PSTermFormTheme {
         }
         ($Control -is [System.Windows.Forms.TextBox]) {
             $Control.BackColor = $Theme.Field
-            # A box showing placeholder text keeps its muted colour. The theme
-            # pass used to overwrite it, which is why the quick-connect bar was
-            # hard to read.
-            if (Test-PSTermPlaceholderActive -TextBox $Control) {
-                $Control.ForeColor = $Theme.TextMuted
-            }
-            else {
-                $Control.ForeColor = $Theme.Text
-            }
+            $Control.ForeColor = $Theme.Text
+            if ($Control -is [PSTerm.Render.CueTextBox]) { $Control.CueColor = $Theme.TextMuted }
             $Control.BorderStyle = 'FixedSingle'
+            # Windows draws that frame in a dark grey of its own: a light theme (and a contrast one) paints it
+            # as it outlines buttons and drop-downs.
+            if ($Theme.Mode -ne 'Dark' -or $Theme.HighContrast) { [PSTerm.Render.TextBoxOutlines]::Set($Control, $ControlTheme.ControlOutline, $Theme.Border) }
+            else { [PSTerm.Render.TextBoxOutlines]::Set($Control, [System.Drawing.Color]::Empty, [System.Drawing.Color]::Empty) }
             if ($Control.Multiline -and [string]$Control.ScrollBars -ne 'None') { Use-PSTermDarkScrollBars -Control $Control -Theme $Theme }
         }
         ($Control -is [System.Windows.Forms.TreeView]) {
@@ -361,7 +422,7 @@ function Set-PSTermFormTheme {
             $Control.ForeColor = $Theme.Text
             $Control.BorderStyle = 'None'
             $Control.LineColor = $Theme.Border
-            [PSTerm.Render.NativeTheme]::UseDarkScrollBars($Control)
+            if (-not $Theme.HighContrast) { [PSTerm.Render.NativeTheme]::UseDarkScrollBars($Control) }
         }
         ($Control -is [System.Windows.Forms.ListBox]) {
             $Control.BackColor = $Theme.Surface
@@ -382,10 +443,22 @@ function Set-PSTermFormTheme {
             $Control.ForeColor = $Theme.Text
             $Control.FlatStyle = 'Flat'
             $Control.FlatAppearance.BorderSize = 1
-            $Control.FlatAppearance.BorderColor = $Theme.Border
+            $Control.FlatAppearance.BorderColor = $ControlTheme.ControlOutline
             $Control.FlatAppearance.MouseOverBackColor = $Theme.FieldHover
-            $Control.FlatAppearance.MouseDownBackColor = $Theme.Selection
+            # A button's text keeps its colour while it is pressed, so a contrast theme must not put the highlight behind it.
+            $Control.FlatAppearance.MouseDownBackColor = $(if ($Theme.HighContrast) { $Theme.FieldHover } else { $Theme.Selection })
             $Control.UseVisualStyleBackColor = $false
+            if ($Control.Tag -eq 'slim') {
+                # A button no higher than a text box: the flat style's own border cuts off the tails of
+                # g and p, so the same outline is painted instead.
+                $Control.FlatAppearance.BorderSize = 0
+                $line = $ControlTheme.ControlOutline
+                $Control.Add_Paint({
+                    param($sender, $e)
+                    $pen = New-Object System.Drawing.Pen($line)
+                    try { $e.Graphics.DrawRectangle($pen, 0, 0, $sender.Width - 1, $sender.Height - 1) } finally { $pen.Dispose() }
+                }.GetNewClosure())
+            }
             [PSTerm.Render.DisabledButtons]::Attach($Control, (New-PSTermControlTheme -Theme $Theme))
         }
         ($Control -is [System.Windows.Forms.CheckBox]) {
@@ -396,7 +469,7 @@ function Set-PSTermFormTheme {
             $Control.BackColor = [System.Drawing.Color]::Transparent
             # A label tagged "muted" is secondary text (a hint, a status line); the walk
             # used to flatten it to the main text colour.
-            $Control.ForeColor = $(if ($Control.Tag -eq 'muted') { $Theme.TextMuted } else { $Theme.Text })
+            $Control.ForeColor = $(if ($Control.Tag -eq 'muted') { $Theme.TextMuted } elseif ($Control.Tag -eq 'warning') { $Theme.Warning } else { $Theme.Text })
         }
         ($Control -is [System.Windows.Forms.SplitContainer]) {
             $Control.BackColor = $Theme.Border
@@ -436,6 +509,13 @@ function Set-PSTermTabStripTheme {
     $Strip.DisconnectedColor   = $Theme.TextMuted
     $Strip.FailedColor         = $Theme.Danger
     $Strip.ActivityColor       = $(if ($Theme.Mode -eq 'Dark') { [System.Drawing.Color]::FromArgb(255, 176, 32) } else { [System.Drawing.Color]::FromArgb(222, 128, 0) })
+    if ($Theme.HighContrast) {
+        # The system's colours only; the dots also differ in shape (a hollow one is disconnected).
+        $Strip.ConnectedColor    = $Theme.Accent
+        $Strip.DisconnectedColor = $Theme.TextDisabled
+        $Strip.FailedColor       = [System.Drawing.Color]::FromArgb([System.Drawing.SystemColors]::HotTrack.ToArgb())
+        $Strip.ActivityColor     = $Theme.Accent
+    }
     $Strip.Invalidate()
 }
 
@@ -520,11 +600,12 @@ function New-PSTermWindowPreview {
         & $fill $t.Background 0 0 $w $h
         # connect bar
         $buttonWidth = [int](84 * $s)
+        $outline = (New-PSTermControlTheme -Theme $t).ControlOutline
         & $fill $t.Field $gap $gap ($w - $buttonWidth - 3 * $gap) $row
-        & $frame $t.Border $gap $gap ($w - $buttonWidth - 3 * $gap) $row
+        & $frame $outline $gap $gap ($w - $buttonWidth - 3 * $gap) $row
         & $write 'Connect to  user@host' $t.TextMuted (2 * $gap) $gap ($w - $buttonWidth - 4 * $gap) $row
         & $fill $t.Field ($w - $buttonWidth - $gap) $gap $buttonWidth $row
-        & $frame $t.Border ($w - $buttonWidth - $gap) $gap $buttonWidth $row
+        & $frame $outline ($w - $buttonWidth - $gap) $gap $buttonWidth $row
         & $write 'Connect' $t.Text ($w - $buttonWidth - $gap) $gap $buttonWidth $row 'HorizontalCenter'
         # toolbar
         $top = $row + 2 * $gap
@@ -543,9 +624,9 @@ function New-PSTermWindowPreview {
         $below = $top + $bar
         $side = [int](150 * $s)
         & $fill $t.Surface 0 ($below + 1) $side ($h - $below - 1)
-        & $write 'Sessions' $t.TextMuted $gap ($below + $gap) ($side - $gap) $row
+        & $write 'Connections' $t.TextMuted $gap ($below + $gap) ($side - $gap) $row
         & $fill $t.Selection 0 ($below + $gap + $row) $side $row
-        & $write 'core-sw1' $t.Text (3 * $gap) ($below + $gap + $row) ($side - 3 * $gap) $row
+        & $write 'core-sw1' $t.SelectionText (3 * $gap) ($below + $gap + $row) ($side - 3 * $gap) $row
         & $write 'access-sw2' $t.Text (3 * $gap) ($below + $gap + 2 * $row) ($side - 3 * $gap) $row
         # tab and terminal area
         $tab = [int](110 * $s)
@@ -777,6 +858,8 @@ function Show-PSTermMessage {
     else {
         $label = New-Object System.Windows.Forms.Label
         $label.Text = $Message
+        # A name with '&' in it is shown as it is written, not read as a shortcut letter.
+        $label.UseMnemonic = $false
         $label.AutoSize = $false
         $label.Dock = 'Fill'
         $label.TextAlign = 'MiddleLeft'
@@ -817,8 +900,12 @@ function Show-PSTermMessage {
         $yes.Width = [Math]::Max([int](96 * $scale), [System.Windows.Forms.TextRenderer]::MeasureText($YesText, $dialog.Font).Width + [int](28 * $scale)); $yes.Height = $rowHeight
 
         $flow.Controls.AddRange(@($no, $yes))
-        $dialog.AcceptButton = $yes
+        # Yes on the left, No on the right, and Tab in that order.
+        $yes.TabIndex = 0; $no.TabIndex = 1
+        # Every yes/no question starts on No: a key meant for the terminal must not trust, delete or send anything.
+        $dialog.AcceptButton = $no
         $dialog.CancelButton = $no
+        $dialog.Add_Shown({ $no.Focus() | Out-Null }.GetNewClosure())
     }
     else {
         $ok = New-Object System.Windows.Forms.Button
@@ -834,7 +921,7 @@ function Show-PSTermMessage {
     $dialog.Controls.Add($buttonRow)
 
     Set-PSTermFormTheme -Control $dialog -Theme $Theme
-    $dialog.Add_Shown({ Set-PSTermTitleBarTheme -Form $dialog -Dark ($Theme.Mode -eq 'Dark') }.GetNewClosure())
+    $dialog.Add_Shown({ Set-PSTermTitleBarTheme -Form $dialog -Dark ($Theme.Mode -eq 'Dark' -and -not $Theme.HighContrast) }.GetNewClosure())
 
     $answer = if ($Owner) { $dialog.ShowDialog($Owner) } else { $dialog.ShowDialog() }
     $dialog.Dispose()
@@ -850,72 +937,27 @@ function Show-PSTermMessage {
 # Placeholder text
 # =============================================================================
 # WinForms gained PlaceholderText only in .NET 5 and PSTerm targets 5.1 as well,
-# so it is done by hand. The state lives on the control's Tag so the theme pass
-# can tell placeholder text from something the user actually typed.
+# so PSTerm.Render.CueTextBox paints it. The hint is never in Text, and it stays
+# until something is typed, also while the box has the keyboard.
+
+function Format-PSTermCount {
+    <# "1 session", "3 sessions". -Many: for a plural that does not just take an s. #>
+    param([Parameter(Mandatory)][long]$Count, [Parameter(Mandatory)][string]$One, [string]$Many = '')
+    if ($Count -eq 1) { return "$Count $One" }
+    "$Count $(if ($Many) { $Many } else { $One + 's' })"
+}
 
 function Set-PSTermPlaceholder {
+    # -TextBox: a PSTerm.Render.CueTextBox, such as the one inside a FieldFrame.
     param(
-        [System.Windows.Forms.TextBox]$TextBox,
+        [PSTerm.Render.CueTextBox]$TextBox,
         [string]$Text,
         [Parameter(Mandatory)]$Theme
     )
 
-    $TextBox.Tag = [pscustomobject]@{
-        Placeholder   = $Text
-        IsPlaceholder = $true
-        TextColor     = $Theme.Text
-        MutedColor    = $Theme.TextMuted
-    }
-    $TextBox.Text = $Text
-    $TextBox.ForeColor = $Theme.TextMuted
-
-    $TextBox.Add_GotFocus({
-        param($sender, $e)
-        $state = $sender.Tag
-        if ($state -and $state.IsPlaceholder) {
-            $sender.Text = ''
-            $state.IsPlaceholder = $false
-            # Set the colour explicitly. ResetForeColor() falls back to the
-            # system window text colour - near black - which is invisible here.
-            $sender.ForeColor = $state.TextColor
-        }
-    })
-
-    $TextBox.Add_LostFocus({
-        param($sender, $e)
-        $state = $sender.Tag
-        if ($state -and [string]::IsNullOrEmpty($sender.Text)) {
-            $state.IsPlaceholder = $true
-            $sender.Text = $state.Placeholder
-            $sender.ForeColor = $state.MutedColor
-        }
-    })
-}
-
-function Test-PSTermPlaceholderActive {
-    param([System.Windows.Forms.TextBox]$TextBox)
-    $state = $TextBox.Tag
-    [bool]($state -and ($state.PSObject.Properties.Name -contains 'IsPlaceholder') -and $state.IsPlaceholder)
-}
-
-function Get-PSTermPlaceholderText {
-    <#
-    .SYNOPSIS
-        The real contents of a placeholder text box, or '' when only the hint shows.
-    #>
-    param([System.Windows.Forms.TextBox]$TextBox)
-    if (Test-PSTermPlaceholderActive -TextBox $TextBox) { return '' }
-    $TextBox.Text.Trim()
-}
-
-function Clear-PSTermPlaceholder {
-    param([System.Windows.Forms.TextBox]$TextBox)
-    $TextBox.Text = ''
-    $state = $TextBox.Tag
-    if ($state -and ($state.PSObject.Properties.Name -contains 'IsPlaceholder')) {
-        $state.IsPlaceholder = $false
-        $TextBox.ForeColor = $state.TextColor
-    }
+    $TextBox.CueColor = $Theme.TextMuted
+    $TextBox.Cue = $Text
+    $TextBox.ForeColor = $Theme.Text
 }
 
 # =============================================================================

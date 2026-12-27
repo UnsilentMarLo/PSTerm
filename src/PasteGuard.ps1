@@ -97,7 +97,7 @@ function Get-PSTermPasteWarning {
     if ($found.Count) {
         $lines = @($found | Select-Object -First $Show | ForEach-Object { "  line $($_.LineNumber): $($_.Text)  ($($_.Reason))" })
         $more = $(if ($found.Count -gt $Show) { "`r`n  and $($found.Count - $Show) more" } else { '' })
-        $parts += "Careful - this paste contains commands that can interrupt service:`r`n" + ($lines -join "`r`n") + $more
+        $parts += "This paste contains commands that can interrupt service:`r`n" + ($lines -join "`r`n") + $more
     }
     $odd = @(Find-PSTermOddCharacter -Text $Text)
     if ($odd.Count) {

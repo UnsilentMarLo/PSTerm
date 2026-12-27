@@ -386,9 +386,9 @@ public sealed class SessionTreeView : Control
 
     private static string CheckTip(SessionNode node) => node.Kind switch
     {
-        NodeKind.Folder => "Pick every connection in this folder",
-        NodeKind.Separator => "Pick the connections below this line, down to the next line",
-        _ => "Pick this connection",
+        NodeKind.Folder => "Select every connection in this folder",
+        NodeKind.Separator => "Select the connections below this line, down to the next line",
+        _ => "Select this connection",
     };
 
     private void DrawCheck(DrawingContext ctx, Rect r, int state, bool onSelection, ChromeTheme t)
@@ -954,11 +954,23 @@ public sealed class SessionTreeView : Control
         Peer?.RefreshNode(node);
     }
 
+    /// <summary>While a menu is asked for from the keyboard, the row it belongs under; null for the mouse.</summary>
+    public Rect? MenuAnchor { get; private set; }
+
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
         if (e.Handled) return;
         int index = _selected == null ? -1 : _rows.IndexOf(_selected);
+        if (e.Key == Key.Apps || (e.Key == Key.F10 && e.KeyModifiers == KeyModifiers.Shift))
+        {
+            var row = index >= 0 ? RowRect(index) : new Rect(0, 0, Bounds.Width, RowHeight);
+            MenuAnchor = row;
+            MenuRequested?.Invoke(index >= 0 ? _selected : null, row.BottomLeft);
+            MenuAnchor = null;
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.Escape && _drag != null) { EndDrag(); e.Handled = true; return; }
         if (e.Key == Key.A && e.KeyModifiers == CommandKey) { PickAllConnections(); e.Handled = true; return; }
         if (e.Key is Key.Up or Key.Down && e.KeyModifiers == KeyModifiers.Shift && _selected != null)

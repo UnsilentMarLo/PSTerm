@@ -26,6 +26,8 @@ Profiles/plugin-approvals.json
 # file on first run, so there is nothing to ship.
 Profiles/profiles.json
 Profiles/profiles.json.tmp
+# Workspaces name them too, and keep the ones that were typed in
+Profiles/workspaces.json
 
 # Code signing artefacts
 *.cer

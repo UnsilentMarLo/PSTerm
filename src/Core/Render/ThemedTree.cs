@@ -532,12 +532,15 @@ namespace PSTerm.Render
             {
                 if (state == 0)
                 {
-                    using (Pen pen = new Pen(onSelection ? _theme.Text : _theme.TextMuted, 1.4f)) g.DrawPath(pen, path);
+                    using (Pen pen = new Pen(onSelection ? _theme.OnSelection : _theme.TextMuted, 1.4f)) g.DrawPath(pen, path);
                 }
                 else
                 {
-                    using (SolidBrush fill = new SolidBrush(_theme.Accent)) g.FillPath(fill, path);
-                    using (Pen ink = new Pen(Color.White, Math.Max(1.6f, r.Width / 7f)))
+                    // In a contrast theme the selection is the accent: a ticked box on it is drawn the other way round.
+                    bool reversed = _theme.IsHighContrast && onSelection;
+                    using (SolidBrush fill = new SolidBrush(reversed ? _theme.OnSelection : _theme.Accent)) g.FillPath(fill, path);
+                    Color tick = !_theme.IsHighContrast ? Color.White : reversed ? _theme.Selection : _theme.AccentText;
+                    using (Pen ink = new Pen(tick, Math.Max(1.6f, r.Width / 7f)))
                     {
                         ink.StartCap = LineCap.Round; ink.EndCap = LineCap.Round; ink.LineJoin = LineJoin.Round;
                         if (state == 2)
@@ -670,7 +673,7 @@ namespace PSTerm.Render
                     lineLeft = textLeft - 2;
                 }
                 int mid = row.Top + row.Height / 2;
-                Color line = selected ? _theme.Text : _theme.Border;
+                Color line = selected ? _theme.OnSelection : _theme.Border;
                 int lineRight = VisibleRight - 8;
                 using (Pen pen = new Pen(line, 1f))
                 {
@@ -681,7 +684,7 @@ namespace PSTerm.Render
                         int labelWidth = Math.Min(size.Width, Math.Max(10, lineRight - textLeft - 24));
                         g.DrawLine(pen, lineLeft, mid, textLeft + 8, mid);
                         TextRenderer.DrawText(g, node.Text, Font, new Rectangle(textLeft + 12, row.Top, labelWidth, row.Height),
-                            selected ? _theme.Text : _theme.TextMuted,
+                            selected ? _theme.OnSelection : _theme.TextMuted,
                             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
                         int after = textLeft + 16 + labelWidth;
                         if (after < lineRight) g.DrawLine(pen, after, mid, lineRight, mid);
@@ -694,14 +697,15 @@ namespace PSTerm.Render
             // The row a drag would land on.
             if (ReferenceEquals(node, _dropTarget) && _dropPosition == TreeDropPosition.Into)
             {
-                using (SolidBrush tint = new SolidBrush(Color.FromArgb(70, _theme.Accent)))
+                // A contrast theme takes the frame alone: a tint would take the text's contrast away.
+                using (SolidBrush tint = new SolidBrush(Color.FromArgb(_theme.IsHighContrast ? 0 : 70, _theme.Accent)))
                     g.FillRectangle(tint, row);
                 using (Pen pen = new Pen(_theme.Accent, 2f))
                     g.DrawRectangle(pen, row.Left + 1, row.Top + 1, row.Width - 3, row.Height - 3);
             }
 
             if (node.Nodes.Count > 0)
-                DrawChevron(g, ChevronRect(node), node.IsExpanded, selected ? _theme.Text : _theme.TextMuted);
+                DrawChevron(g, ChevronRect(node), node.IsExpanded, selected ? _theme.OnSelection : _theme.TextMuted);
 
             if (CheckSpace(node) > 0)
             {
@@ -714,17 +718,17 @@ namespace PSTerm.Render
             {
                 string glyph = TagOf(node) == "pin:" ? "" : "";
                 IconFont.Draw(g, glyph, TagOf(node) == "pin:" ? "*" : "#",
-                    new Rectangle(textLeft - 2, row.Top, ItemHeight - 4, row.Height), _theme.Accent, ItemHeight * 0.5f);
+                    new Rectangle(textLeft - 2, row.Top, ItemHeight - 4, row.Height), selected && _theme.IsHighContrast ? _theme.OnSelection : _theme.Accent, ItemHeight * 0.5f);
                 textLeft += ItemHeight - 4;
             }
             else if (TagOf(node).StartsWith("com:", StringComparison.Ordinal))
             {
                 IconFont.Draw(g, "", "#", new Rectangle(textLeft - 2, row.Top, ItemHeight - 4, row.Height),
-                    _theme.Success, ItemHeight * 0.5f);
+                    selected && _theme.IsHighContrast ? _theme.OnSelection : _theme.Success, ItemHeight * 0.5f);
                 textLeft += ItemHeight - 4;
             }
 
-            Color fore = selected ? _theme.Text : ((folder || section) ? _theme.TextMuted : _theme.Text);
+            Color fore = selected ? _theme.OnSelection : ((folder || section) ? _theme.TextMuted : _theme.Text);
 
             int right = VisibleRight - 8;
             if (ButtonVisible(node)) right = ButtonRect(node).Left - 4;
@@ -746,7 +750,8 @@ namespace PSTerm.Render
                 {
                     saved = g.Save();
                     g.SetClip(Rectangle.FromLTRB(edge, textBounds.Top, textBounds.Right, textBounds.Bottom), CombineMode.Intersect);
-                    TextRenderer.DrawText(g, node.Text, Font, textBounds, _theme.TextMuted, rowFlags | TextFormatFlags.PreserveGraphicsClipping);
+                    TextRenderer.DrawText(g, node.Text, Font, textBounds, selected && _theme.IsHighContrast ? _theme.OnSelection : _theme.TextMuted,
+                        rowFlags | TextFormatFlags.PreserveGraphicsClipping);
                     g.Restore(saved);
                 }
             }
@@ -785,10 +790,12 @@ namespace PSTerm.Render
             Rectangle r = ButtonRect(node);
             string button = ButtonFor(node);
             bool over = ReferenceEquals(node, _hotNode) && _hotButton == button;
+            // In a contrast theme what is under or on the button decides its ink, so it stays readable.
+            bool high = _theme.IsHighContrast, onSelection = _picked.Contains(node);
 
             if (over)
             {
-                using (SolidBrush brush = new SolidBrush(_theme.Border))
+                using (SolidBrush brush = new SolidBrush(!high ? _theme.Border : onSelection ? _theme.Field : _theme.Selection))
                 using (GraphicsPath path = Round(r, 4))
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -797,7 +804,8 @@ namespace PSTerm.Render
                 }
             }
 
-            Color ink = over ? _theme.Text : _theme.TextMuted;
+            Color ink = over ? (high && !onSelection ? _theme.OnSelection : _theme.Text)
+                : high && onSelection ? _theme.OnSelection : _theme.TextMuted;
             if (button == "add")
             {
                 IconFont.Draw(g, "", "+", r, ink, r.Height * 0.6f);
@@ -807,7 +815,7 @@ namespace PSTerm.Render
                 bool pinned = PinnedIds.Contains(TagOf(node).Substring(2));
                 // Filled pin when pinned (E840), outline otherwise (E718).
                 IconFont.Draw(g, pinned ? "" : "", pinned ? "*" : "o", r,
-                    pinned ? _theme.Accent : ink, r.Height * 0.6f);
+                    pinned && !high ? _theme.Accent : ink, r.Height * 0.6f);
             }
         }
 

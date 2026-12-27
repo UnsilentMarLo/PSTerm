@@ -156,7 +156,7 @@ function Invoke-PSTermUpdate {
     $live = @($State.Tabs | Where-Object { -not $_.Closed })
     if ($live.Count -gt 0) {
         $answer = Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Buttons YesNo -Level Warning `
-            -Message "$($live.Count) session(s) are still connected. Updating restarts PSTerm and closes them. Update now?"
+            -Message "$(Format-PSTermCount $live.Count 'session is' 'sessions are') still connected. Updating restarts PSTerm and closes $(if ($live.Count -eq 1) { 'it' } else { 'them' }). Update now?"
         if ($answer -ne 'Yes') { return }
     }
 
@@ -165,7 +165,7 @@ function Invoke-PSTermUpdate {
 
     Set-PSTermUpdateState -Root $State.Root -Version ''
     [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title `
-        -Message "PSTerm $version is installed ($($installed.Files) files). PSTerm now starts again.`r`n`r`nThe replaced files are in:`r`n$($installed.Backup)")
+        -Message "PSTerm $version is installed ($($installed.Files) files). PSTerm will now restart.`r`n`r`nThe replaced files are in:`r`n$($installed.Backup)")
     $State.RestartRequested = $true
     $State.Form.Close()
 }
@@ -238,7 +238,7 @@ function Show-PSTermUpdateProgress {
             'Prepare' { $line.Text = 'Preparing the new version for its first start...' }
             default { $line.Text = 'Asking GitHub for the package...' }
         }
-        if ($progress.Cancel) { $line.Text = 'Cancelling...' }
+        if ($progress.Cancel) { $line.Text = 'Canceling...' }
         $installing = [string]$progress.Step -in @('Install', 'Prepare')
         $shell.Cancel.Enabled = -not $installing -and -not $progress.Cancel
         if ($part -ge 0) { $fill.Left = 0; $fill.Width = [int]($width * $part) }
@@ -268,7 +268,7 @@ function Show-PSTermUpdateProgress {
     try { $result = @($worker.EndInvoke($handle)) | Select-Object -Last 1 }
     catch {
         $why = $_.Exception.GetBaseException().Message
-        if ($progress.Cancel -and $why -match 'Cancelled') { Set-PSTermStatusMessage -State $State -Message 'The update was cancelled. Nothing was changed.'; return }
+        if ($progress.Cancel -and $why -match 'Canceled') { Set-PSTermStatusMessage -State $State -Message 'The update was canceled. Nothing was changed.'; return }
         [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'PSTerm update' -Level Danger -Message $why)
         return
     }
@@ -323,5 +323,5 @@ function Show-PSTermShortcutDialog {
         }
     }
     catch { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Create shortcuts' -Level Danger -Message "The shortcut could not be written.`r`n`r`n$($_.Exception.Message)"); return }
-    Set-PSTermStatusMessage -State $State -Message "Shortcut(s) created: $($made -join ', ')"
+    Set-PSTermStatusMessage -State $State -Message "$(if (@($made).Count -eq 1) { 'Shortcut' } else { 'Shortcuts' }) created: $($made -join ', ')"
 }

@@ -29,6 +29,7 @@ public sealed class ImportFolderDialog : Window
     {
         var subfolders = profiles.Select(p => p.Folder).Where(f => f.Length > 0 && f != defaultFolder).Distinct().Count();
         Kit.Style(this, "Import from " + source, 560, 230);
+        Height = double.NaN;
         MinHeight = 0;
         SizeToContent = SizeToContent.Height;
 
@@ -60,8 +61,8 @@ public sealed class ImportFolderDialog : Window
         cancel.IsCancel = true;
         cancel.Click += (_, _) => Close();
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 0, 0) };
-        buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
+        buttons.Children.Add(ok);
         body.Children.Add(buttons);
         Content = body;
     }
@@ -100,6 +101,9 @@ public sealed class CsvImportDialog : Window
         _store = store;
         _table = table;
         Kit.Style(this, "Import connections from CSV", 680, 560);
+        // Smaller than this and the fields run into the buttons.
+        MinWidth = 600;
+        MinHeight = 500;
         var guess = CsvImport.Guess(table.Columns);
         var columns = new[] { "" }.Concat(table.Columns).ToList();
         ComboBox Combo(IEnumerable<string> items, string value, string tip)
@@ -137,8 +141,8 @@ public sealed class CsvImportDialog : Window
         cancel.IsCancel = true;
         cancel.Click += (_, _) => Close();
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
-        buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
+        buttons.Children.Add(ok);
 
         var top = new StackPanel { Spacing = 8 };
         top.Children.Add(Kit.Muted(fileName + ": " + table.Rows.Count + " row" + (table.Rows.Count != 1 ? "s" : "") + ", " + table.Columns.Count + " column" + (table.Columns.Count != 1 ? "s" : "") + "."));

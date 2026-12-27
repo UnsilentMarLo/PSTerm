@@ -36,7 +36,7 @@ public sealed class DnsCheckWindow : Window
         _entries = entries;
         Kit.Style(this, "Check names in DNS", 680, 460);
         _bar.Maximum = entries.Count;
-        _apply = Kit.Button("Apply", "Make the ticked changes.", 100);
+        _apply = Kit.Button("Apply", "Make the checked changes.", 100);
         _apply.IsVisible = false;
         _apply.Click += (_, _) =>
         {
@@ -70,7 +70,7 @@ public sealed class DnsCheckWindow : Window
     {
         int done = _entries.Count(e => e.Done);
         _bar.Value = done;
-        _status.Text = "Asking DNS about " + _entries.Count + " connection(s): " + done + " answered";
+        _status.Text = "Asking DNS about " + _entries.Count + (_entries.Count == 1 ? " connection: " : " connections: ") + done + " answered";
         // Each lookup ends by itself; this is the longest it is waited for.
         if (done < _entries.Count && (DateTime.UtcNow - _started).TotalSeconds <= 15) return;
         _timer.Stop();
@@ -83,8 +83,8 @@ public sealed class DnsCheckWindow : Window
         Found = found;
         _bar.IsVisible = false;
         int changes = found.Count(f => f.Kind != DnsKind.NotFound);
-        _status.Text = found.Count == 0 ? "All " + _entries.Count + " connection(s) match DNS."
-            : changes > 0 ? "The ticked changes are made when you press Apply." : "Nothing to change.";
+        _status.Text = found.Count == 0 ? (_entries.Count == 1 ? "The connection matches DNS." : "All " + _entries.Count + " connections match DNS.")
+            : changes > 0 ? "The checked changes are made when you press Apply." : "Nothing to change.";
         _apply.IsVisible = changes > 0;
         var groups = new[]
         {
@@ -106,7 +106,7 @@ public sealed class DnsCheckWindow : Window
                     _lines.Children.Add(line);
                     continue;
                 }
-                var tick = new CheckBox { Content = proposal.Text, IsChecked = true, Margin = new Thickness(8, 0, 0, 0) };
+                var tick = new CheckBox { Content = Kit.Access(proposal.Text), IsChecked = true, Margin = new Thickness(8, 0, 0, 0) };
                 _ticks.Add((tick, proposal));
                 _lines.Children.Add(tick);
             }

@@ -91,6 +91,7 @@ public sealed class ConnectDialog : Window
     private readonly AutoCompleteBox _folder = new() { PlaceholderText = "Folder, e.g. Lab/Core", FilterMode = AutoCompleteFilterMode.ContainsOrdinal };
     private readonly ComboBox _type = Pick("SSH", "Telnet", "Serial", "Shell");
     private readonly TextBox _dns = Text("Empty: the folder's, else none");
+    private readonly TextBox _notes = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 74 };
 
     private readonly TextBox _sshHost = Text("Host name or address");
     private readonly TextBox _sshPort = Text("22");
@@ -98,6 +99,7 @@ public sealed class ConnectDialog : Window
     private readonly TextBox _sshJump = Text("user@bastion (optional)");
     private readonly TextBox _sshKeepAlive = Text("30");
     private readonly CheckBox _sshAccept = Check("Accept new host keys automatically");
+    private readonly CheckBox _sshOwnKey = Check("Keep this connection's host key separately");
     private readonly CheckBox _sshAgent = Check("Forward the SSH agent");
     private readonly CheckBox _sshCompress = Check("Enable compression");
     private readonly CheckBox _sshLegacy = Check("Allow legacy ciphers and key exchange (older equipment)");
@@ -128,7 +130,7 @@ public sealed class ConnectDialog : Window
 
     // The login, for SSH and Telnet: a saved credential, or a user name and a password.
     private readonly ComboBox _login = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly TextBox _sshUser = Text("User (optional)");
+    private readonly TextBox _sshUser = Text("User name (optional)");
     private readonly TextBox _password = new() { PasswordChar = '•', PlaceholderText = "Empty: type it when asked" };
     private readonly Button _showPassword = new() { Content = "Show", MinWidth = 64 };
     private readonly TextBlock _loginNote = Hint("");
@@ -165,7 +167,7 @@ public sealed class ConnectDialog : Window
     private readonly ComboBox _device = Pick();
     private List<DeviceType> _devices = new();
     private readonly TextBox _termScrollback = Text("10000");
-    private readonly CheckBox _termAltEscape = Check("Alt sends Escape (meta key)");
+    private readonly CheckBox _termAltEscape = Check("Use " + Platform.AltKeyName + " as Meta key");
     private readonly CheckBox _termCtrlC = Check("Ctrl+C also stops a running ping (sends Ctrl+Shift+6)");
 
     private readonly CheckBox _logOn = Check("Log this session to a file");
@@ -175,20 +177,20 @@ public sealed class ConnectDialog : Window
     private readonly CheckBox _logMask = Check("Mask passwords");
     private readonly CheckBox _logAppend = Check("Append rather than overwrite");
     private readonly TextBox _logRotate = Text("0");
-    private readonly CheckBox _logFollow = Check("Log like the folder while this connection does not log itself");
+    private readonly CheckBox _logFollow = Check("Use the folder's log settings when logging is off here");
 
     private readonly TextBox _autoInput = Lines(110);
     private readonly CheckBox _enableOn = Check("Enter privileged mode after login (Cisco \"enable\")");
     private readonly TextBox _enableCmd = Text("enable");
     private readonly TextBox _enableDelay = Text("500");
     private readonly ComboBox _enableCred = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly CheckBox _enableUser = Check("The credential has a user name that is asked for first");
+    private readonly CheckBox _enableUser = Check("The device asks for the credential's user name first");
 
     private readonly CheckBox _save = new() { Content = "Save in the connection list", IsChecked = true };
     private readonly TextBlock _error = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TextBlock _marksHint = Hint("");
 
-    private readonly Form _general = new(), _sshForm = new(), _telForm = new(), _serForm = new(), _shellForm = new(), _loginForm = new(), _advForm = new();
+    private readonly Form _general = new(), _sshForm = new(), _telForm = new(), _serForm = new(), _shellForm = new(), _loginForm = new(), _advForm = new(), _notesForm = new();
     private readonly List<(string Title, Control Page)> _pages = new();
     private readonly List<ToggleButton> _pageButtons = new();
     private readonly ContentControl _pageHost = new();
@@ -241,7 +243,7 @@ public sealed class ConnectDialog : Window
         Field(_general, "Type", _type, "How to connect: SSH or Telnet over the network, Serial through a console cable, or Shell for a local program." + folderHint, "type");
         _devices = DeviceTypes.All();
         _device.ItemsSource = _devices.Select(d => d.Description).ToList();
-        Field(_general, "Device", _device, "The kind of device this is. It picks the keywords that are highlighted, and plugins, rollouts and scripts (on Windows) use it to know the prompts, the pager and the commands to save or to undo a change. Cisco IOS / IOS XE is the default. Your own types go in a Drivers folder in the PSTerm folder.", "device");
+        Field(_general, "Device type", _device, "The kind of device this is. It picks the keywords that are highlighted, and plugins, rollouts and scripts (on Windows) use it to know the prompts, the pager and the commands to save or to undo a change. Cisco IOS / IOS XE is the default. Your own types go in a Drivers folder in the PSTerm folder.", "device");
         Field(_general, "DNS domain", _dns, "Added to a short host name when connecting: host sw1 with domain site.example connects to sw1.site.example. Empty: the folder's domain, else none. Set it on a folder to give all its connections their site's domain.", "dnsDomain");
 
         Field(_sshForm, "Host", _sshHost, "The device's IP address or host name.");
@@ -249,7 +251,8 @@ public sealed class ConnectDialog : Window
         Field(_sshForm, "Key file", WithButton(_sshKey, KeyButton(_sshKey, "Choose a private key")), "A private key to log in with instead of a password (OpenSSH format, not PuTTY's .ppk). More about keys is on the SSH advanced page.", "sshKey");
         Field(_sshForm, "Jump host", _sshJump, "Reach the device through another SSH host, as user@host[:port].", "sshJump");
         Field(_sshForm, "Keep-alive (s)", _sshKeepAlive, "Send a keep-alive this often so idle sessions are not dropped. 0 turns it off.", "sshKeepAlive");
-        Field(_sshForm, "", _sshAccept, "Trust a device's host key the first time without asking. A key that later CHANGES is still refused, because that is what a man-in-the-middle looks like. Switched on for a folder, it holds for every connection in it and in its subfolders.", "sshTrust");
+        Field(_sshForm, "", _sshAccept, "Trust a device's host key the first time without asking. A key that later CHANGES is still refused, because that is what someone intercepting the connection looks like. Switched on for a folder, it holds for every connection in it and in its subfolders.", "sshTrust");
+        Field(_sshForm, "", _sshOwnKey, "Remember the host key under this connection instead of under the address (ssh HostKeyAlias). For networks that reuse addresses, such as several customers' 192.168.1.1: each connection has its own key, and a changed key is still noticed. When you switch this on, you are asked about the key once more.", "sshOwnKey");
         Field(_sshForm, "", _sshAgent, "Let the device use your SSH agent for onward connections.", "sshAgent");
         Field(_sshForm, "", _sshCompress, "Compress the connection. Helps on slow links, costs CPU on fast ones.", "sshCompress");
         Field(_sshForm, "", _sshLegacy, "Older switches only offer algorithms that current OpenSSH disables. The SSH advanced page allows exactly the algorithms one device needs, which is safer than this blanket list.", "sshLegacy");
@@ -263,8 +266,8 @@ public sealed class ConnectDialog : Window
         Field(_telForm, "Keep-alive (s)", _telKeep, "Send a no-op this often to hold idle sessions open. 0 turns it off.", "telnetKeep");
         Field(_telForm, "", _telReconnect, "Open the connection again by itself when it is lost: after 10 seconds, then less often, for about ten minutes. It does not try again after a refused login or after you log out.", "telnetReconnect");
 
-        Field(_loginForm, "Saved login", _login, "A saved credential to log in with: it gives the user name and password, and changing it under Credentials changes it everywhere it is used. (none): the fields below, or what the folder sets.");
-        Field(_loginForm, "User", _sshUser, "The account to log in as. Empty: what the folder sets; for SSH, else your ~/.ssh/config or your user name here.", "sshUser");
+        Field(_loginForm, "Saved credential", _login, "A saved credential to log in with: it gives the user name and password, and changing it under Credentials changes it everywhere it is used. (none): the fields below, or what the folder sets.");
+        Field(_loginForm, "User name", _sshUser, "The account to log in as. Empty: what the folder sets; for SSH, else your ~/.ssh/config or your user name here.", "sshUser");
         _showPassword.Classes.Add("chrome");
         _showPassword.Click += (_, _) => { _password.RevealPassword = !_password.RevealPassword; _showPassword.Content = _password.RevealPassword ? "Hide" : "Show"; };
         _passwordRow = WithButton(_password, _showPassword);
@@ -272,13 +275,17 @@ public sealed class ConnectDialog : Window
         _marks["password"] = (TextBlock)_loginForm.Rows[_passwordRow][2];
         _fields.Remove("sshUser");
 
+        // Shown in words; what is selected and saved is the value of the connection file.
+        foreach (var box in new[] { _serStop, _serFlow, _termEncoding, _termKeys, _logFormat })
+            box.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<string>((v, _) => new TextBlock { Text = Kit.Shown(v ?? "") }, false);
+
         var refresh = new Button { Content = "Refresh" };
         refresh.Click += (_, _) => FillPorts(_serPort.SelectedItem as string);
-        _serPortRow = Field(_serForm, "Port", WithButton(_serPort, refresh), "The port the console cable is on. '" + SessionFactory.AutoPortText + "' takes whichever adapter is plugged in when you connect, and follows the cable if it comes back under another name.");
-        Field(_serForm, "Speed", _serBaud, "The line speed. Cisco consoles use 9600.", "serialBaud");
+        _serPortRow = Field(_serForm, "Serial port", WithButton(_serPort, refresh), "The port the console cable is on. '" + SessionFactory.AutoPortText + "' takes whichever adapter is plugged in when you connect, and follows the cable if it comes back under another name.");
+        Field(_serForm, "Speed (baud)", _serBaud, "The line speed. Cisco consoles use 9600.", "serialBaud");
         Field(_serForm, "Data bits", _serData, "Almost always 8.", "serialData");
         Field(_serForm, "Parity", _serParity, "Almost always None.", "serialParity");
-        Field(_serForm, "Stop bits", _serStop, "Almost always One.", "serialStop");
+        Field(_serForm, "Stop bits", _serStop, "Almost always 1.", "serialStop");
         Field(_serForm, "Flow control", _serFlow, "None for console cables.", "serialFlow");
         Field(_serForm, "", _serDtr, "Raise the DTR line. Many USB console adapters stay silent without it.", "serialDtr");
         Field(_serForm, "", _serRts, "Raise the RTS line, which some devices require.", "serialRts");
@@ -287,7 +294,12 @@ public sealed class ConnectDialog : Window
         Field(_shellForm, "Command", _shellCommand, "The program to run. Empty: your login shell. A Windows command (powershell.exe, cmd) opens the login shell here.");
         Field(_shellForm, "Start in", _shellDir, "The folder to start in. Empty: your home folder.", "shellDir");
 
-        var connection = PageOf(_marksHint, _general.Grid, Divider(), _sshForm.Grid, _telForm.Grid, _serForm.Grid, _shellForm.Grid, _loginForm.Grid, _loginNote);
+        Field(_notesForm, "Notes", _notes, "Anything worth remembering about this connection. The list shows it when you point at the connection, and the search and command palette find it. Not encrypted: put no passwords here.");
+
+        // A folder's settings are defaults, not a connection: there is nothing to note about them, and they say what they are.
+        var connection = folderMode == null
+            ? PageOf(_marksHint, _general.Grid, Divider(), _sshForm.Grid, _telForm.Grid, _serForm.Grid, _shellForm.Grid, _loginForm.Grid, _loginNote, _notesForm.Grid)
+            : PageOf(Hint("These settings are defaults for the connections inside this folder."), _marksHint, _general.Grid, Divider(), _sshForm.Grid, _telForm.Grid, _serForm.Grid, _shellForm.Grid, _loginForm.Grid, _loginNote);
 
         // ---- SSH advanced ----
         Field(_advForm, "Certificate file", WithButton(_advCert, KeyButton(_advCert, "Choose the certificate")), "CertificateFile: the signed certificate that belongs to the key file, where your servers use SSH certificates.", "advCert");
@@ -308,20 +320,20 @@ public sealed class ConnectDialog : Window
 
         // ---- Terminal ----
         var termForm = new Form();
-        Field(termForm, "Encoding", _termEncoding, "How bytes from the device become text. Utf8 suits nearly everything; use Latin1 or Oem for older equipment that draws boxes.", "termEncoding");
+        Field(termForm, "Encoding", _termEncoding, "How bytes from the device become text. UTF-8 suits nearly everything; use Latin-1 or the OEM code page for older equipment that draws boxes.", "termEncoding");
         Field(termForm, "Backspace sends", _termBackspace, "The code the Backspace key sends. If it prints ^H or ~ on a device, switch it.", "termBackspace");
         Field(termForm, "Function keys", _termKeys, "Which escape sequences F1-F12 send.", "termFunctionKeys");
         _termScheme.ItemsSource = new[] { "(default)" }.Concat(Looks.SchemeNames).ToList();
-        Field(termForm, "Colour scheme", _termScheme, "The colours of the terminal. (default): the folder's, else the interface's (dark or light). A folder's colours apply to every connection in it that picks none.", "termScheme");
-        Field(termForm, "Text colour", ColourPicker.Row(_termFore, "Text colour"), "The colour of ordinary text, as #RRGGBB. Empty: the scheme's.", "termFore");
-        Field(termForm, "Background colour", ColourPicker.Row(_termBack, "Background colour"), "The terminal's background, as #RRGGBB. Empty: the scheme's. A red-tinted one for production devices is a cheap safeguard.", "termBack");
-        Field(termForm, "Cursor colour", ColourPicker.Row(_termCursor, "Cursor colour"), "The colour of the cursor, as #RRGGBB. Empty: the scheme's.", "termCursor");
+        Field(termForm, "Color scheme", _termScheme, "The colors of the terminal. (default): the folder's, else the interface's (dark or light). A folder's colors apply to every connection in it that picks none.", "termScheme");
+        Field(termForm, "Text color", ColourPicker.Row(_termFore, "Text color"), "The color of ordinary text, as #RRGGBB. Empty: the scheme's.", "termFore");
+        Field(termForm, "Background color", ColourPicker.Row(_termBack, "Background color"), "The terminal's background, as #RRGGBB. Empty: the scheme's. A red-tinted one for production devices is a cheap safeguard.", "termBack");
+        Field(termForm, "Cursor color", ColourPicker.Row(_termCursor, "Cursor color"), "The color of the cursor, as #RRGGBB. Empty: the scheme's.", "termCursor");
         Field(termForm, "Preview", _preview);
-        Field(termForm, "Highlight keywords", _termHighlight, "Paint words such as down, err-disabled and % Invalid input in colour. (default): the folder's choice, else View > Highlight Keywords.", "termHighlight");
+        Field(termForm, "Highlight keywords", _termHighlight, "Paint words such as down, err-disabled and % Invalid input in color. (default): the folder's choice, else View > Highlight Keywords.", "termHighlight");
         Field(termForm, "Width (columns)", _termColumns, "How many columns the device is told the terminal has. Fit the window: as many as fit, changing with the window. A number keeps long lines (show running-config, wide tables) from wrapping; when it is wider than the window, Shift + wheel or a sideways swipe scrolls it. (default): the folder's, else the one in Settings.", "termColumns");
         var fonts = TerminalFonts.Monospace();
         Field(termForm, "Font", _termFont, "A fixed-width font for the terminal. (default): " + TerminalFonts.DefaultName() + ", the one PSTerm uses. A font picked on Windows that this computer does not have is kept for Windows and drawn in the default one here.", "termFont");
-        Field(termForm, "Font size", _termFontSize, "In points, as on Windows (10.5 points are 14 in Settings > Text size). (default): the text size in Settings. " + (Platform.IsMac ? "Cmd" : "Ctrl") + " with plus and minus makes every tab bigger or smaller.", "termFontSize");
+        Field(termForm, "Font size", _termFontSize, "In points, as on Windows (10.5 points are 14 in Settings > Font size). (default): the size in Settings. " + (Platform.IsMac ? "Cmd" : "Ctrl") + " with plus and minus makes every tab bigger or smaller.", "termFontSize");
         Field(termForm, "Scrollback lines", _termScrollback, "How many lines are kept to scroll back through.", "termScrollback");
         Field(termForm, "", _termAltEscape, "Alt (Option) + key sends Escape then the key, which is what Emacs-style editing on a device expects.", "termAltEscape");
         Field(termForm, "", _termCtrlC, "Cisco devices stop a ping, a traceroute or a long listing with Ctrl+Shift+6, not Ctrl+C. With this on, Ctrl+C sends both while a command is still printing. At a prompt it stays a plain Ctrl+C.", "termCtrlC");
@@ -330,14 +342,14 @@ public sealed class ConnectDialog : Window
         // ---- Logging ----
         var logForm = new Form();
         Field(logForm, "", _logOn, "Write everything the device shows to a file. The pager prompt (--More--) and the keys that answer it are left out.", "logEnabled");
-        Field(logForm, "File", _logPath, "Where the log goes. {name}, {host}, {user}, {port}, {date}, {time} and {datetime} are filled in, so each device writes its own file.", "logPath");
-        Field(logForm, "Format", _logFormat, "PlainText is what you saw. Timestamped adds the time to each line. Raw keeps every byte, for replaying.", "logFormat");
+        Field(logForm, "File", _logPath, "Where the log goes. {name}, {folder}, {host}, {user}, {port}, {date}, {time} and {datetime} are filled in, so each device writes its own file. {folder} becomes subfolders like those of the connection list.", "logPath");
+        Field(logForm, "Format", _logFormat, "Plain text is what you saw. Timestamped adds the time to each line. Raw keeps every byte, for replaying.", "logFormat");
         Field(logForm, "", _logInput, "Also record your keystrokes. The device normally echoes them already.", "logInput");
         Field(logForm, "", _logMask, "Replace what is typed after a password prompt with asterisks.", "logMask");
         Field(logForm, "", _logAppend, "Add to an existing log file instead of starting it again.", "logAppend");
         Field(logForm, "Roll over at (bytes)", _logRotate, "Start a new log file once this size is reached. 0 never rolls over.", "logRotate");
-        Field(logForm, "", _logFollow, "When a folder above has logging on, its connections write logs the way the folder says, also ones that were there before. Untick to leave this connection out. Logging switched on here always uses the settings on this page.");
-        var logging = PageOf(logForm.Grid, Hint("Supports {name}, {host}, {user}, {port}, {date}, {time} and {datetime}, so each device can write its own dated file. A relative path goes under " + DataPaths.Root + "."));
+        Field(logForm, "", _logFollow, "When a folder above has logging on, its connections write logs the way the folder says, also ones that were there before. Clear the checkbox to leave this connection out. Logging switched on here always uses the settings on this page.");
+        var logging = PageOf(logForm.Grid, Hint("Supports {name}, {folder}, {host}, {user}, {port}, {date}, {time} and {datetime}, so each device can write its own dated file, for example Logs/{folder}/{name}-{date}.log. A relative path goes under " + DataPaths.Root + "."));
 
         // ---- Automation ----
         var autoForm = new Form();
@@ -346,8 +358,8 @@ public sealed class ConnectDialog : Window
         Field(enableForm, "", _enableOn, "When the device shows its user prompt (ending in >), send the enable command and answer the password prompt with a saved credential.", "enableOn");
         Field(enableForm, "Command", _enableCmd, "The command that enters privileged mode, normally enable.", "enableCmd");
         Field(enableForm, "Delay (ms)", _enableDelay, "How long to wait after the prompt appears before sending the command. Raise it for slow devices.", "enableDelay");
-        Field(enableForm, "Credential", _enableCred, "The saved credential whose password answers the enable prompt. Manage them with Credentials in the ribbon.", "enableCred");
-        Field(enableForm, "", _enableUser, "Tick this when the device asks for a user name before the enable password. Leave it off for the usual password-only enable.", "enableUser");
+        Field(enableForm, "Credential", _enableCred, "The saved credential whose password answers the enable prompt. Manage them with Credentials in the toolbar.", "enableCred");
+        Field(enableForm, "", _enableUser, "Check this when the device asks for a user name before the enable password. Leave it off for the usual password-only enable.", "enableUser");
         var automation = PageOf(autoForm.Grid, Hint("One command per line. Do not put passwords here: the connection file is not encrypted.", warning: true), Divider(), enableForm.Grid);
 
         _pages.Add(("Connection", connection));
@@ -461,7 +473,7 @@ public sealed class ConnectDialog : Window
 
     private Button KeyButton(TextBox target, string title)
     {
-        var browse = new Button { Content = "Choose..." };
+        var browse = new Button { Content = "Browse..." };
         browse.Click += async (_, _) =>
         {
             var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
@@ -517,7 +529,7 @@ public sealed class ConnectDialog : Window
             ["type"] = Profile.Str(p, "type", "SSH"), ["dnsDomain"] = Profile.Str(p, "dnsDomain"),
             ["sshPort"] = Profile.Int(ssh, "port", 22).ToString(), ["sshKey"] = Profile.Str(ssh, "identityFile"), ["sshJump"] = Profile.Str(ssh, "proxyJump"),
             ["sshKeepAlive"] = Profile.Int(ssh, "keepAliveSeconds", 30).ToString(), ["sshAgent"] = B(ssh, "forwardAgent"), ["sshCompress"] = B(ssh, "compression"),
-            ["sshLegacy"] = B(ssh, "allowLegacyAlgorithms"), ["sshReconnect"] = B(p, "autoReconnect"), ["telnetReconnect"] = B(p, "autoReconnect"),
+            ["sshLegacy"] = B(ssh, "allowLegacyAlgorithms"), ["sshOwnKey"] = B(ssh, "ownHostKey"), ["sshReconnect"] = B(p, "autoReconnect"), ["telnetReconnect"] = B(p, "autoReconnect"),
             ["telnetPort"] = Profile.Int(tel, "port", 23).ToString(), ["telnetType"] = Profile.Str(tel, "terminalType", "xterm-256color"),
             ["telnetNeg"] = B(tel, "activeNegotiation", true), ["telnetBin"] = B(tel, "binary", true), ["telnetKeep"] = Profile.Int(tel, "keepAliveSeconds", 0).ToString(),
             ["serialBaud"] = Profile.Int(ser, "baudRate", 9600).ToString(), ["serialData"] = Profile.Int(ser, "dataBits", 8).ToString(),
@@ -564,6 +576,7 @@ public sealed class ConnectDialog : Window
         _name.Text = _profile.Name == "New connection" || _folderMode != null ? "" : _profile.Name;
         _folder.Text = _profile.Folder;
         _dns.Text = v["dnsDomain"];
+        _notes.Text = Profile.Str(p, "notes");
 
         JsonObject s = _profile.Section("ssh");
         _sshHost.Text = Profile.Str(s, "host");
@@ -577,6 +590,7 @@ public sealed class ConnectDialog : Window
         _sshAgent.IsChecked = v["sshAgent"] == "True";
         _sshCompress.IsChecked = v["sshCompress"] == "True";
         _sshLegacy.IsChecked = v["sshLegacy"] == "True";
+        _sshOwnKey.IsChecked = v["sshOwnKey"] == "True";
         _sshReconnect.IsChecked = _telReconnect.IsChecked = v["sshReconnect"] == "True";
 
         JsonObject t = _profile.Section("telnet");
@@ -702,7 +716,7 @@ public sealed class ConnectDialog : Window
         _password.IsEnabled = canSave;
         string key = Profile.Str(_profile.Node, "credentialKey");
         string note;
-        if (picked != null) note = "The saved login gives the user name and password. Change it under Credentials in the ribbon, and it changes everywhere it is used.";
+        if (picked != null) note = "The saved credential gives the user name and password. Change it under Credentials in the toolbar, and it changes everywhere it is used.";
         else if (!SecretStore.Available) note = SecretStore.Problem!;
         else if (!canSave) note = "Only saved connections keep a password.";
         else if (key.Length > 0 && _existingSecret == null)
@@ -817,7 +831,7 @@ public sealed class ConnectDialog : Window
             bool userSame = _folderMode == null && own == null && login.User.Length > 0 && ownUser == login.User;
             string userFrom = userFollows || userSame ? FolderOf(path, l => l.User == login.User) : "";
             SetMark("sshUser", userFrom, userFollows);
-            _sshUser.PlaceholderText = userFollows ? login.User : "User (optional)";
+            _sshUser.PlaceholderText = userFollows ? login.User : "User name (optional)";
 
             bool uses = login.Key.Length > 0 && own == null && (_password.Text ?? "").Length == 0;
             string passwordFrom = uses ? FolderOf(path, l => l.Key == login.Key) : "";
@@ -825,7 +839,7 @@ public sealed class ConnectDialog : Window
             // Its own password that cannot be read here, or one that comes from elsewhere: ******** either way.
             string mark = CredentialManager.SavedMark;
             _password.PlaceholderText = uses
-                ? (login.Credential.Length > 0 ? mark + "  from the saved login '" + login.Credential + "'" : mark + "  saved in the folder")
+                ? (login.Credential.Length > 0 ? mark + "  from the saved credential '" + login.Credential + "'" : mark + "  saved in the folder")
                 : Profile.Str(_profile.Node, "credentialKey").Length > 0 && _existingSecret == null ? mark : "Empty: type it when asked";
 
             var names = new[] { settingsPath, trustPath, userFrom, passwordFrom, followedFolder }.Where(n => n.Length > 0).Distinct().Select(n => "'" + n + "'").ToList();
@@ -858,9 +872,9 @@ public sealed class ConnectDialog : Window
     public (string Problem, string Page)? Validate()
     {
         string type = Type;
-        foreach (var (box, name) in new[] { (_termFore, "Text colour"), (_termBack, "Background colour"), (_termCursor, "Cursor colour") })
+        foreach (var (box, name) in new[] { (_termFore, "Text color"), (_termBack, "Background color"), (_termCursor, "Cursor color") })
             if ((box.Text ?? "").Trim().Length > 0 && !Looks.IsColor(box.Text))
-                return (name + ": write the colour as #RRGGBB, for example #1E2A3C, or leave it empty.", "Terminal");
+                return (name + ": write the color as #RRGGBB, for example #1E2A3C, or leave it empty.", "Terminal");
         if (ColumnsValue() == null) return ("Width (columns): Fit the window, or a number of columns from 20 to 500.", "Terminal");
         if (FontPoints() < 0) return ("Font size: a number of points from 6 to 40, or (default).", "Terminal");
         if (type == "SSH")
@@ -953,6 +967,7 @@ public sealed class ConnectDialog : Window
         s["forwardAgent"] = _sshAgent.IsChecked == true;
         s["compression"] = _sshCompress.IsChecked == true;
         s["allowLegacyAlgorithms"] = _sshLegacy.IsChecked == true;
+        s["ownHostKey"] = _sshOwnKey.IsChecked == true;
         s["remoteCommand"] = (_advCommand.Text ?? "").Trim();
         var algorithms = new Dictionary<string, string>
         {
@@ -1044,6 +1059,11 @@ public sealed class ConnectDialog : Window
             return;
         }
 
+        // Kept as stored when unchanged: line endings written on Windows stay as they were.
+        static string Lines(string text) => text.Replace("\r\n", "\n");
+        string notes = Lines(_notes.Text ?? "").Trim(), oldNotes = Profile.Str(p, "notes");
+        p["notes"] = notes == Lines(oldNotes).Trim() ? oldNotes : notes;
+
         _profile.Folder = ProfileStore.JoinFolder(ProfileStore.SplitFolder((_folder.Text ?? "").Trim()));
         string name = (_name.Text ?? "").Trim();
         string host = type switch
@@ -1067,7 +1087,7 @@ public sealed class ConnectDialog : Window
         // Names identify a connection in plugin results and backups, so one name belongs to one connection.
         string unique = name;
         for (int n = 2; _store.Profiles.Any(o => o.Id != _profile.Id && string.Equals(o.Name, unique, StringComparison.OrdinalIgnoreCase)); n++) unique = name + " (" + n + ")";
-        if (unique != name) RenamedNote = " (the name '" + name + "' was already used)";
+        if (unique != name) RenamedNote = " (the name '" + name + "' is already in use)";
         _profile.Name = unique;
     }
 

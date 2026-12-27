@@ -34,7 +34,7 @@ one of those from now on. *Menu > Settings > Create shortcuts* makes them later.
 start it once from PowerShell again and the shortcut is corrected.
 
 **Updates.** Once a day PSTerm asks GitHub whether there is a newer release;
-nothing but the question is sent, and *Settings > Check for a new version once a
+nothing but the question is sent, and *Settings > Check for updates once a
 day* turns it off. When there is one, an **Update** button appears beside *Menu*:
 it shows what is new, downloads the release, checks it against its `SHA256SUMS`,
 replaces the program files and restarts. Your connections, settings, logs and own
@@ -68,8 +68,8 @@ put on a share or a USB stick.
 
 | | |
 |---|---|
-| **SSH** | Runs the OpenSSH client that ships with Windows inside a pseudo-console. Public key and agent authentication, certificates, `ProxyJump` bastions, `~/.ssh/config`, and every cipher OpenSSH supports. Legacy key exchange and ciphers for older equipment are a per-profile switch. When ssh finds nothing in common with a device ("no matching key exchange method / host key type / cipher / MAC found"), PSTerm shows what the device offers and which of those this ssh can still speak, and on your yes adds exactly those (and nothing else) to that connection and tries again. |
-| **Serial** | Any baud rate, data bits, parity, stop bits and flow control. The status bar shows the speed and the CTS, DSR and CD lines; *Serial line* in the terminal or tab menu changes the speed or switches DTR and RTS without reconnecting. Break signal, and automatic recovery when a USB console adapter is unplugged and put back. |
+| **SSH** | Runs the OpenSSH client that ships with Windows inside a pseudo-console. Public key and agent authentication, certificates, `ProxyJump` bastions, `~/.ssh/config`, and every cipher OpenSSH supports. Legacy key exchange and ciphers for older equipment are a switch on each connection. When ssh finds nothing in common with a device ("no matching key exchange method / host key type / cipher / MAC found"), PSTerm shows what the device offers and which of those this ssh can still speak, and on your yes adds exactly those (and nothing else) to that connection and tries again. |
+| **Serial** | Any baud rate, data bits, parity, stop bits and flow control. The status bar shows the speed and the CTS, DSR and CD lines; *Serial line* in the terminal or tab menu changes the speed or switches DTR and RTS without reconnecting. *Detect speed* there (on macOS and Linux: in the same two menus) is for garbled text: it sends one Enter at each common speed, keeps the one that answers in readable text, offers to save it to the connection, and puts the old speed back if none does. Do not run it while the device is waiting at a `[confirm]` or `[yes]` question: Enter accepts it. Break signal, and automatic recovery when a USB console adapter is unplugged and put back. |
 | **Telnet** | Proper RFC 854/856/857/858/1073/1091 negotiation: SGA, ECHO, binary mode, terminal type and window size. |
 | **Local** | `cmd`, PowerShell, WSL or any console program in a tab. |
 
@@ -78,10 +78,10 @@ put on a share or a USB stick.
 - xterm/VT220 emulation: cursor addressing, scroll regions, alternate screen,
   insert and delete, tab stops, origin and autowrap modes, device reports.
 - DEC Special Graphics, so vendor box-drawing menus render as tables rather than
-  letter soup. Box and block characters are drawn geometrically, so the strokes
+  a confusing string of letters. Box and block characters are drawn geometrically, so the strokes
   join exactly at any font size or display scaling.
-- 16, 256 and 24-bit colour; bold, faint, italic, underline, inverse, strike.
-- **Keep text readable**: a device can send text in a colour that is almost the terminal's
+- 16, 256 and 24-bit color; bold, faint, italic, underline, inverse, strike.
+- **Keep text readable**: a device can send text in a color that is almost the terminal's
   background (black on a dark terminal), so lines seem to be missing until you select them. Such text
   is lightened or darkened until it can be read, keeping its hue. Text on a background the device set
   itself, hidden text and box characters are left as sent. *Menu > Settings > Terminal* turns it off.
@@ -93,7 +93,7 @@ put on a share or a USB stick.
   and can match case or take a regular expression. A match that runs over a wrapped line is found too.
 - **Command by command**: `Ctrl+Shift+Up` and `Down` jump from one typed command to the next,
   and the terminal's right-click menu copies one command's output and says when it was entered.
-  Devices cannot mark their prompts, so PSTerm recognises them from the lines Enter was pressed on.
+  Devices cannot mark their prompts, so PSTerm recognizes them from the lines Enter was pressed on.
 - **Keeping output**: *Save scrollback...*, *Start logging...* and *Open log file* in the terminal
   and tab menus work on a tab that is already open. *Show line times* puts the arrival time at the
   right end of lines that leave room.
@@ -106,12 +106,12 @@ put on a share or a USB stick.
   "my backspace prints `^H` on this box".
 - **Ctrl + mouse wheel** changes the text size of the tab (6 to 40 points), `Ctrl+0`
   returns to the size it was opened with. Nothing is saved.
-- **Colours per connection or folder** (editor, *Terminal*): a scheme (Dark, Light, Black, Green or Amber on
-  black, Blue, Solarized) and your own text, background and cursor colour - a red-tinted background for
+- **Colors per connection or folder** (editor, *Terminal*): a scheme (Dark, Light, Black, Green or Amber on
+  black, Blue, Solarized) and your own text, background and cursor color - a red-tinted background for
   production devices, say. What is not set follows the folder, then *Menu > Settings > Terminal*.
 - **Keyword highlighting** (Settings, and *On* / *Off* per connection or folder): `down`, `err-disabled`, `% Invalid input`,
   syslog warnings and errors, non-zero error counters and half duplex are painted in
-  colour as they are drawn. The text is not changed, so copying, searching and logs are
+  color as they are drawn. The text is not changed, so copying, searching and logs are
   the same. Your own rules go in `Profiles\highlights.json`:
   `[ { "pattern": "core-\\d+", "fore": "#6bc7ff" }, { "pattern": "MAINTENANCE", "fore": "#000000", "back": "#ffd54a", "ignoreCase": false } ]`
 - A tab in the background whose title turns blue has printed something since you last
@@ -119,40 +119,47 @@ put on a share or a USB stick.
 
 **Interface**
 
-- A toolbar with icons and captions, grouped like a Word ribbon: new, reconnect,
+- A toolbar with icons and captions, grouped like the toolbar in Word: new, reconnect,
   duplicate, close; copy, paste, select all; find, clear scrollback, reset
-  terminal, serial break; saved credentials; import and export; the session list
+  terminal, serial break; saved credentials; import and export; the connection list
   and the theme. Every button and every field has a tooltip.
 - Tabs with a close button, a connection-state dot, a `+` that opens the connection
-  editor, and a **colour mark** (right-click a tab) to flag how important it is.
+  editor, and a **color mark** (right-click a tab) to flag how important it is.
 - **Split view** (*Layout* on the toolbar, or right-click a tab): as many tabs on screen at once as
   you like, arranged freely. *Layout* offers ready-made arrangements with a picture each (two side by
-  side or one above the other, three, four, six, nine, one large with two small ones) and *Split this
-  pane to the right / downwards*, *Close this pane* and *Equal sizes* to build your own. Pick up a pane
+  side or one above the other, three, four, six, nine, one large with two small ones) and *Split pane
+  to the right*, *Split pane down*, *Close pane* and *Equal sizes* to build your own. Pick up a pane
   by its title bar, or a tab from the tab row, and put it down: the side of a pane makes room for it
   there (a tinted area shows where), the middle of a pane swaps or replaces. Drag a tab along the row to
   move it. Drag the gap between panes to give one more room (a double-click puts the two panes beside
   it back to equal shares); with many panes the gap shows a line and the panes follow when you let go.
-  A click on a tab puts it in the active pane, the one with the coloured line; a click into a pane makes
+  A click on a tab puts it in the active pane, the one with the colored line; a click into a pane makes
   its tab the current one, which the toolbar and the keys act on. The tabs on screen are gathered in the
   tab row and framed as one group. The arrangement, with the gaps where you left them, is kept for the
   next start, and *Settings > Keys* can put the layouts, splitting, closing and moving between panes
   on keys.
 - **Tab groups**, as a browser has them: right-click a tab > *Tab group* > *New group...* gives it a
-  name and a colour, and other tabs can be added to the group from the same menu. The tabs of a group
-  stand together behind a coloured chip with its name; a click on the chip folds them away (a tab in
-  front or on screen stays), a right-click on it renames, recolours, ungroups or closes the group. Drag
+  name and a color, and other tabs can be added to the group from the same menu. The tabs of a group
+  stand together behind a colored chip with its name; a click on the chip folds them away (a tab in
+  front or on screen stays), a right-click on it renames, recolors, ungroups or closes the group. Drag
   a tab between two tabs of a group to put it in, and out of the group to take it out. The groups, with
-  their names, colours and folds, are kept with the open sessions.
+  their names, colors and folds, are kept with the open sessions.
 - **Drag a connection onto the layout**: pick up a connection (or several, or a folder) in the session
   list and let go over the tab row (it opens as a tab between the tabs under the line that shows the
   place) or over a pane (a side of it makes a new pane there, the middle puts the connection in that
   pane; what was there stays open as a tab). A folder opens all its connections as a tab group named
   after it; right-click a folder > *Open all in a tab group* does the same without dragging.
-- Quick-connect bar: type `admin@switch1`, `host:2222`, `telnet ts1 2004`,
+- **Workspaces**: save the open sessions with their tab groups and split layout under a name (*Menu >
+  Workspaces > Save as a workspace...*, also in the Layout menu and the command palette) and open them
+  again with a click. Opening one adds its sessions to what is open and closes nothing; more than ten
+  at once are asked about first. A workspace can be saved over, renamed and deleted. It holds which
+  connections it opens, not their settings, so a changed connection opens as it is now and a deleted one
+  is left out and named. A connection that was typed in is kept with its settings, without passwords or
+  the lines typed after connecting.
+- The *Connect to* box: type `admin@switch1`, `host:2222`, `telnet ts1 2004`,
   `COM3:115200` or `cmd` and press Enter.
 - Command palette on `Ctrl+Shift+P`.
-- Session tree with **folders and subfolders**, a search box, a **Pinned** section,
+- A connection list with **folders and subfolders**, a search box, a **Pinned** section,
   drag and drop (connections into folders, folders into folders, onto Pinned), a
   chevron that folds with one click, and right-click menus on folders, connections,
   tabs and the empty list. Hover a folder for `+` (new connection in it) and a
@@ -162,37 +169,46 @@ put on a share or a USB stick.
 - **Several connections at once**: `Ctrl`+click picks rows one by one, `Shift`+click picks everything from
   the row you clicked last to the one you click now (as in Explorer; `Ctrl`+`Shift` adds the range),
   `Shift`+`Up`/`Down` stretch it, `Ctrl`+`A` picks every connection and `Esc` goes back to one. The button
-  beside the search box shows a **tick box** before each row instead: a box on a folder picks the
-  connections in it, a box on a separator picks the ones down to the next separator, and a partly ticked
+  beside the search box shows a **checkbox** before each row instead: a box on a folder picks the
+  connections in it, a box on a separator picks the ones down to the next separator, and a partly checked
   box means some are picked. With several picked, Enter, the right-click menu and the buttons act on all of
   them: **open** each in a tab (a question first above ten), **Change settings...** (credential, user
-  name, port, host-key acceptance, reconnect, device type, DNS domain, tab colour, colour scheme, logging,
-  folder - only the settings you tick are written, the rest stays as it is), duplicate, pin, move to a
+  name, port, host-key acceptance, reconnect, device type, DNS domain, tab color, color scheme, logging,
+  folder - only the settings you check are written, the rest stays as it is), duplicate, pin, move to a
   folder, check names in DNS, export, and **delete** after one question that says how many connections,
   folders and separators it takes. Dragging one of the picked rows moves them all.
-- `<` at the left of the top bar (or `Ctrl+B`) folds the session list away.
+- `<` at the left of the top bar (or `Ctrl+B`) folds the connection list away.
 - **Folder settings**: right-click a folder. Every new connection created in it
-  starts with that folder's user, device kind, ports, terminal behaviour (encoding,
+  starts with that folder's user, device type, ports, terminal behavior (encoding,
   scrollback, keys, font), auto-enable and commands after connecting; existing connections
   are not rewritten. Some settings follow the folder instead, into subfolders too, and
   also for connections that were already there or were imported, until the connection
   sets its own: user name and password (wherever nothing nearer sets them; a subfolder
   with settings of its own passes on what it leaves empty), *Accept new host keys
-  automatically*, the DNS domain, colours, highlighting and terminal width, and logging.
+  automatically*, the DNS domain, colors, highlighting and terminal width, and logging.
   A connection that does not log itself logs the way the nearest folder with logging
-  on says; untick *Log like the folder* on its Logging page to leave one out. A folder's password is only used with that
+  on says; uncheck *Use the folder's log settings when logging is off here* on its Logging page to leave one out. A folder's password is only used with that
   folder's user. The editor marks what comes **from folder** and what is the **same
   as folder**.
 - **Serial ports appear by themselves**: plug in a console cable and its COM port is
   listed under *Detected serial ports*, with the adapter's name; double-click to open
-  it. Nothing is saved unless you choose *Save as connection*.
+  it. Nothing is saved unless you choose *Save as connection*. An adapter that Windows
+  cannot use (no driver, turned off, an old Prolific chip the driver refuses) is named,
+  with what to do, on the serial page of the connection editor and when a serial
+  connection finds no port.
+- **Notes**: each connection has a *Notes* field. The list shows the note when you point
+  at the connection, and the list search and the command palette find it. Notes are not
+  encrypted: keep passwords in credentials.
+- **Addresses used twice**: *Keep this connection's host key separately* (SSH settings,
+  off by default) remembers the host key under the connection instead of under the
+  address (ssh `HostKeyAlias`), for customers that all use 192.168.1.1.
 - **Order**: *Sort* (right-click a folder, a connection, a separator or the empty list) orders a
   folder by name, host name, IP address, type, or by hand. *By IP address* looks up connections
   that use a host name. Separator lines (*Add separator below*, *Rename* or F2 for their label)
   split a folder into parts that sort on their own.
-- **Scan the network for SSH** (*Import*, or right-click the list or a folder): give a network
+- **Scan network for SSH** (*Import*, or right-click the list or a folder): give a network
   (`192.168.1.0/24`), a range or host names, up to 4096 addresses, and PSTerm lists the SSH
-  servers that answer, with their DNS name and software, and adds the ones you tick to a folder.
+  servers that answer, with their DNS name and software, and adds the ones you check to a folder.
   It only connects to the port and reads the greeting; no login is tried. Scan only networks you
   are allowed to.
 - A serial connection can be saved with **First available port** instead of a COM number: it takes the
@@ -212,6 +228,11 @@ put on a share or a USB stick.
     MobaXterm does not document the file, so only what could be checked is read: SSH against exports found in
     public repositories, Telnet from published templates (no real Telnet export was available). Every other kind of
     session (RDP, VNC, SFTP, serial, a local shell, ...) is counted and reported, not guessed at.
+  - **mRemoteNG**: its connection file, `%APPDATA%\mRemoteNG\confCons.xml`, or an XML export. SSH and Telnet
+    connections come across with host, port, user and description, the folders as folders, and settings a
+    connection inherits from its folder are filled in. RDP, VNC, HTTP and the other protocols are skipped and counted.
+    The passwords in the file are not read. A file saved with *Completely encrypt connection file* (Tools > Options >
+    Security in mRemoteNG) cannot be read: turn that off and save or export the file again.
   - **NetBox**: the devices of a NetBox server through its REST API, one folder per site, per role or both, each
     reached at its primary IP address. The token needs read access to devices; it goes only to the server you named,
     over https (plain http needs an explicit yes), and can be remembered in the encrypted store, never in the
@@ -225,18 +246,20 @@ put on a share or a USB stick.
 
 - **LANCOM LMC, kept up to date**: *Import > From LANCOM LMC*. Create an API key in your LMC user profile and enable
   it for the projects to read. PSTerm only reads (it never changes anything in the cloud) and sends the key only to
-  `cloud.lancom.de` over https; kept on this PC only if you tick *Remember*, encrypted for your Windows account.
+  `cloud.lancom.de` over https; kept on this PC only if you check *Remember*, encrypted for your Windows account.
   Import again whenever you like: a connection follows the cloud's name, address and site unless you changed them
   here, and a device the project no longer lists is kept and marked, never deleted. Hovering a connection shows
   what LMC last said: online or offline, model, firmware, serial. PSTerm connects by SSH to the address LMC
-  reports, so your PC has to be able to reach it; there is no LANCOM driver for the device plugins yet.
+  reports, so your PC has to be able to reach it. A new connection gets the LANCOM device type that fits
+  (see *Device types*); LCOS FX firewalls and LCOS SX 3.x switches have none, so check theirs before you run a
+  plugin on them.
   To check how the real cloud answers without showing any names or addresses:
 
   ```powershell
   .\tests\Run-LmcCheck.ps1
   ```
 - Dark and light themes, with matching title bars; DPI-aware at any display scaling. *Menu > Settings > Window*
-  changes the background, panel, text and highlight colour of each theme, with a preview and a colour wheel.
+  changes the background, panel, text and highlight color of each theme, with a preview and a color wheel.
 
 **Logging in**
 
@@ -244,7 +267,7 @@ put on a share or a USB stick.
   default) asks for one, instead of letting `ssh` quietly send your Windows account
   name to the device.
 - **Saved credentials** (toolbar, or *Menu > Credentials*): a name with a user name and a password. Pick one
-  as a connection's or a folder's **Saved login** and change the password in one place; the same list holds
+  as a connection's or a folder's **Saved credential** and change the password in one place; the same list holds
   enable passwords, key passphrases, and what the toolbar types into a terminal.
 - **Connect as** (right-click an SSH or Telnet connection): open it once with another saved credential, or
   (SSH) another user name. The connection itself is not changed.
@@ -256,8 +279,8 @@ put on a share or a USB stick.
 - **Host keys** are asked about in a dialog with the fingerprints, before the session
   starts, not at a `yes/no` prompt inside the terminal. *Accept new host keys
   automatically* (per connection or per folder) skips the question; a key that later
-  *changes* is still refused. When that happens (a replaced, reset or re-keyed device, or an attacker
-  in the middle) PSTerm shows the key it remembers next to the one the device offers now and, only if you say so,
+  *changes* is still refused. When that happens (a replaced, reset or re-keyed device, or someone
+  intercepting the connection) PSTerm shows the key it remembers next to the one the device offers now and, only if you say so,
   forgets the old one (`ssh-keygen -R`; the old list is kept as `known_hosts.old`). The new key is then asked about like
   any new device's, never trusted on the way.
 - **No common algorithm**: when ssh and an old device share no key exchange method, host key type, cipher or MAC, PSTerm
@@ -283,8 +306,14 @@ put on a share or a USB stick.
   asked for - the host name and address of a switch fresh out of its box, say. You see
   exactly what will be typed before it is sent; a value that holds a line break is
   refused, so a value cannot add commands. `{{name}}` and `{{host}}` come from the tab.
-- **Broadcast** (toolbar): type one line and send it to the tabs you tick - for a stack
-  or a rack of consoles. Only whole lines, only ticked and connected tabs, a tab at a
+- **Snippet buttons**: an optional bar under the terminals with a button for each snippet you pin (check
+  *Show as a button on the snippet bar* in the snippet manager, or right-click the bar > *Add a button*).
+  A click sends the snippet to the current tab exactly as the Snippets menu does, with the same
+  questions, preview and warnings, and the keyboard stays in the terminal. Hover a button for its text;
+  right-click it to edit, unpin or move it. Buttons that do not fit are behind *More*. The bar is off
+  until something is pinned; *Menu* and the Snippets button show and hide it, and that is remembered.
+- **Broadcast** (toolbar): type one line and send it to the tabs you check - for a stack
+  or a rack of consoles. Only whole lines, only checked and connected tabs, a tab at a
   password prompt is skipped, and you are asked first.
 - **Auto-enable**: when the device shows its `>` prompt, send `enable` (or any
   command) after a delay and answer the password prompt - and the user name prompt,
@@ -314,7 +343,7 @@ changed. Devices are described by a driver file (`src\Drivers\cisco-ios.json`).
 The same functions are a module for scripts and scheduled tasks, with no window:
 `Import-Module .\PSTerm.psd1` (from the install folder) loads the core and the engine, and exports `Connect-PSTermDevice`,
 `Invoke-PSTermCommand`, `Send-PSTermConfig`, `Save-PSTermConfigBackup`, the parsers (`ConvertFrom-PSTermTextFsm`,
-`ConvertFrom-PSTermCommandOutput`, the IOS ones), `Compare-PSTermConfig`, the importers and the profile store;
+`ConvertFrom-PSTermCommandOutput`, the IOS ones), `Compare-PSTermConfig`, the importers and the connection list;
 `Get-Command -Module PSTerm` lists them. The window is started with `PSTerm.ps1` as before.
 A show command can also come back as a table: `Invoke-PSTermCommand $s 'show ip interface brief' -Parse` adds
 `Rows` (one object per interface, with the columns of the template) and `Template` to the result. PSTerm reads the
@@ -329,12 +358,20 @@ time (Settings, *Paced paste*: Auto, Off, Serial or All; and *Paste in blocks of
 prompt, is fed line by line, because a console can drop characters when a block arrives at full speed and a
 device that prints log messages (`%AAAA-4-CLI_DEPRECATED`, `%LINK-3-UPDOWN`) breaks the echo of an unpaced
 paste in the middle of a line. Other sessions (a Linux shell) get the paste at once.
+The prompts and error messages of Cisco, Aruba, Arista, Junos, MikroTik, Huawei and FortiGate devices
+are known: when a line is refused, the rest of the paste is not sent. LANCOM prompts are known too, but not
+the error messages of LCOS and LCOS LX, so a paste into those is paced but does not stop at a refused line.
+
+*Scratchpad* (in the Snippets menu and the command palette) is a small window to write or paste lines,
+edit them and send the selected lines, or the line the cursor is on, to the tab in front with
+`Ctrl+Enter`, with the same questions and pacing as a paste. What is in it stays in memory until
+PSTerm closes and is never written to disk.
 
 **Plugins**
 
-*Plugins...* in the menu opens a window that runs a small script against many devices at
+*Plugins* in the menu opens a window that runs a small script against many devices at
 once and shows what comes back as a table you can sort and save as CSV. Pick a plugin, fill in
-its form, pick devices (a click on a folder name picks all listed under it), and Run. Eleven ship with PSTerm,
+its form, pick devices (a click on a folder name picks all listed under it), and Run. Twelve ship with PSTerm,
 all read-only:
 
 | Plugin | What it gives you |
@@ -343,12 +380,13 @@ all read-only:
 | Interface health | link state, speed and error counters per interface, with CRC, drops and half duplex marked |
 | Transceiver levels | light levels, temperature and voltage of optical modules, with alarm marks and a low-light check |
 | Inventory | model, serial number, software version (or one row per part) |
-| Neighbours and topology | CDP and LLDP neighbours; with several devices selected, a diagram of the links, saved as SVG or PNG |
+| Neighbors and topology | CDP and LLDP neighbors; with several devices selected, a diagram of the links, saved as SVG or PNG |
 | Run commands | any look-only commands (`show ...`, `ping ...`) on every device; every output line is a row you can filter, sort and save; with *Split into columns* a command that has a template (about 980 for Cisco, Juniper, Arista, HP, Fortinet, Palo Alto ...) gives one row per interface, neighbor or route with a column for each field |
 | Config backup | the running configuration of each device as a dated file, with what changed since the last copy (compared by block: a `no shutdown` is named after the interface it is under, noise like clock stamps is ignored); secrets can be masked. *Compare backups...* (main menu) shows what changed between any two saved copies of a device |
 | Find an endpoint | where a MAC address, an IP address or a port description is, from the MAC and ARP tables, with uplinks told apart |
 | Config drift | the running configuration of each device right now against its newest saved copy (the ones Config backup writes): *same* or *drifted*, with the lines added and removed and the block each is in, or *no backup*; secrets are masked on both sides, nothing is saved |
-| Change check | run it before a change and again after it: ports, VLANs, port channels, neighbours and routing (or the commands you give) that are different, named per port or neighbour where a template reads the output; uptimes, ages and counters are ignored |
+| Change check | run it before a change and again after it: ports, VLANs, port channels, neighbors and routing (or the commands you give) that are different, named per port or neighbor where a template reads the output; uptimes, ages and counters are ignored. Give it what you intend to change and each difference is marked, and it writes a report to hand over (below) |
+| Site handover report | model, software version, serial number, interfaces, neighbors and a configuration copy of every device, in one HTML file to hand over; passwords and keys that PSTerm recognizes are masked (read the report before you pass it on) |
 | Compliance check | the running configuration against a list of rules (HTTP server off, no default SNMP communities, ...) that you can extend |
 
 The window is opened by the **Plugins** button on the toolbar (or the menu). Its device list holds
@@ -366,10 +404,65 @@ your Windows rights, so run only plugins you trust (one that is not shipped with
 approval of its exact files first). Every run leaves a log of what was sent to which device
 (`Logs\plugins`). Write your own: [docs/PLUGINS.md](docs/PLUGINS.md).
 
+**Change check: expected changes and the report**
+
+Before the run after the change you can say what you meant to do, in the *Expected changes* box, in a text
+file (*Expected from file*), or both. One change per line:
+
+```
+# ticket 1234
+core-sw | Gi1/0/10 *disabled
+core-sw | new: ntp server 10.0.0.9
+access* | Gi1/0/2 *vlan_id: 1 -> 30
+ntp server 10.0.0.*                     # no device: expected on every device
+```
+
+* `device |` is optional. It is the connection's name or the device's host name, and may use `*` and `?`.
+  A line without it is expected on **every** device that is compared.
+* The text is looked for in a difference as the table shows it: the item, then `changed:`, `new:` or
+  `gone:` and what differs. Plain text never matches part of a longer number or port (`Gi0/1` is not
+  `Gi0/10`); with `*` or `?` it is a wildcard. Capitals do not matter, and `GigabitEthernet0/1` is `Gi0/1`.
+* A line starting with `#` is a comment, and so is what follows ` # ` on a line.
+* Output that no template reads is compared line by line, so a changed line is one `gone` and one `new`:
+  name both, or write something that fits both.
+
+Each difference is then **Expected** or **Unexpected**, and every expected change that was not found is
+listed as **Did not happen**. Only what the commands show can be seen: an expected change to the
+configuration needs `show running-config` among the *Commands*, from the Before copy on.
+
+A run that compares also writes `report-<date>-<time>.html` beside the copies (*Open report*): one file
+that loads nothing from elsewhere, readable on screen (light or dark) and printed, with what was checked,
+each device's differences and their marking, what did not happen, and the devices that were not checked.
+Passwords and keys are masked as in the copies (by their keywords, so read a report before you hand it over). A stopped run writes none. The report holds the devices of
+that run only, so pick all the devices of the visit for the last comparison.
+
 **Device types**
 
-A connection has a *Device* setting (in the editor, under Type): *Cisco IOS / IOS XE* (the default),
-*Cisco ASA*, *VyOS*, *Juniper Junos*, *Arista EOS* or *Cisco NX-OS*. It chooses the driver (`src\Drivers\*.json`) that says what the prompts look like, how to switch
+*Fortinet FortiOS*, *Aruba AOS-CX*, *MikroTik RouterOS* and *Huawei VRP* are **read only**: PSTerm logs
+in, reads the configuration and show commands (*Config backup*, *Config drift*, *Change check*, *Run
+commands*, *Site handover report*) and refuses everything that would change the device, rollouts
+included. They were written from the makers' documentation and **have not been tried on real devices**.
+FortiOS has no way to turn its pager off for one session, so PSTerm answers it page by page, and it
+encrypts a stored password anew for every listing, so copies show `<differs-each-time>` instead.
+
+LANCOM devices are **read only** as well, and these types **have not been tried on real devices** either:
+
+| Device type | For | Configuration read with |
+|---|---|---|
+| *LANCOM LCOS* | routers, and access points that run LCOS | `readscript` |
+| *LANCOM LCOS LX* | LX, LW, OW and OX access points, from version 6.14 | `readscript` |
+| *LANCOM LCOS SX 4.x* | GS-3xxx and XS-3xxx switches | `show running-config` |
+| *LANCOM LCOS SX 5.x* | XS-5100, XS-4500, GS-4500 and XS-61xx switches | `show running-config` |
+
+An older LCOS LX version can restart the access point on `readscript`, so PSTerm first asks `sysinfo` and
+leaves the configuration unread unless it shows 6.14 or newer. `readscript` prints passwords in plain text:
+leave *Mask secrets* on. LANCOM documents no neighbor command for LCOS and LCOS LX, so their site report has
+none. There is no type for LCOS FX (no documented command line that prints its configuration; it is managed
+in the browser) or for LCOS SX 3.x (its configuration can only be exported to a TFTP server).
+
+A connection has a *Device type* setting (in the editor, under Type): *Cisco IOS / IOS XE* (the default),
+*Cisco ASA*, *VyOS*, *Juniper Junos*, *Arista EOS*, *Cisco NX-OS*, or one of the types that are only read
+(above). It chooses the driver (`src\Drivers\*.json`) that says what the prompts look like, how to switch
 the pager off, what an error looks like, and which commands save a configuration or undo a change. Plugins
 that read IOS output refuse a connection set up as something else, with the reason, instead of misreading it;
 *Run commands* and *Config backup* work with any device type. Rollouts use the driver of each device. A driver
@@ -421,15 +514,16 @@ for), and go through three steps, each of which only unlocks when the one before
    that blocks the plan; a risky line (a VLAN removed, a management interface shut down) is a warning.
 2. **Dry run** - logs in to every device read-only, reads its configuration and says, line by line,
    whether it is already there. Nothing is changed. A plan that passes is stamped with its hash; if the
-   template, the table or the order changes afterwards, the stamp no longer fits and the dry run has to be
+   template, the table or the order changes afterward, the stamp no longer fits and the dry run has to be
    repeated.
 3. **Apply** - only after a current dry run and a question that names the canary devices, the timer
    and the audit log. The canary devices (the first one by default) go alone; the others start only when
    every canary came out clean, otherwise the rollout halts and says so. Each device gets a copy of its
    configuration, a rollback timer (`reload in N`), the lines, a check by opening a **second** session
-   (only then is the timer cancelled; if the way in is gone the device reloads to its saved
-   configuration by itself), an optional `write memory`, and a copy afterwards - the difference
-   between the two copies is what changed.
+   (only then is the timer canceled; if the way in is gone the device reloads to its saved
+   configuration by itself), an optional `write memory`, and a copy afterward - the difference
+   between the two copies is what changed. The two copies are **not masked** - they are what puts a
+   device back - so they hold whatever its configuration holds; keep `Logs` as safe as the devices.
 
 Every apply writes to `Logs\audit.log` (when, who, what plan, every line sent to every device, secrets
 masked) before anything is sent; if the log cannot be written the apply does not start. The audit log
@@ -454,17 +548,46 @@ transfers themselves have not been tried on a real cable yet.
 *Transfer > Copy a file to the device with SCP...* is the way for an SSH connection to a Cisco IOS or
 IOS XE device: PSTerm checks the free space and that the SCP server is on, copies with the Windows
 `scp`, and compares the MD5 sum the device calculates with the file's. A file that is already there
-with the same sum is not sent again. PSTerm has no TFTP server.
+with the same sum is not sent again.
+
+**TFTP server**
+
+For a firmware upgrade or ROMMON recovery, where the device fetches the file itself. *TFTP server*
+(in the *Transfer* drop-down, the menu and the command palette; *Shell* menu on macOS and Linux) opens a
+small window: pick the folder with the files, pick which of this computer's IPv4 addresses to listen on,
+and press *Start*. The window shows the line to type on the device (Cisco IOS / IOS XE, router ROMMON with
+`tftpdnld`, NX-OS, ASA, ArubaOS-Switch, MikroTik) for the file chosen, and lists each transfer with its
+progress and errors. It is not modal: keep it open and type the command into the terminal.
+
+What it will and will not do:
+
+- **Read-only.** Every write request is refused.
+- **One folder.** Only files in the chosen folder and its subfolders: no `..`, no absolute paths, no
+  links or junctions, no alternate data streams, no device names.
+- **One address**, and never started by itself. It stops when the window or PSTerm is closed, and after
+  a period without a request (15 minutes unless you set another).
+- At most four transfers at once.
+
+TFTP has no passwords or encryption, so anyone who can reach that address can read the files in the folder
+while the server runs. It speaks RFC 1350 with the `blksize`, `tsize` and `timeout` options (RFC
+2347-2349), and the block number rolls over, so images larger than 32 MB work.
+
+It uses UDP port 69. On Windows no administrator rights are needed, but Windows Firewall may ask to allow
+PowerShell; if a device times out and the window lists no request, the firewall is blocking it. If another
+TFTP server holds the port, stop that one first. Linux lets ordinary programs use port 69 only after
+`sudo sysctl net.ipv4.ip_unprivileged_port_start=69` (until the next restart).
 
 **Accessibility**
 
 The toolbar, the tab strip and the terminal are painted by PSTerm, so a screen reader would see
-nothing of them by default. They now present themselves to MSAA clients (Narrator, NVDA, JAWS):
+nothing of them by default. They present themselves to screen readers (MSAA: Narrator, NVDA, JAWS):
 every toolbar button has a name, a role (push, drop-down or toggle button), a state and a place and can
 be pressed; every tab says its title and whether it is selected, disconnected or has new output;
 the terminal's text can be read as its value; and every field of the dialogs carries the name of its
-label. Output that arrives is not announced as it comes (the terminal is read when asked). The
-command palette (Ctrl+Shift+P) reaches the main commands from the keyboard.
+label. Output that arrives is not announced as it comes (the terminal is read when asked), unless
+you turn on *Announce new output to screen readers* (Settings, Terminal; Narrator and NVDA). While the
+cursor is at a password prompt the terminal reports itself as protected, and password prompt lines are
+never announced. The command palette (Ctrl+Shift+P) reaches the main commands from the keyboard.
 
 **Logging**
 
@@ -478,8 +601,8 @@ so every device writes its own dated file with no per-session setup:
 Logs\{host}\{name}-{date}.log
 ```
 
-Supported tokens: `{name}`, `{host}`, `{user}`, `{port}`, `{date}`, `{time}`,
-`{datetime}`. Passwords typed after a password prompt are masked in every format,
+Supported tokens: `{name}`, `{folder}`, `{host}`, `{user}`, `{port}`, `{date}`, `{time}`,
+`{datetime}`. `{folder}` is the folder of the connection in the list, as subfolders. Passwords typed after a password prompt are masked in every format,
 raw included. A second tab that would write to a file already in use takes a
 numbered name (`name-2.log`) rather than going unlogged.
 
@@ -505,7 +628,7 @@ the above are present.
 | | |
 |---|---|
 | `Ctrl+Shift+P` | Command palette |
-| `Ctrl+Shift+T` | Focus the quick-connect bar |
+| `Ctrl+Shift+T` | Go to the *Connect to* box |
 | `Ctrl+Shift+W` | Close tab |
 | `Ctrl+Shift+R` | Reconnect tab |
 | `Ctrl+Shift+L` | Clear scrollback |
@@ -513,13 +636,13 @@ the above are present.
 | `Ctrl+Shift+Up` / `Ctrl+Shift+Down` | Previous / next command in the scrollback |
 | `Ctrl` + click | Open the web address under the mouse |
 | `F2` | Edit the selected connection or rename the folder |
-| `Ctrl+Shift+S` | Search the session list (`Enter` opens the first hit, `Down` goes into the list, `Esc` clears) |
+| `Ctrl+Shift+S` | Search the connection list (`Enter` opens the first hit, `Down` goes into the list, `Esc` clears) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
-| `Ctrl+Shift+1`…`9` | Go to tab |
+| `Ctrl+Shift+1`…`9` | Go to tab (in a terminal, `Ctrl+Shift+6` goes to the device instead: it is the Cisco stop key) |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy and paste |
 | `Ctrl` + mouse wheel / `Ctrl+0` | Text size of the tab / back to the opening size |
 | `Shift+PgUp` / `Shift+PgDn` | Scroll back |
-| `Ctrl+B` | Show or hide the session list (outside a terminal) |
+| `Ctrl+B` | Show or hide the connection list (outside a terminal) |
 | Double-click / triple-click in a terminal | Select the word / the whole line (a line the device wrapped counts as one); keep the button down and drag to go on by words or by lines |
 | Right-click in a terminal | Copy the selection, or paste when nothing is selected |
 
@@ -533,7 +656,8 @@ for confirmation first, because each line break runs a command. Turn that off wi
 including the escape sequence that ends a bracketed paste, are stripped from pasted
 text. A paste that contains a command that can take the device out of service
 (`reload`, `write erase`, `delete`, `no vlan`, a `shutdown` on a management interface,
-...) asks, and says which lines, even with that setting off.
+...) and has a line break asks, and says which lines, even with that setting off and
+even when the other end has asked for bracketed paste.
 So does a paste with characters that are not what they look like - curly quotes, long dashes,
 non-breaking or invisible spaces from a document or a chat - even if it is a single line.
 
@@ -546,9 +670,10 @@ Profiles\profiles.json      saved connections
 Profiles\settings.json      application settings
 Profiles\credentials.dat    encrypted passwords (this PC only, unless you set a master password)
 Profiles\snippets.json      snippets
+Profiles\workspaces.json    saved workspaces
 Profiles\highlights.json    your own highlight rules, if you made any
 Logs\psterm-errors.log     unexpected errors, if any
-Logs\                       session logs, unless a profile says otherwise
+Logs\                       session logs, unless a connection says otherwise
 bin\                        compiled core, regenerated whenever the source changes (on a share: kept on each PC, see below)
 ```
 
@@ -589,7 +714,7 @@ A saved password lives only in the encrypted store (`Profiles\credentials.dat`),
 `profiles.json`. Do not put a password in a profile's auto-input lines - that file is
 plain text. Use an SSH key where the device allows it.
 
-`Profiles\profiles.json` is not tracked by git, since it holds your real hostnames.
+`Profiles\profiles.json` is not tracked by git, since it holds your real host names.
 PSTerm creates a starter file on first run.
 
 An existing v1 `profiles.json` is migrated automatically on first run, and the
@@ -621,6 +746,7 @@ src/Core/           C#, compiled at runtime - the entire data path
   Backends/         ConPTY/SSH, serial, telnet behind one interface
   Interop/          pseudo-console P/Invoke
   Io/               session logging
+  Tftp/             the read-only TFTP server
 src/Ui/             PowerShell: window, dialogs, theme
 tests/              the test suites, no test framework required
 build/              packaging and optional code signing
@@ -656,6 +782,8 @@ screen. `tests\Run-NetLabTests.ps1` runs against the lab in `tests\Lab` (real Ci
 Cisco Modeling Labs, a Linux container that speaks lrzsz). On GitHub the suites run on every push
 (`.github\workflows\tests.yml`; the window suite there is allowed to fail because a hosted runner may
 not give it a desktop). The core is recompiled automatically whenever a `.cs` file changes.
+While Windows is in a contrast theme the window takes the system's colors; `PSTERM_HIGH_CONTRAST=1`
+(or `0`) decides that without changing Windows.
 
 Serial is the one area the tests cannot reach without hardware. Verifying it needs
 a real adapter or a `com0com` virtual pair.
@@ -669,11 +797,11 @@ a real adapter or a `com0com` virtual pair.
 ```
 
 The build pre-compiles the core, leaves out development files, and never includes
-the packager's own profiles or credentials. It works entirely offline.
+the packager's own connections or credentials. It works entirely offline.
 
 ---
 
-## Licence
+## License
 
 GPLv3. See [LICENSE](LICENSE). The TextFSM templates in `src\Templates\ntc` are the
 ntc-templates project's, under the Apache License 2.0 (see the LICENSE and NOTICE there).

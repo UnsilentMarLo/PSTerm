@@ -167,16 +167,50 @@ public sealed class TableView : Control
     private static IBrush BrushFor(string column, string value, IBrush text, ChromeTheme t)
     {
         if (column is not ("Status" or "Problem" or "Problems" or "Notes" or "Warnings" or "State" or "Error")) return text;
-        if (value is "ALARM" or "ATTENTION" or "Failed" or "TimedOut" or "refused" || column is "Problem" or "Problems" or "Error") return new SolidColorBrush(t.Danger);
-        if (value is "WARNING" or "Cancelled" or "Skipped" or "not sent" || column is "Notes" or "Warnings") return new SolidColorBrush(t.Warning);
-        if (value is "OK" or "sent" or "present") return new SolidColorBrush(t.Success);
+        if (value is "ALARM" or "ATTENTION" or "Unexpected" or "Failed" or "TimedOut" or "refused" || column is "Problem" or "Problems" or "Error") return new SolidColorBrush(t.Danger);
+        if (value is "WARNING" or "Cancelled" or "Canceled" or "Skipped" or "not sent" or "Did not happen" || column is "Notes" or "Warnings") return new SolidColorBrush(t.Warning);
+        if (value is "OK" or "Expected" or "sent" or "present") return new SolidColorBrush(t.Success);
         return text;
+    }
+
+    /// <summary>The whole text of the cell at a point, if the cell is too narrow to show it; else null (as the Windows table).</summary>
+    public string? CutOffText(Point p)
+    {
+        int i = (int)Math.Floor(p.Y / _rowH) - 1;
+        if (p.Y < Scroller.Offset.Y + _rowH || i < 0 || i >= _order.Length) return null;
+        double x = 0;
+        for (int c = 0; c < _widths.Length; c++)
+        {
+            if (p.X >= x && p.X < x + _widths[c])
+            {
+                string s = ResultTable.Show(_table.Rows[_order[i]][c]);
+                return s.Length > 0 && Text(s, _font, Brushes.White).Width > _widths[c] - 2 * Pad ? s : null;
+            }
+            x += _widths[c];
+        }
+        return null;
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        string? tip = CutOffText(e.GetPosition(this));
+        if (ToolTip.GetTip(this) as string == tip) return;
+        ToolTip.SetIsOpen(this, false);
+        ToolTip.SetTip(this, tip);
+    }
+
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+        ToolTip.SetTip(this, null);
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
         Focus();
+        ToolTip.SetIsOpen(this, false);
         var p = e.GetPosition(this);
         if (p.Y < Scroller.Offset.Y + _rowH)
         {

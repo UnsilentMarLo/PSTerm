@@ -40,7 +40,7 @@ public static class DataPaths
     public static string DefaultProfileFolder => Path.Combine(Root, "Profiles");
 
     /// <summary>The files that belong to a profile, taken along when a new folder is started with a copy.</summary>
-    public static readonly string[] ProfileFiles = { "profiles.json", "credentials.dat", "settings.json", "snippets.json", "highlights.json", "mac-settings.json" };
+    public static readonly string[] ProfileFiles = { "profiles.json", "credentials.dat", "settings.json", "snippets.json", "highlights.json", "mac-settings.json", "workspaces.json" };
 
     /// <summary>The profile folder as typed in Settings ("" = the Profiles folder in the PSTerm folder).</summary>
     public static string ProfileFolderText
@@ -679,7 +679,7 @@ public sealed class Profile
                 ["host"] = "", ["user"] = "", ["port"] = 22, ["identityFile"] = "", ["certificateFile"] = "",
                 ["passphraseCredentialId"] = "", ["identitiesOnly"] = false, ["rsaSha1"] = false, ["proxyJump"] = "",
                 ["forwardAgent"] = false, ["compression"] = false, ["allowLegacyAlgorithms"] = false,
-                ["autoAcceptHostKey"] = false, ["keepAliveSeconds"] = 30, ["remoteCommand"] = "", ["extraOptions"] = new JsonArray(),
+                ["autoAcceptHostKey"] = false, ["ownHostKey"] = false, ["keepAliveSeconds"] = 30, ["remoteCommand"] = "", ["extraOptions"] = new JsonArray(),
             },
             ["telnet"] = new JsonObject
             {

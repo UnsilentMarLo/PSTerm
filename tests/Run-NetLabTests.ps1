@@ -355,8 +355,8 @@ try {
         Write-Host "`nReal IOS XE: the terminal" -ForegroundColor Yellow
         Write-Host "`nReal IOS XE: plugins" -ForegroundColor Yellow
         # Loaded here, at script level: window event handlers run outside a test case's scope and would not see functions defined inside it.
-        foreach ($f in 'Version', 'Update', 'Shortcuts', 'DeviceParsersNet', 'TextFsm', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
-        foreach ($f in 'Theme', 'Dialogs', 'Tools', 'CloudUi', 'UpdateUi', 'PluginDialog', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
+        foreach ($f in 'Version', 'Update', 'Shortcuts', 'DeviceParsersNet', 'TextFsm', 'Compliance', 'Topology', 'Highlights', 'PasteGuard', 'Snippets', 'Workspaces', 'SnippetScript', 'Reconnect', 'Broadcast', 'Plugins', 'Rollout', 'RolloutRun') { . (Join-Path $root "src\$f.ps1") }
+        foreach ($f in 'Theme', 'Dialogs', 'Tools', 'CloudUi', 'UpdateUi', 'PluginDialog', 'SnippetBar', 'Workspaces', 'SessionTree', 'PortsAndNames', 'Connections', 'Tabs', 'MainWindow') { . (Join-Path $root "src\Ui\$f.ps1") }
         # An unhandled exception in a window would otherwise open a modal dialog and stop the run for good.
         try { [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::ThrowException) } catch { }
         function Invoke-LabPlugin([string]$Id, [hashtable]$Values = @{}, [string[]]$Addresses = @($IosAddress, $IosPeer)) {
@@ -372,7 +372,7 @@ try {
             Assert-True ($bad.Count -eq 0) "plugin $Id failed on $(($bad | ForEach-Object { "$($_.Target): $($_.Error)" }) -join '; ')"
             $run
         }
-        Test-Case 'cdp-topology sees both neighbours of the switch, with the names and ports IOS shows' {
+        Test-Case 'cdp-topology sees both neighbors of the switch, with the names and ports IOS shows' {
             $run = Invoke-LabPlugin 'cdp-topology' @{} @($IosAddress)
             $rows = @($run.Rows)
             Assert-True ($rows.Count -ge 2) "rows: $($rows.Count)"
@@ -491,7 +491,7 @@ try {
             $s = Open-IosDevice 'Telnet' -Enter -Address $Address
             try { (Invoke-PSTermCommand $s "show running-config interface $Name").Text } finally { Disconnect-PSTermDevice $s }
         }
-        Test-Case 'rollout: dry run, then apply with a canary, on two real IOS XE switches: lines arrive, the timer is cancelled, the audit log has them' {
+        Test-Case 'rollout: dry run, then apply with a canary, on two real IOS XE switches: lines arrive, the timer is canceled, the audit log has them' {
             # Whatever an earlier, interrupted run left behind would make the dry run say "already there".
             foreach ($a in @($IosAddress, $IosPeer)) {
                 $s = Open-IosDevice 'Telnet' -Enter -Address $a

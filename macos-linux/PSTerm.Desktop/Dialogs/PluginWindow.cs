@@ -10,6 +10,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -32,7 +33,7 @@ public sealed class PluginWindow : Window
     private readonly Func<List<PluginTarget>> _allTargets;
 
     // Room for about seven plugins; more scroll.
-    private readonly ListBox _pluginList = new() { MinHeight = 96, MaxHeight = 240 };
+    private readonly ListBox _pluginList = new() { MinHeight = 96, MaxHeight = 188 };
     private readonly TextBlock _desc = Kit.Muted();
     private readonly StackPanel _formHost = new() { Spacing = 6 };
     private readonly TextBlock _optionsHeader;
@@ -40,9 +41,9 @@ public sealed class PluginWindow : Window
     private readonly ComboBox _enable = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBox _atOnce = Kit.Text(null, "How many devices are asked at the same time.");
 
-    private readonly TextBox _filter = Kit.Text("Filter devices", "Type part of a device's name or address to narrow the list. Devices you picked stay picked while hidden.");
+    private readonly TextBox _filter = Kit.Text("Filter devices", "Type part of a device's name or address to narrow the list. Devices you checked stay checked while hidden.");
     private readonly StackPanel _deviceRows = new() { Spacing = 0 };
-    private readonly TextBlock _pickCount = Kit.Muted("0 picked");
+    private readonly TextBlock _pickCount = Kit.Muted("0 selected");
     private readonly HashSet<string> _picked = new();
     private List<PluginTarget> _shown = new();
 
@@ -55,6 +56,7 @@ public sealed class PluginWindow : Window
     private readonly Button _csv = Kit.Button("Save table...", "Save the table as a CSV file (opens in Numbers or Excel).", 110);
     private readonly Button _svg = Kit.Button("Save diagram...", "Save the topology as an SVG or PNG picture.", 126);
     private readonly Button _log = Kit.Button("Open log", "The log of this run: what was sent to which device.", 90);
+    private readonly Button _report = Kit.Button("Open report", "The report of this run, one HTML file to hand over. Opens in your web browser.", 110);
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
 
     private List<PluginInfo> _plugins = new();
@@ -88,8 +90,8 @@ public sealed class PluginWindow : Window
         _pluginList.SelectionChanged += (_, _) => SelectPlugin();
         _optionsHeader = Header("Options");
         _optionsHeader.IsVisible = false;
-        ToolTip.SetTip(_login, "A saved credential for the user name and password. PSTerm logs in, and the plugin is not handed the password.");
-        ToolTip.SetTip(_enable, "A saved credential holding the enable password, for devices that need it.");
+        Kit.Trim(_login, "A saved credential for the user name and password. PSTerm logs in, and the plugin is not handed the password.");
+        Kit.Trim(_enable, "A saved credential holding the enable password, for devices that need it.");
         _atOnce.Text = "10";
         var left = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 14, 0) };
         left.Children.Add(Header("Plugin"));
@@ -98,18 +100,24 @@ public sealed class PluginWindow : Window
         left.Children.Add(_optionsHeader);
         left.Children.Add(_formHost);
         left.Children.Add(Header("Connection"));
-        var connection = Kit.Fields(120, ("Log in with", _login), ("Enable with", _enable), ("Devices at once", _atOnce));
+        // The two credential boxes have their names above them: beside them there is no room for what they show.
+        AutomationProperties.SetName(_login, "Log in with");
+        AutomationProperties.SetName(_enable, "Enable with");
+        left.Children.Add(new TextBlock { Text = "Log in with" });
+        left.Children.Add(_login);
+        left.Children.Add(new TextBlock { Text = "Enable with" });
+        left.Children.Add(_enable);
+        var connection = Kit.Fields(120, ("Devices at once", _atOnce));
         connection.ColumnSpacing = 8;
         left.Children.Add(connection);
         var leftScroll = new ScrollViewer { Content = left, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
         // ---- middle: devices ----
         _filter.TextChanged += (_, _) => FillTargets();
-        var all = Kit.Button("All shown", "Pick every device in the list as it is filtered now.", 86);
-        var none = Kit.Button("None", "Unpick every device, the hidden ones too.", 70);
+        var all = Kit.Button("Check all shown", "Check every device in the list as it is filtered now.", 86);
+        var none = Kit.Button("Uncheck all", "Uncheck every device, the hidden ones too.", 70);
         all.Click += (_, _) => { foreach (var d in _shown) _picked.Add(d.Id); FillTargets(); };
         none.Click += (_, _) => { _picked.Clear(); FillTargets(); };
-        _pickCount.VerticalAlignment = VerticalAlignment.Center;
         _pickCount.TextWrapping = TextWrapping.NoWrap;
         var devicesBox = new Border
         {
@@ -118,13 +126,20 @@ public sealed class PluginWindow : Window
             BorderThickness = new Thickness(1),
             Child = new ScrollViewer { Content = _deviceRows, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled },
         };
-        ToolTip.SetTip(devicesBox, "Tick the devices to ask. Click a folder name to pick or unpick the devices under it.");
+        ToolTip.SetTip(devicesBox, "Check the devices to ask. Click a folder name to check or uncheck the devices under it.");
         var mid = new DockPanel();
         var midTop = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 6) };
-        midTop.Children.Add(Header("Devices"));
+        var devicesRow = new DockPanel();
+        DockPanel.SetDock(_pickCount, Dock.Right);
+        // Level with the header, which sits 6 down.
+        _pickCount.VerticalAlignment = VerticalAlignment.Top;
+        _pickCount.Margin = new Thickness(0, 6, 0, 0);
+        devicesRow.Children.Add(_pickCount);
+        devicesRow.Children.Add(Header("Devices"));
+        midTop.Children.Add(devicesRow);
         midTop.Children.Add(_filter);
         DockPanel.SetDock(midTop, Dock.Top);
-        var pickRow = Kit.Row(all, none, _pickCount);
+        var pickRow = Kit.Row(all, none);
         pickRow.Margin = new Thickness(0, 10, 0, 0);
         DockPanel.SetDock(pickRow, Dock.Bottom);
         mid.Children.Add(midTop);
@@ -132,9 +147,9 @@ public sealed class PluginWindow : Window
         mid.Children.Add(devicesBox);
 
         // ---- right: output ----
-        _status.Text = "Pick a plugin and some devices, then Run.";
+        _status.Text = "Select a plugin and one or more devices, then press Run.";
         _status.Foreground = new SolidColorBrush(t.TextMuted);
-        ToolTip.SetTip(_view, "Results: what the plugin returned. Devices: how each device went. Topology: the diagram (neighbour plugins).");
+        ToolTip.SetTip(_view, "Results: what the plugin returned. Devices: how each device went. Topology: the diagram (neighbor plugins).");
         _view.ItemsSource = new List<string> { "Results", "Devices" };
         _view.SelectedIndex = 0;
         _view.SelectionChanged += (_, _) => ShowView();
@@ -150,7 +165,8 @@ public sealed class PluginWindow : Window
             Child = new Panel { Children = { _table.Scroller, _topology } },
         };
         var actions = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
-        foreach (var b in new[] { _run, _stop, _csv, _svg, _log })
+        _report.IsVisible = _report.IsEnabled = false;
+        foreach (var b in new[] { _run, _stop, _csv, _svg, _log, _report })
         {
             b.Margin = new Thickness(0, 0, 6, 4);
             actions.Children.Add(b);
@@ -161,6 +177,7 @@ public sealed class PluginWindow : Window
         _csv.Click += async (_, _) => await SaveCsv();
         _svg.Click += async (_, _) => await SaveDiagram();
         _log.Click += (_, _) => { if (_results?.LogPath is { Length: > 0 } p) Platform.OpenFolder(p); };
+        _report.Click += (_, _) => { if (_results?.ReportPath is { Length: > 0 } p) Platform.OpenFolder(p); };
         var right = new DockPanel();
         var rightTop = new StackPanel { Spacing = 6 };
         rightTop.Children.Add(Header("Output"));
@@ -223,6 +240,7 @@ public sealed class PluginWindow : Window
 
     // ---- the parts the tests drive ----
     public string StatusText => _status.Text ?? "";
+    public bool ReportOffered => _report.IsVisible && _report.IsEnabled;
     public IReadOnlyList<PluginInfo> Plugins => _plugins;
     public TableView Table => _table;
     public TopologyView Topology => _topology;
@@ -260,7 +278,7 @@ public sealed class PluginWindow : Window
         _pluginList.ItemsSource = _plugins.Select(p => p.Title + (p.Problem.Length > 0 ? "  (cannot run)" : !p.Builtin ? "  (yours)" : "")).ToList();
         if (_plugins.Count > 0) _pluginList.SelectedIndex = 0;
         _run.IsEnabled = true;
-        SetStatus(_plugins.Count > 0 ? "Pick a plugin and some devices, then Run." : "There are no plugins.");
+        SetStatus(_plugins.Count > 0 ? "Select a plugin and one or more devices, then press Run." : "There are no plugins.");
     }
 
     private void FillCredentials()
@@ -294,7 +312,7 @@ public sealed class PluginWindow : Window
                     string f = folder;
                     var heading = new Button
                     {
-                        Content = f,
+                        Content = Kit.Access(f),
                         Background = Brushes.Transparent,
                         BorderThickness = new Thickness(0),
                         Foreground = new SolidColorBrush(t.TextMuted),
@@ -303,14 +321,14 @@ public sealed class PluginWindow : Window
                         HorizontalAlignment = HorizontalAlignment.Stretch,
                         HorizontalContentAlignment = HorizontalAlignment.Left,
                     };
-                    ToolTip.SetTip(heading, "Pick the devices in this folder, or unpick them when all already are.");
+                    ToolTip.SetTip(heading, "Check the devices in this folder, or uncheck them when all already are.");
                     heading.Click += (_, _) => PickFolder(f);
                     _deviceRows.Children.Add(heading);
                 }
             }
             var box = new CheckBox
             {
-                Content = d.Busy.Length > 0 ? d.Name + "   (open in a tab)" : d.Name,
+                Content = Kit.Access(d.Busy.Length > 0 ? d.Name + "   (open in a tab)" : d.Name),
                 IsChecked = _picked.Contains(d.Id),
                 Margin = new Thickness(d.Folder.Length > 0 ? 18 : 8, 0, 4, 0),
                 Tag = d.Id,
@@ -319,12 +337,12 @@ public sealed class PluginWindow : Window
             box.IsCheckedChanged += (_, _) =>
             {
                 if (box.IsChecked == true) _picked.Add((string)box.Tag!); else _picked.Remove((string)box.Tag!);
-                _pickCount.Text = _picked.Count + " picked";
+                _pickCount.Text = _picked.Count + " selected";
             };
             _deviceRows.Children.Add(box);
         }
         if (_shown.Count == 0) _deviceRows.Children.Add(new TextBlock { Text = all.Count == 0 ? "No saved connections yet." : "No device matches the filter.", Margin = new Thickness(8), Foreground = new SolidColorBrush(t.TextMuted) });
-        _pickCount.Text = _picked.Count + " picked";
+        _pickCount.Text = _picked.Count + " selected";
     }
 
     /// <summary>A click on a folder name picks the devices listed under it, or unpicks them if all already are.</summary>
@@ -347,6 +365,9 @@ public sealed class PluginWindow : Window
         BuildForm();
         var views = new List<string> { "Results", "Devices" };
         if (_plugin.Topology) views.Add("Topology");
+        // A plugin that writes a report has its button where the diagram's would be; a report that is there stays at hand.
+        _report.IsVisible = _plugin.Report || _report.IsEnabled;
+        _svg.IsVisible = _plugin.Topology || _svg.IsEnabled || !_report.IsVisible;
         _view.ItemsSource = views;
         _view.SelectedIndex = 0;
     }
@@ -366,7 +387,7 @@ public sealed class PluginWindow : Window
             switch (spec.Kind)
             {
                 case "check":
-                    control = new CheckBox { Content = spec.Label, IsChecked = spec.Default is bool b ? b : System.Management.Automation.LanguagePrimitives.IsTrue(spec.Default) };
+                    control = new CheckBox { Content = Kit.Access(spec.Label), IsChecked = spec.Default is bool b ? b : System.Management.Automation.LanguagePrimitives.IsTrue(spec.Default) };
                     break;
                 case "choice":
                     var combo = new ComboBox { ItemsSource = spec.Choices.ToList(), HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -386,7 +407,8 @@ public sealed class PluginWindow : Window
                     ((TextBox)control).Text = PowerShellHost.Text(spec.Default);
                     break;
             }
-            if (spec.Tip.Length > 0) ToolTip.SetTip(control, spec.Tip);
+            if (control is ComboBox drop) Kit.Trim(drop, spec.Tip);
+            else if (spec.Tip.Length > 0) ToolTip.SetTip(control, spec.Tip);
             _fields[spec.Name] = (spec, control);
             int row = grid.RowDefinitions.Count;
             grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
@@ -459,7 +481,7 @@ public sealed class PluginWindow : Window
         if (p.Problem.Length > 0) { await Ask.Show(this, "Plugin", p.Problem, null, "OK"); return false; }
 
         var picked = _allTargets().Where(d => _picked.Contains(d.Id)).ToList();
-        if (picked.Count == 0) { SetStatus("Pick at least one device.", "Warning"); return false; }
+        if (picked.Count == 0) { SetStatus("Select at least one device.", "Warning"); return false; }
         // A serial port can be open once. One a tab holds would make the plugin wait for nothing.
         var busy = picked.FirstOrDefault(d => d.Busy.Length > 0);
         if (busy != null) { SetStatus(busy.Busy + ". Close that tab first, or take it off the list.", "Warning"); return false; }
@@ -479,12 +501,12 @@ public sealed class PluginWindow : Window
             {
                 if (!SkipApproval)
                 {
-                    int answer = await Ask.Show(this, "Approve this plugin?",
+                    int answer = await Ask.ShowWithDefault(this, "Approve this plugin?",
                         "'" + p.Title + "' is not part of PSTerm. It is PowerShell code from the folder below.\n\n" +
                         "Its device sessions can only look (show, ping, ...); PSTerm refuses anything else on a device. " +
                         "But the script itself runs on this computer with your rights: it could read your files or use the network, and PSTerm cannot stop that.\n\n" +
                         "Approve it only if you have read it or trust where it came from. Changing the plugin asks again.",
-                        p.Folder, "Cancel", "Approve and run");
+                        p.Folder, 0, "Cancel", "Approve and run");
                     if (answer != 1) return false;
                 }
                 await PluginRunner.Approve(p);
@@ -505,6 +527,7 @@ public sealed class PluginWindow : Window
         _stop.IsEnabled = true;
         _pluginList.IsEnabled = false;
         _csv.IsEnabled = _svg.IsEnabled = _log.IsEnabled = false;
+        _report.IsEnabled = false;
         SetStatus("Asking devices... 0 of " + picked.Count + " done");
         _timer.Start();
         return true;
@@ -574,6 +597,8 @@ public sealed class PluginWindow : Window
         _csv.IsEnabled = r.RowCount > 0;
         _svg.IsEnabled = r.Topology != null;
         _log.IsEnabled = r.LogPath.Length > 0;
+        _report.IsEnabled = r.ReportPath.Length > 0;
+        if (_report.IsEnabled) _report.IsVisible = true;
         _topology.Picture = r.Topology;
         // Show the table; when nothing came back but something went wrong, show why.
         string view = r.RowCount == 0 && (r.Failed > 0 || r.TimedOut > 0) ? "Devices" : run.Plugin.Topology && r.Topology != null ? "Topology" : "Results";

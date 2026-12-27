@@ -30,8 +30,8 @@ public static class BulkChanges
         new BulkChoice("autoReconnect", "Reconnect by itself when the connection drops", new[] { "SSH", "Telnet" }),
         new BulkChoice("devicePreset", "Device type", new[] { "SSH", "Telnet", "Serial" }),
         new BulkChoice("dnsDomain", "DNS domain", new[] { "SSH", "Telnet" }),
-        new BulkChoice("mark", "Tab colour", new[] { "SSH", "Telnet", "Serial", "Shell" }),
-        new BulkChoice("scheme", "Terminal colour scheme", new[] { "SSH", "Telnet", "Serial", "Shell" }),
+        new BulkChoice("mark", "Tab color", new[] { "SSH", "Telnet", "Serial", "Shell" }),
+        new BulkChoice("scheme", "Terminal color scheme", new[] { "SSH", "Telnet", "Serial", "Shell" }),
         new BulkChoice("logging", "Session log", new[] { "SSH", "Telnet", "Serial", "Shell" }),
     };
 

@@ -36,6 +36,8 @@ public abstract class CloudImportWindow : Window
     protected CloudImportWindow(ProfileStore store, string title, (string Label, string Value)[] groups, string group, string folder, bool remember, string rememberText, string okText)
     {
         Kit.Style(this, title, 620, 300);
+        // As high as what is in it: a set height would win over SizeToContent and cut the buttons off.
+        Height = double.NaN;
         MinHeight = 0;
         SizeToContent = SizeToContent.Height;
         _groups = groups;
@@ -59,7 +61,7 @@ public abstract class CloudImportWindow : Window
         AutomationProperties.SetName(_group, "Subfolders by");
         AutomationProperties.SetName(_folder, "Into folder");
         _remember = new CheckBox { Content = rememberText, IsChecked = remember };
-        ToolTip.SetTip(_remember, "Keeps it with the saved passwords (" + SecretStore.PlaceName + "), so the next import needs only a click. Untick to forget it.");
+        ToolTip.SetTip(_remember, "Keeps it with the saved passwords (" + SecretStore.PlaceName + "), so the next import needs only a click. Clear the checkbox to forget it.");
         _ok = Kit.Button(okText);
         _ok.IsDefault = true;
         _ok.Click += async (_, _) => await Accept();
@@ -71,7 +73,7 @@ public abstract class CloudImportWindow : Window
         var cancel = Kit.Button("Cancel");
         cancel.IsCancel = true;
         cancel.Click += (_, _) => { _generation++; Close(); };
-        var buttons = Kit.Row(_ok, cancel);
+        var buttons = Kit.Row(cancel, _ok);
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
         buttons.Margin = new Thickness(0, 6, 0, 0);
         var body = new StackPanel { Margin = new Thickness(16), Spacing = 10 };
@@ -182,7 +184,7 @@ public sealed class NetBoxImportWindow : CloudImportWindow
         if (!ok) return;
         Keep(_remember.IsChecked == true, ("netbox.url", url), ("netbox.token", token));
         Result = read.Result;
-        Note = "NetBox sent " + read.Devices + " device(s).";
+        Note = "NetBox sent " + read.Devices + (read.Devices == 1 ? " device." : " devices.");
         Close();
     }
 
@@ -266,7 +268,7 @@ public sealed class LmcImportWindow : CloudImportWindow
         }
 
         var chosen = _project.SelectedIndex > 0 && _projects!.Count > 1 ? new List<(string, string)> { _projects[_project.SelectedIndex - 1] } : _projects!;
-        var (done, read) = await Busy("Reading the devices of " + chosen.Count + " project(s)...", () => CloudImport.LmcInventory(key, chosen, baseUrl, insecure));
+        var (done, read) = await Busy("Reading the devices of " + chosen.Count + (chosen.Count == 1 ? " project..." : " projects..."), () => CloudImport.LmcInventory(key, chosen, baseUrl, insecure));
         if (!done) return;
         Keep(_remember.IsChecked == true, ("lmc.apikey", key), ("lmc.group", Group), ("lmc.folder", Folder));
         Read = read;

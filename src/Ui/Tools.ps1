@@ -57,22 +57,29 @@ function New-PSTermDialogShell {
     $flow.FlowDirection = 'RightToLeft'
     $flow.Padding = New-Object System.Windows.Forms.Padding([int](12 * $scale), [int](9 * $scale), [int](12 * $scale), [int](9 * $scale))
     $buttonRow.Controls.Add($flow)
+    # Tab goes through the row from left to right, also over buttons a dialog adds to it later.
+    $flow.Add_ControlAdded({
+        param($sender, $e)
+        $count = $sender.Controls.Count
+        for ($i = 0; $i -lt $count; $i++) { $sender.Controls[$i].TabIndex = $count - 1 - $i }
+    })
 
-    $ok = New-Object System.Windows.Forms.Button
-    $ok.Text = $OkText; $ok.DialogResult = 'OK'
-    $ok.Width = [int](110 * $scale); $ok.Height = $rowHeight
-    $flow.Controls.Add($ok)
-    $dialog.AcceptButton = $ok
-
+    # The Windows order: the button that does it on the left, Cancel or Close on the right. The row fills
+    # from the right, so Cancel goes in first; what is added later (Reset, Check all) stands left of both.
     $cancel = $null
     if (-not $NoCancel) {
         $cancel = New-Object System.Windows.Forms.Button
         $cancel.Text = $CancelText; $cancel.DialogResult = 'Cancel'
         $cancel.Width = [int](96 * $scale); $cancel.Height = $rowHeight
         $flow.Controls.Add($cancel)
-        $dialog.CancelButton = $cancel
     }
-    else { $dialog.CancelButton = $ok }
+
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = $OkText; $ok.DialogResult = 'OK'
+    $ok.Width = [int](110 * $scale); $ok.Height = $rowHeight
+    $flow.Controls.Add($ok)
+    $dialog.AcceptButton = $ok
+    $dialog.CancelButton = $(if ($cancel) { $cancel } else { $ok })
 
     $dialog.Controls.Add($body)
     $dialog.Controls.Add($buttonRow)
@@ -88,13 +95,48 @@ function New-PSTermDialogShell {
 
 function Show-PSTermDialogShell {
     # -Owner: for a window opened from another dialog, which it has to stay in front of.
-    param([Parameter(Mandatory)]$Shell, [Parameter(Mandatory)]$State, $Owner)
+    # -Fit: as tall as what is stacked in the body (all Dock=Top), so a short question has no empty half.
+    param([Parameter(Mandatory)]$Shell, [Parameter(Mandatory)]$State, $Owner, [switch]$Fit)
     Set-PSTermFormTheme -Control $Shell.Form -Theme $State.Theme
+    # After theming, which gives the text boxes their frame and lays out the field grids.
+    if ($Fit) { Set-PSTermDialogHeight -Shell $Shell }
     try { $Shell.Form.ShowDialog($(if ($Owner) { $Owner } else { $State.Form })) }
     finally {
         $Shell.Tips.Dispose()
         $Shell.Form.Dispose()
     }
+}
+
+function Set-PSTermDialogHeight {
+    <#
+    .SYNOPSIS
+        Make a dialog as tall as the controls stacked in its body, up to -Most (the body then scrolls,
+        if it is set to).
+    #>
+    param([Parameter(Mandatory)]$Shell, [int]$Most = 640)
+
+    $body = $Shell.Body
+    $body.PerformLayout()
+    $height = $body.Padding.Vertical + $Shell.Flow.Parent.Height
+    foreach ($control in $body.Controls) { $height += $control.Height }
+    $height = [Math]::Min($height, [int]($Most * $Shell.Scale))
+    $Shell.Form.ClientSize = New-Object System.Drawing.Size($Shell.Form.ClientSize.Width, $height)
+}
+
+function Get-PSTermTextHeight {
+    <# How tall a text is when it wraps at a width, as a label draws it. #>
+    param([AllowEmptyString()][string]$Text, [Parameter(Mandatory)][System.Drawing.Font]$Font, [Parameter(Mandatory)][int]$Width)
+    $room = New-Object System.Drawing.Size($Width, 100000)
+    [System.Windows.Forms.TextRenderer]::MeasureText($Text, $Font, $room, [System.Windows.Forms.TextFormatFlags]'WordBreak, NoPrefix').Height
+}
+
+function Confirm-PSTermDiscard {
+    <# Ask before what was typed into an editor is lost. True: go on and lose it. #>
+    param([Parameter(Mandatory)]$Theme, $Owner, [Parameter(Mandatory)][string]$Title, [string]$Name = '', [Parameter(Mandatory)][string]$What)
+
+    $question = $(if ($Name) { "The changes to '$Name' are not saved. Discard them?" } else { "The new $What is not saved. Discard it?" })
+    $answer = Show-PSTermMessage -Theme $Theme -Owner $Owner -Title $Title -Buttons YesNo -YesText 'Discard' -NoText 'Keep editing' -Level Warning -Message $question
+    $answer -eq 'Yes'
 }
 
 # Shown in an empty password box when a password is stored: it is not read out into the box. Cue text only,
@@ -190,15 +232,14 @@ function Show-PSTermInputDialog {
         [string]$Tip = ''
     )
 
-    $height = if ($CheckboxText) { 190 } else { 160 }
-    $shell = New-PSTermDialogShell -State $State -Title $Title -Width 440 -Height $height
+    $shell = New-PSTermDialogShell -State $State -Title $Title -Width 440
     $scale = $shell.Scale
 
     $label = New-Object System.Windows.Forms.Label
     $label.Text = $Prompt
     $label.Dock = 'Top'
     $label.AutoSize = $false
-    $label.Height = [int]((New-PSTermFont).Height * 2.6)
+    $label.Height = (Get-PSTermTextHeight -Text $Prompt -Font $shell.Form.Font -Width ($shell.Form.ClientSize.Width - $shell.Body.Padding.Horizontal - [int](8 * $scale))) + [int](8 * $scale)
     $shell.Body.Controls.Add($label)
 
     if ($Password) {
@@ -227,7 +268,7 @@ function Show-PSTermInputDialog {
     $shell.Body.Controls.SetChildIndex($label, $shell.Body.Controls.Count - 1)
 
     $shell.Form.Add_Shown({ $inputBox.Focus() | Out-Null; $inputBox.SelectAll() }.GetNewClosure())
-    $result = Show-PSTermDialogShell -Shell $shell -State $State
+    $result = Show-PSTermDialogShell -Shell $shell -State $State -Fit
     if ($result -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
 
     [pscustomobject]@{ Value = $inputBox.Text; Checked = $(if ($check) { $check.Checked } else { $false }) }
@@ -287,6 +328,10 @@ function Show-PSTermHostKeyDialog {
     $shell.Body.Controls.Add($always)
     $shell.Body.Controls.Add($intro)
 
+    # Trust is never what Enter does: a key pressed for the terminal must not answer this question.
+    $shell.Form.AcceptButton = $null
+    $shell.Form.Add_Shown({ $shell.Cancel.Focus() | Out-Null }.GetNewClosure())
+
     $result = Show-PSTermDialogShell -Shell $shell -State $State
     if ($result -ne [System.Windows.Forms.DialogResult]::OK) { return 'Reject' }
     if ($always.Checked) { 'Always' } else { 'Trust' }
@@ -314,14 +359,15 @@ function Show-PSTermCredentialManager {
     $list.BorderStyle = 'None'
     $list.IntegralHeight = $false
     $list.HorizontalScrollbar = $false
-    $shell.Tips.SetTip($list, 'Saved credentials. Pick one to change it.')
+    $shell.Tips.SetTip($list, 'Saved credentials. Select one to change it.')
 
     $right = New-PSTermFieldGrid
     $right.Dock = 'Top'
     $nameBox = Add-PSTermField $right 'Name' (New-PSTermTextField '') $theme -Tip 'What the credential is for, for example "Core switches" or "Lab enable". It is the name you pick it by.' -Tips $shell.Tips
     $userBox = Add-PSTermField $right 'User name' (New-PSTermTextField '') $theme -Tip 'The name to log in with. Leave empty for a password that is used on its own, such as an enable password.' -Tips $shell.Tips
     # One object shared by the handlers below (a closure copies variables, but not what a variable points at).
-    $edit = @{ Id = '' }
+    # Name and User: what the boxes held when they were last filled or saved.
+    $edit = @{ Id = ''; Name = ''; User = ''; Reverting = $false }
     # Show on a credential that has a saved password: the box is empty by design, so Show reads the password out.
     $reveal = {
         $c = if ($edit.Id) { Get-PSTermCredentialById -Store $State.Store -Id $edit.Id } else { $null }
@@ -389,12 +435,32 @@ function Show-PSTermCredentialManager {
     $secretToggle = @($secretPanel.Controls | Where-Object { $_ -is [System.Windows.Forms.Button] })[0]
     $mask = { $secretBox.UseSystemPasswordChar = $true; $secretToggle.Text = 'Show' }.GetNewClosure()
 
+    # True when the boxes hold something that leaving them would lose.
+    $dirty = {
+        if ($nameBox.Text.Trim() -cne $edit.Name -or $userBox.Text.Trim() -cne $edit.User) { return $true }
+        # Show writes the saved password into the box: that is not a change.
+        [bool]($secretBox.Text -and $secretBox.Text -cne [string](& $reveal))
+    }.GetNewClosure()
+    $discard = {
+        if (-not (& $dirty)) { return $true }
+        Confirm-PSTermDiscard -Theme $theme -Owner $shell.Form -Title 'Credentials' -Name $edit.Name -What 'credential'
+    }.GetNewClosure()
+
     $load = {
         $index = $list.SelectedIndex
         $creds = @($State.Store.credentials)
-        if ($index -lt 0 -or $index -ge $creds.Count) { return }
+        if ($edit.Reverting -or $index -lt 0 -or $index -ge $creds.Count) { return }
         $c = $creds[$index]
+        if ([string]$c.id -ne $edit.Id -and -not (& $discard)) {
+            # Back to the entry being edited, with what was typed still there.
+            $edit.Reverting = $true
+            $list.ClearSelected()
+            for ($i = 0; $i -lt $creds.Count; $i++) { if ([string]$creds[$i].id -eq $edit.Id) { $list.SelectedIndex = $i } }
+            $edit.Reverting = $false
+            return
+        }
         $edit.Id = [string]$c.id
+        $edit.Name = ([string]$c.name).Trim(); $edit.User = ([string]$c.username).Trim()
         $nameBox.Text = [string]$c.name
         $userBox.Text = [string]$c.username
         $secretBox.Text = ''
@@ -408,8 +474,9 @@ function Show-PSTermCredentialManager {
     $list.Add_SelectedIndexChanged($load)
 
     $new.Add_Click({
+        if (-not (& $discard)) { return }
         $list.ClearSelected()
-        $edit.Id = ''
+        $edit.Id = ''; $edit.Name = ''; $edit.User = ''
         $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''; $usage.Text = ''
         & $mask
         [PSTerm.Render.NativeTheme]::SetCueBanner($secretBox, '')
@@ -423,13 +490,14 @@ function Show-PSTermCredentialManager {
             return
         }
         if (@($State.Store.credentials) | Where-Object { $_.name -eq $name -and [string]$_.id -ne $edit.Id }) {
-            [void](Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Credentials' -Message "There is already a credential called '$name'." -Level Warning)
+            [void](Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Credentials' -Message "A credential called '$name' already exists. Choose another name." -Level Warning)
             return
         }
         $splat = @{ Store = $State.Store; Root = $State.Root; Name = $name; Username = $userBox.Text.Trim(); Secret = $secretBox.Text }
         if ($edit.Id) { $splat.Id = $edit.Id }
         $saved = Set-PSTermCredential @splat
         $edit.Id = [string]$saved.id
+        $edit.Name = $name; $edit.User = $userBox.Text.Trim()
         Save-PSTermProfiles -Root $State.Root -Store $State.Store
         $secretBox.Text = ''
         & $refresh
@@ -448,13 +516,19 @@ function Show-PSTermCredentialManager {
         $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Delete credential' -Buttons YesNo -YesText 'Delete' -NoText 'Keep' -Level Warning -Message $question
         if ($answer -ne 'Yes') { return }
         Remove-PSTermCredential -Store $State.Store -Root $State.Root -Id $edit.Id
-        $edit.Id = ''
+        $edit.Id = ''; $edit.Name = ''; $edit.User = ''
         $nameBox.Text = ''; $userBox.Text = ''; $secretBox.Text = ''; $usage.Text = ''
         & $mask
         [PSTerm.Render.NativeTheme]::SetCueBanner($secretBox, '')
         & $refresh
         $delete.Enabled = $false
     }.GetNewClosure())
+
+    # Enter saves; it must not close the window over what was just typed.
+    $shell.Form.AcceptButton = $save
+    $shell.Form.Add_FormClosing({ param($sender, $e) if (-not (& $discard)) { $e.Cancel = $true } }.GetNewClosure())
+    $list.TabIndex = 0; $right.TabIndex = 1; $hint.TabIndex = 2; $usage.TabIndex = 3; $buttons.TabIndex = 4
+    $shell.Form.Add_Shown({ if ($list.Items.Count) { $list.Focus() | Out-Null } else { $nameBox.Focus() | Out-Null } }.GetNewClosure())
 
     [void](Show-PSTermDialogShell -Shell $shell -State $State)
 }
@@ -491,7 +565,7 @@ function Show-PSTermCredentialMenu {
     }
 
     [void]$menu.Items.Add('-')
-    $manage = $menu.Items.Add('Manage credentials...')
+    $manage = $menu.Items.Add('Manage credentials')
     $manage.Add_Click({ Show-PSTermCredentialManager -State $State }.GetNewClosure())
 
     $menu.Show($Location)
@@ -542,10 +616,143 @@ function Show-PSTermSnippetMenu {
     }
 
     [void]$menu.Items.Add('-')
-    $manage = $menu.Items.Add('Manage snippets...')
+    $manage = $menu.Items.Add('Manage snippets')
     $manage.Add_Click({ Show-PSTermSnippetManager -State $State }.GetNewClosure())
+    $pad = $menu.Items.Add('Scratchpad')
+    $pad.ToolTipText = 'A place to write or paste lines and send them one by one. Nothing in it is saved to disk.'
+    $pad.Add_Click({ Show-PSTermScratchpad -State $State }.GetNewClosure())
+    Add-PSTermSnippetBarMenuItem -State $State -Menu $menu
 
     $menu.Show($Location)
+}
+
+# =============================================================================
+# Scratchpad
+# =============================================================================
+
+function Send-PSTermScratchpad {
+    <#
+    .SYNOPSIS
+        Send the selected lines of the scratchpad, or the line the cursor is on, to the tab in front, with the same
+        questions and pacing as a paste. Returns what to say about it.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][System.Windows.Forms.TextBox]$Box)
+
+    $tab = Get-PSTermActiveTab -State $State
+    if (-not $tab -or -not $tab.Session -or $tab.Closed) { return 'There is no open connection to send to.' }
+
+    $all = @($Box.Text -split "`r`n|`n|`r")
+    $start = $Box.SelectionStart
+    $length = $Box.SelectionLength
+    $first = @($Box.Text.Substring(0, $start) -split "`n").Count - 1
+    $last = $first
+    # Whole lines, also when only part of one is selected. A selection that ends at the start of a line does not take it.
+    if ($length -gt 0) { $last = @($Box.Text.Substring(0, $start + $length).TrimEnd("`r", "`n") -split "`n").Count - 1 }
+    $lines = @($all[$first..([Math]::Max($first, $last))])
+    $text = ($lines -join "`r").TrimEnd("`r")
+    if (-not $text.Trim()) {
+        $said = 'Nothing to send: the line is empty.'
+    }
+    elseif ($tab.Control.SendLines($text)) {
+        $count = @($text -split "`r").Count
+        $said = "Sent $count line$(if ($count -ne 1) { 's' }) to '$($tab.Profile.name)'."
+    }
+    else { return 'Not sent.' }
+
+    # Without a selection the cursor goes on to the next line, so Ctrl+Enter again sends that one.
+    if ($length -eq 0 -and $first + 1 -lt $all.Count) {
+        $next = [regex]::Match($Box.Text.Substring($start), "`r`n|`n")
+        if ($next.Success) { $Box.SelectionStart = $start + $next.Index + $next.Length }
+    }
+    $Box.ScrollToCaret()
+    $said
+}
+
+function Show-PSTermScratchpad {
+    <#
+    .SYNOPSIS
+        A small window beside the terminal to write or paste lines, edit them and send them one at a time or a few
+        together. What is in it stays in memory until PSTerm closes; it is never written to disk.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    if ($State.PSObject.Properties['Scratchpad'] -and $State.Scratchpad -and -not $State.Scratchpad.IsDisposed) {
+        $State.Scratchpad.Activate()
+        return
+    }
+    $theme = $State.Theme
+    $settings = Import-PSTermSettings -Root $State.Root
+    $mono = New-Object System.Drawing.Font([string]$settings.fontFamily, [single]$settings.fontSize)
+
+    # A dialog's look and button row, but not modal: it stays open beside the terminal.
+    $shell = New-PSTermDialogShell -State $State -Title 'Scratchpad' -Width 520 -Height 360 -OkText 'Send' -CancelText 'Close'
+    $scale = $shell.Scale
+    $pad = $shell.Form
+    $pad.FormBorderStyle = 'Sizable'
+    $pad.StartPosition = 'Manual'
+    $pad.KeyPreview = $true
+    $pad.AcceptButton = $null
+    $shell.Ok.DialogResult = 'None'
+    $pad.MinimumSize = New-Object System.Drawing.Size([int](380 * $scale), [int](260 * $scale))
+    # Beside the lower right of the main window, away from the prompt on the left.
+    $main = $State.Form.Bounds
+    $pad.Location = New-Object System.Drawing.Point([Math]::Max(0, $main.Right - $pad.Width - [int](24 * $scale)), [Math]::Max(0, $main.Bottom - $pad.Height - [int](48 * $scale)))
+
+    $box = New-Object System.Windows.Forms.TextBox
+    $box.Multiline = $true
+    $box.AcceptsReturn = $true
+    $box.WordWrap = $false
+    $box.ScrollBars = 'Both'
+    $box.MaxLength = 0
+    $box.Dock = 'Fill'
+    $box.AccessibleName = 'Lines to send'
+    if ($State.PSObject.Properties['ScratchpadText']) { $box.Text = [string]$State.ScratchpadText }
+    $shell.Body.Controls.Add($box)
+
+    $hint = New-PSTermLabel -Text 'Ctrl+Enter sends the selected lines, or the line the cursor is on, to the tab in front. Nothing here is saved to disk.' -Theme $theme
+    $hint.Tag = 'muted'
+    $hint.Dock = 'Top'
+    $hint.Margin = New-Object System.Windows.Forms.Padding(0)
+    $hint.Padding = New-Object System.Windows.Forms.Padding(0, 0, 0, [int](8 * $scale))
+    $shell.Body.Controls.Add($hint)
+    # Wraps with the window.
+    $body = $shell.Body
+    $fitHint = { $hint.MaximumSize = New-Object System.Drawing.Size([Math]::Max(100, $body.ClientSize.Width - $body.Padding.Horizontal), 0) }.GetNewClosure()
+    $body.Add_SizeChanged($fitHint)
+
+    $said = New-PSTermLabel -Text '' -Theme $theme
+    $said.Tag = 'muted'
+    $said.Dock = 'Bottom'
+    $said.Margin = New-Object System.Windows.Forms.Padding(0)
+    $said.Padding = New-Object System.Windows.Forms.Padding(0, [int](6 * $scale), 0, 0)
+    $said.AutoSize = $false
+    $said.Height = (New-PSTermFont).Height + [int](8 * $scale)
+    $said.AutoEllipsis = $true
+    $shell.Body.Controls.Add($said)
+    $box.BringToFront()
+
+    $doSend = { $said.Text = Send-PSTermScratchpad -State $State -Box $box }.GetNewClosure()
+    $shell.Ok.Add_Click($doSend)
+    $shell.Cancel.Add_Click({ $pad.Close() }.GetNewClosure())
+    $pad.Add_KeyDown({
+        param($sender, $e)
+        if ($e.Control -and $e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; $e.Handled = $true; & $doSend }
+    }.GetNewClosure())
+    $tips = $shell.Tips
+    $pad.Add_FormClosed({
+        $State | Add-Member -NotePropertyName ScratchpadText -NotePropertyValue $box.Text -Force
+        $State | Add-Member -NotePropertyName Scratchpad -NotePropertyValue $null -Force
+        $tips.Dispose()
+        $mono.Dispose()
+    }.GetNewClosure())
+
+    Set-PSTermFormTheme -Control $pad -Theme $theme
+    $box.Font = $mono
+    & $fitHint
+    $State | Add-Member -NotePropertyName Scratchpad -NotePropertyValue $pad -Force
+    $pad.Show($State.Form)
+    $box.Select($box.TextLength, 0)
+    $box.Focus() | Out-Null
 }
 
 function Get-PSTermSnippetBuiltins {
@@ -567,7 +774,9 @@ function Show-PSTermSnippetValues {
     #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Title, [Parameter(Mandatory)][string[]]$Name)
 
-    $shell = New-PSTermDialogShell -State $State -Title $Title -Width 520 -Height ([Math]::Min(560, 190 + 46 * $Name.Count)) -OkText 'Continue'
+    $shell = New-PSTermDialogShell -State $State -Title $Title -Width 520 -OkText 'Continue'
+    # More values than fit the screen scroll.
+    $shell.Body.AutoScroll = $true
     $grid = New-PSTermFieldGrid
     $grid.Dock = 'Top'
     $boxes = [ordered]@{}
@@ -575,7 +784,7 @@ function Show-PSTermSnippetValues {
         $boxes[$n] = Add-PSTermField $grid $n (New-PSTermTextField '') $State.Theme -Tips $shell.Tips -Tip "The value that replaces {{$n}} in the snippet. One line."
     }
     $shell.Body.Controls.Add($grid)
-    if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+    if ((Show-PSTermDialogShell -Shell $shell -State $State -Fit) -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
     $values = @{}
     foreach ($n in $Name) { $values[$n] = $boxes[$n].Text.Trim() }
     $values
@@ -645,9 +854,11 @@ function Invoke-PSTermSnippet {
 function Show-PSTermSnippetManager {
     <#
     .SYNOPSIS
-        Add, change and delete snippets.
+        Add, change and delete snippets, and put them on the button bar.
     #>
-    param([Parameter(Mandatory)]$State)
+    param([Parameter(Mandatory)]$State,
+        # The snippet to show when it opens.
+        [string]$SelectId = '')
 
     $shell = New-PSTermDialogShell -State $State -Title 'Snippets' -Width 760 -Height 480 -OkText 'Close' -NoCancel
     $scale = $shell.Scale
@@ -658,7 +869,7 @@ function Show-PSTermSnippetManager {
     $list.Width = [int](210 * $scale)
     $list.BorderStyle = 'None'
     $list.IntegralHeight = $false
-    $shell.Tips.SetTip($list, 'Saved snippets. Pick one to change it.')
+    $shell.Tips.SetTip($list, 'Saved snippets. Select one to change it.')
 
     $right = New-PSTermFieldGrid
     $right.Dock = 'Top'
@@ -671,6 +882,9 @@ function Show-PSTermSnippetManager {
     $textBox.Height = [int](190 * $scale)
     [void](Add-PSTermField $right 'Commands' $textBox $theme -Tip 'One command per line. A line starting with ! is a comment and is not sent. {{name}} marks a value that is asked for when the snippet is used; {{name}} and {{host}} are filled in from the connection. Lines starting with @ wait or type for you: @wait <pattern>, @timeout <seconds>, @sleep <seconds>, @secret <credential name>, @type <text>.' -Tips $shell.Tips)
 
+    $onBar = New-PSTermCheckField 'Show as a button on the snippet bar' $false
+    [void](Add-PSTermField $right '' $onBar $theme -Tip 'The snippet gets a button under the terminal. One click sends it the same way as from the Snippets menu.' -Tips $shell.Tips)
+
     $hint = New-Object System.Windows.Forms.Label
     $hint.Text = "{{variable}} is asked for when the snippet is used ({{name}} and {{host}} come from the connection). A line starting with ! is not sent. @wait <pattern>, @sleep <seconds> and @secret <credential> make it wait for the device or type a saved secret."
     $hint.ForeColor = $theme.TextMuted
@@ -678,6 +892,12 @@ function Show-PSTermSnippetManager {
     $hint.Dock = 'Top'
     $hint.Height = [int]((New-PSTermFont).Height * 3.2)
     $hint.Padding = New-Object System.Windows.Forms.Padding(8, 4, 0, 0)
+    # As tall as its text is at the width it gets: a fixed number of lines cut the last one off.
+    $hint.Add_Resize({
+        $room = New-Object System.Drawing.Size([Math]::Max(1, $hint.ClientSize.Width - $hint.Padding.Horizontal), 10000)
+        $need = [System.Windows.Forms.TextRenderer]::MeasureText($hint.Text, $hint.Font, $room, [System.Windows.Forms.TextFormatFlags]::WordBreak).Height + $hint.Padding.Vertical
+        if ($hint.Height -ne $need) { $hint.Height = $need }
+    }.GetNewClosure())
 
     $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
     $buttons.Dock = 'Top'
@@ -699,30 +919,59 @@ function Show-PSTermSnippetManager {
     $shell.Body.Controls.Add($list)
 
     # One object the handlers share: a closure copies variables, not what they point at.
-    $model = @{ Id = ''; Items = @(Import-PSTermSnippets -Root $State.Root -WarningAction SilentlyContinue) }
+    $model = @{ Id = ''; Items = @(Import-PSTermSnippets -Root $State.Root -WarningAction SilentlyContinue)
+        # What the boxes held when they were last filled or saved.
+        Name = ''; Text = ''; OnBar = $false; Reverting = $false }
     # The list as last read or written: saving keeps what another PC on the folder changed since.
     $model.Base = @($model.Items)
+    $model.Pinned = @((Import-PSTermSettings -Root $State.Root).snippetButtons)
     $refresh = {
         $list.Items.Clear()
         foreach ($s in @($model.Items)) { [void]$list.Items.Add([string]$s.name) }
     }.GetNewClosure()
     & $refresh
 
+    # True when the boxes hold something that leaving them would lose.
+    $dirty = {
+        $nameBox.Text.Trim() -cne $model.Name -or ($textBox.Text -replace "`r`n", "`n") -cne $model.Text -or ($model.Id -and [bool]$onBar.Checked -ne $model.OnBar)
+    }.GetNewClosure()
+    $discard = {
+        if (-not (& $dirty)) { return $true }
+        Confirm-PSTermDiscard -Theme $theme -Owner $shell.Form -Title 'Snippets' -Name $model.Name -What 'snippet'
+    }.GetNewClosure()
+    # What the boxes hold now counts as saved.
+    $keep = {
+        $model.Name = $nameBox.Text.Trim(); $model.Text = ($textBox.Text -replace "`r`n", "`n"); $model.OnBar = [bool]$onBar.Checked
+    }.GetNewClosure()
+
     $list.Add_SelectedIndexChanged({
         $index = $list.SelectedIndex
         $items = @($model.Items)
-        if ($index -lt 0 -or $index -ge $items.Count) { return }
+        if ($model.Reverting -or $index -lt 0 -or $index -ge $items.Count) { return }
+        if ([string]$items[$index].id -ne $model.Id -and -not (& $discard)) {
+            # Back to the entry being edited, with what was typed still there.
+            $model.Reverting = $true
+            $list.ClearSelected()
+            for ($i = 0; $i -lt $items.Count; $i++) { if ([string]$items[$i].id -eq $model.Id) { $list.SelectedIndex = $i } }
+            $model.Reverting = $false
+            return
+        }
         $model.Id = [string]$items[$index].id
         $delete.Enabled = $true
         $nameBox.Text = [string]$items[$index].name
         $textBox.Text = ([string]$items[$index].text) -replace "`r?`n", "`r`n"
+        $onBar.Checked = @($model.Pinned) -contains $model.Id
+        & $keep
     }.GetNewClosure())
 
     $new.Add_Click({
+        if (-not (& $discard)) { return }
         $list.ClearSelected()
         $model.Id = ''
         $delete.Enabled = $false
         $nameBox.Text = ''; $textBox.Text = ''
+        $onBar.Checked = $false
+        & $keep
         $nameBox.Focus() | Out-Null
     }.GetNewClosure())
 
@@ -747,6 +996,14 @@ function Show-PSTermSnippetManager {
         $model.Items = $items
         $model.Base = @($items)
         $model.Id = $id
+        & $keep
+        # The button as ticked, before the list is shown again from what is saved.
+        $pin = [bool]$onBar.Checked
+        if ($pin -ne (@($model.Pinned) -contains $id)) {
+            Set-PSTermSnippetBarSettings -State $State -Id $id -Action $(if ($pin) { 'Pin' } else { 'Unpin' })
+            $model.Pinned = @((Import-PSTermSettings -Root $State.Root).snippetButtons)
+        }
+        else { Update-PSTermSnippetBar -State $State }
         & $refresh
         for ($i = 0; $i -lt $items.Count; $i++) { if ([string]$items[$i].id -eq $id) { $list.SelectedIndex = $i } }
         Set-PSTermStatusMessage -State $State -Message "Saved snippet '$name'."
@@ -764,13 +1021,28 @@ function Show-PSTermSnippetManager {
         }
         $model.Items = $items
         $model.Base = @($items)
+        if (@($model.Pinned) -contains $model.Id) {
+            Set-PSTermSnippetBarSettings -State $State -Id $model.Id -Action Unpin
+            $model.Pinned = @((Import-PSTermSettings -Root $State.Root).snippetButtons)
+        }
         $model.Id = ''
         $delete.Enabled = $false
         $nameBox.Text = ''; $textBox.Text = ''
+        $onBar.Checked = $false
+        & $keep
         & $refresh
     }.GetNewClosure())
 
+    # Enter saves (in the commands box it starts a new line); it must not close the window over what was typed.
+    $shell.Form.AcceptButton = $save
+    $shell.Form.Add_FormClosing({ param($sender, $e) if (-not (& $discard)) { $e.Cancel = $true } }.GetNewClosure())
+    $list.TabIndex = 0; $right.TabIndex = 1; $hint.TabIndex = 2; $buttons.TabIndex = 3
+    $shell.Form.Add_Shown({ if ($list.Items.Count) { $list.Focus() | Out-Null } else { $nameBox.Focus() | Out-Null } }.GetNewClosure())
+
+    for ($i = 0; $i -lt @($model.Items).Count; $i++) { if ($SelectId -and [string]@($model.Items)[$i].id -eq $SelectId) { $list.SelectedIndex = $i } }
+
     [void](Show-PSTermDialogShell -Shell $shell -State $State)
+    Update-PSTermSnippetBar -State $State
 }
 
 # =============================================================================
@@ -800,7 +1072,7 @@ function Show-PSTermBroadcastDialog {
     #>
     param([Parameter(Mandatory)]$State, [switch]$SkipConfirm)
 
-    $shell = New-PSTermDialogShell -State $State -Title 'Send to several tabs' -Width 640 -Height 500 -OkText 'Close' -NoCancel
+    $shell = New-PSTermDialogShell -State $State -Title 'Broadcast to several tabs' -Width 640 -Height 500 -OkText 'Close' -NoCancel
     $scale = $shell.Scale
     $theme = $State.Theme
     $form = $shell.Form
@@ -810,7 +1082,7 @@ function Show-PSTermBroadcastDialog {
     foreach ($tab in @($State.Tabs)) { $entries += [pscustomobject]@{ Id = [string]$i; Tab = $tab }; $i++ }
 
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = "Tick the tabs that should receive the line. It is typed into each of them and run, exactly as written. A tab that is not connected, or is waiting for a password, is skipped."
+    $hint.Text = "Check the tabs that should receive the line. It is typed into each of them and run, exactly as written. A tab that is not connected, or is waiting for a password, is skipped."
     $hint.Dock = 'Top'; $hint.Height = [int]((New-PSTermFont).Height * 3.4)
     $hint.ForeColor = $theme.TextMuted; $hint.Tag = 'muted'
 
@@ -824,23 +1096,25 @@ function Show-PSTermBroadcastDialog {
         $box.Dock = 'Top'
         $box.Enabled = $live
         $box.Tag = $e.Id
+        # Added from the last tab up so that they stack in order; Tab goes down the list.
+        $box.TabIndex = [int]$e.Id
         $listPanel.Controls.Add($box)
         $checks += $box
     }
     if ($entries.Count -eq 0) {
         $none = New-Object System.Windows.Forms.Label
-        $none.Text = 'There are no open tabs.'; $none.Dock = 'Top'; $none.ForeColor = $theme.TextMuted; $none.Tag = 'muted'
+        $none.Text = 'There are no open tabs.'; $none.AutoSize = $true; $none.Dock = 'Top'; $none.ForeColor = $theme.TextMuted; $none.Tag = 'muted'
         $listPanel.Controls.Add($none)
     }
 
     $pick = New-Object System.Windows.Forms.FlowLayoutPanel
     $pick.Dock = 'Top'; $pick.Height = $shell.RowHeight + [int](8 * $scale)
     $pick.Padding = New-Object System.Windows.Forms.Padding(0, [int](4 * $scale), 0, 0)
-    $all = New-Object System.Windows.Forms.Button; $all.Text = 'Tick all connected'; $all.Width = [int](150 * $scale); $all.Height = $shell.RowHeight
-    $clear = New-Object System.Windows.Forms.Button; $clear.Text = 'Tick none'; $clear.Width = [int](110 * $scale); $clear.Height = $shell.RowHeight
+    $all = New-Object System.Windows.Forms.Button; $all.Text = 'Check all connected'; $all.Width = [int](150 * $scale); $all.Height = $shell.RowHeight
+    $clear = New-Object System.Windows.Forms.Button; $clear.Text = 'Uncheck all'; $clear.Width = [int](110 * $scale); $clear.Height = $shell.RowHeight
     $pick.Controls.AddRange(@($all, $clear))
-    $shell.Tips.SetTip($all, 'Tick every tab that is connected.')
-    $shell.Tips.SetTip($clear, 'Untick every tab.')
+    $shell.Tips.SetTip($all, 'Check every tab that is connected.')
+    $shell.Tips.SetTip($clear, 'Uncheck every tab.')
 
     $inputRow = New-Object System.Windows.Forms.TableLayoutPanel
     $inputRow.Dock = 'Top'; $inputRow.ColumnCount = 2; $inputRow.RowCount = 1
@@ -857,11 +1131,11 @@ function Show-PSTermBroadcastDialog {
     $lineBox.Margin = New-Object System.Windows.Forms.Padding(0, 0, [int](6 * $scale), 0)
     $send.Margin = New-Object System.Windows.Forms.Padding(0)
     $inputRow.Controls.Add($lineBox, 0, 0); $inputRow.Controls.Add($send, 1, 0)
-    $shell.Tips.SetTip($lineBox, 'One line, typed into every ticked tab followed by Enter. Earlier lines are in the list.')
-    $shell.Tips.SetTip($send, 'Send the line to the ticked tabs (Enter).')
+    $shell.Tips.SetTip($lineBox, 'One line, typed into every checked tab followed by Enter. Earlier lines are in the list.')
+    $shell.Tips.SetTip($send, 'Send the line to the checked tabs (Enter).')
 
     $result = New-Object System.Windows.Forms.Label
-    $result.Dock = 'Top'; $result.Height = [int]((New-PSTermFont).Height * 3.2)
+    $result.Dock = 'Top'; $result.Height = [int]((New-PSTermFont).Height * 1.6)
     $result.Padding = New-Object System.Windows.Forms.Padding(0, [int](6 * $scale), 0, 0)
     $result.ForeColor = $theme.TextMuted; $result.Tag = 'muted'; $result.Text = ''
 
@@ -870,7 +1144,26 @@ function Show-PSTermBroadcastDialog {
     $shell.Body.Controls.Add($pick)
     $shell.Body.Controls.Add($listPanel)
     $shell.Body.Controls.Add($hint)
+
+    # The window is as tall as what is in it: the hint as it wraps, one row for each tab (a long list
+    # scrolls) and one line for what was sent, which grows when the report is longer.
+    $inside = $form.ClientSize.Width - $shell.Body.Padding.Horizontal
+    $hint.Height = (Get-PSTermTextHeight -Text $hint.Text -Font $form.Font -Width ($inside - [int](8 * $scale))) + [int](8 * $scale)
+    $rows = 0
+    foreach ($row in $listPanel.Controls) { $rows += $row.GetPreferredSize([System.Drawing.Size]::Empty).Height }
+    $listPanel.Height = [Math]::Min([int](200 * $scale), $rows + [int](4 * $scale))
+    $result.Add_TextChanged({
+        $needed = (Get-PSTermTextHeight -Text $result.Text -Font $result.Font -Width $result.Width) + $result.Padding.Vertical
+        if ($needed -le $result.Height) { return }
+        $form.ClientSize = New-Object System.Drawing.Size($form.ClientSize.Width, ($form.ClientSize.Height + $needed - $result.Height))
+        $result.Height = $needed
+    }.GetNewClosure())
     $form.AcceptButton = $send
+    $listPanel.TabIndex = 0; $pick.TabIndex = 1; $inputRow.TabIndex = 2; $result.TabIndex = 3; $hint.TabIndex = 4
+    $form.Add_Shown({
+        $first = $checks | Where-Object { $_.Enabled } | Sort-Object TabIndex | Select-Object -First 1
+        if ($first) { $first.Focus() | Out-Null } else { $lineBox.Focus() | Out-Null }
+    }.GetNewClosure())
 
     # The handlers share one object: a closure copies variables, not what they point at.
     $ui = @{ Confirmed = '' }
@@ -884,7 +1177,7 @@ function Show-PSTermBroadcastDialog {
         if ($problem) { $result.ForeColor = $theme.Warning; $result.Tag = ''; $result.Text = $problem; return }
 
         $selected = @($checks | Where-Object { $_.Checked } | ForEach-Object { [string]$_.Tag })
-        if ($selected.Count -eq 0) { $result.ForeColor = $theme.Warning; $result.Tag = ''; $result.Text = 'Tick at least one tab first.'; return }
+        if ($selected.Count -eq 0) { $result.ForeColor = $theme.Warning; $result.Tag = ''; $result.Text = 'Check at least one tab first.'; return }
 
         $info = @($entries | ForEach-Object {
             [pscustomobject]@{
@@ -901,7 +1194,7 @@ function Show-PSTermBroadcastDialog {
         $warning = Get-PSTermPasteWarning -Text $line
         if (-not $SkipConfirm -and ($warning -or $ui.Confirmed -ne $key)) {
             $names = (@($plan.Send | ForEach-Object { $_.Name }) -join ', ')
-            $answer = Show-PSTermMessage -Theme $theme -Owner $form -Title 'Send to several tabs' -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
+            $answer = Show-PSTermMessage -Theme $theme -Owner $form -Title 'Broadcast to several tabs' -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
                 -Message ("Type this into $(@($plan.Send).Count) tab$(if (@($plan.Send).Count -ne 1) { 's' }) and run it?`r`n`r`n  $line`r`n`r`n$names" + $(if ($warning) { "`r`n`r`n$warning" } else { '' }))
             if ($answer -ne 'Yes') { return }
             $ui.Confirmed = $key
@@ -922,7 +1215,7 @@ function Show-PSTermBroadcastDialog {
     }.GetNewClosure())
 
     $form.Add_Shown({ $lineBox.Focus() | Out-Null }.GetNewClosure())
-    [void](Show-PSTermDialogShell -Shell $shell -State $State)
+    [void](Show-PSTermDialogShell -Shell $shell -State $State -Fit)
 }
 
 # =============================================================================
@@ -1026,7 +1319,7 @@ function Invoke-PSTermImportCsv {
     Update-PSTermTree -State $State
     foreach ($p in $csvState.Profiles) { if ($p.autoName) { Register-PSTermAutoName -State $State -Profile $p } }
     $skipped = @($csvState.Profiles).Count - $added
-    Set-PSTermStatusMessage -State $State -Message "Imported $added connection(s) from $(Split-Path -Leaf $Path)$(if ($skipped -gt 0) { "; $skipped already existed" })."
+    Set-PSTermStatusMessage -State $State -Message "Imported $(Format-PSTermCount $added 'connection') from $(Split-Path -Leaf $Path)$(if ($skipped -gt 0) { "; $skipped already existed" })."
 }
 
 function Select-PSTermImportFolder {
@@ -1048,13 +1341,13 @@ function Select-PSTermImportFolder {
         -Tip 'The folder the imported connections go into: one that exists, or a new name to create it. (top level): not in a folder. New connections take that folder''s default settings.'
     $keep = $null
     if ($subfolders.Count) {
-        $keep = Add-PSTermField $grid '' (New-PSTermCheckField "Keep the $($subfolders.Count) subfolder(s) from $Source" $true) $theme -Tips $shell.Tips `
+        $keep = Add-PSTermField $grid '' (New-PSTermCheckField "Keep the $(Format-PSTermCount $subfolders.Count 'subfolder') from $Source" $true) $theme -Tips $shell.Tips `
             -Tip 'On: the folders of the source are made inside the chosen folder. Off: every connection goes straight into the chosen folder.'
     }
     $hint = New-Object System.Windows.Forms.Label
     $hint.Dock = 'Fill'
     $hint.ForeColor = $theme.TextMuted; $hint.Tag = 'muted'
-    $hint.Text = "$($profiles.Count) connection(s) found. Ones that are already in that folder under the same name are left as they are."
+    $hint.Text = "$(Format-PSTermCount $profiles.Count 'connection') found. Ones that are already in that folder under the same name are left as they are."
     $shell.Body.Controls.Add($hint)
     $shell.Body.Controls.Add($grid)
     if ((Show-PSTermDialogShell -Shell $shell -State $State) -ne [System.Windows.Forms.DialogResult]::OK) { return }
@@ -1087,12 +1380,12 @@ function Complete-PSTermInventoryImport {
     }
     $added = Merge-PSTermImported -State $State -Profiles $profiles
     $skipped = $profiles.Count - $added
-    Set-PSTermStatusMessage -State $State -Message "Imported $added connection(s) from $Source$(if ($skipped -gt 0) { "; $skipped already existed" })."
+    Set-PSTermStatusMessage -State $State -Message "Imported $(Format-PSTermCount $added 'connection') from $Source$(if ($skipped -gt 0) { "; $skipped already existed" })."
     if (@($Result.Left).Count -gt 0 -or $Note) {
         $text = ''
         if (@($Result.Left).Count -gt 0) { $text += "Not imported:`r`n" + ((@($Result.Left) | ForEach-Object { "  - $_" }) -join "`r`n") }
         if ($Note) { $text += $(if ($text) { "`r`n`r`n" } else { '' }) + $Note }
-        [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title "Import from $Source" -Level Info -Message "Imported $added connection(s)$(if ($skipped -gt 0) { " ($skipped already existed)" }).`r`n`r`n$text")
+        [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title "Import from $Source" -Level Info -Message "Imported $(Format-PSTermCount $added 'connection')$(if ($skipped -gt 0) { " ($skipped already existed)" }).`r`n`r`n$text")
     }
 }
 
@@ -1131,6 +1424,29 @@ function Invoke-PSTermImportMobaXterm {
     Complete-PSTermInventoryImport -State $State -Source 'MobaXterm' -Result $result -AskFolder 'MobaXterm' -Note 'Passwords were not imported. Only SSH sessions are read.'
 }
 
+function Invoke-PSTermImportMRemoteNG {
+    <#
+    .SYNOPSIS
+        Import an mRemoteNG connection file (confCons.xml), keeping its folders.
+    #>
+    param([Parameter(Mandatory)]$State, [string]$Path = '')
+
+    if (-not $Path) {
+        $picker = New-Object System.Windows.Forms.OpenFileDialog
+        $picker.Title = 'Import from mRemoteNG (confCons.xml or an XML export)'
+        $picker.Filter = 'mRemoteNG connection files (*.xml)|*.xml|All files (*.*)|*.*'
+        $usual = Join-Path $env:APPDATA 'mRemoteNG'
+        if (Test-Path -LiteralPath $usual) { $picker.InitialDirectory = $usual }
+        if ($picker.ShowDialog($State.Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $Path = $picker.FileName
+    }
+    try { $result = Import-PSTermMRemoteNG -Path $Path }
+    catch { [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Import from mRemoteNG' -Level Danger -Message $_.Exception.Message); return }
+    $note = 'Passwords were not imported. Set them again in each connection, or in a folder''s settings.'
+    if ($result.Note) { $note = "$($result.Note)`r`n`r`n$note" }
+    Complete-PSTermInventoryImport -State $State -Source 'mRemoteNG' -Result $result -AskFolder 'mRemoteNG' -Note $note
+}
+
 function Invoke-PSTermImportNetBox {
     <#
     .SYNOPSIS
@@ -1164,7 +1480,7 @@ function Invoke-PSTermImportNetBox {
         $queryBox = Add-PSTermField $grid 'Filter' (New-PSTermTextField $values.Query) $theme -Tip 'Optional, as NetBox writes it in a URL: site=ams1&role=switch&status=active. Empty reads every device.' -Tips $tips
         $groupBox = Add-PSTermField $grid 'Subfolders by' (New-PSTermComboField -Items @($groups.Keys) -Value (@($groups.Keys | Where-Object { $groups[$_] -eq $values.Group })[0])) $theme -Tip 'Sort the devices into a folder per site, per role, or per site and then role.' -Tips $tips
         $folderBox = Add-PSTermField $grid 'Into folder' (New-PSTermComboField -Items (Get-PSTermAllFolderPaths -Store $State.Store) -Value $values.Folder -Editable) $theme -Tip 'The folder the devices go into. A new name creates it.' -Tips $tips
-        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember the address and token (encrypted)' $remembered) $theme -Tip 'Keeps them in the same encrypted store as passwords, so the next import needs only a click. Untick to forget them.' -Tips $tips
+        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember the address and token (encrypted)' $remembered) $theme -Tip 'Keeps them in the same encrypted store as passwords, so the next import needs only a click. Uncheck to forget them.' -Tips $tips
 
         $hint = New-Object System.Windows.Forms.Label
         $hint.Dock = 'Fill'
@@ -1209,7 +1525,7 @@ function Invoke-PSTermImportNetBox {
         }
 
         $result = ConvertFrom-PSTermNetBoxDevices -Devices $devices -BaseFolder $values.Folder -GroupBy $values.Group
-        Complete-PSTermInventoryImport -State $State -Source 'NetBox' -Result $result -Note "NetBox sent $($devices.Count) device(s)."
+        Complete-PSTermInventoryImport -State $State -Source 'NetBox' -Result $result -Note "NetBox sent $(Format-PSTermCount $devices.Count 'device')."
         return
     }
 }
@@ -1245,7 +1561,7 @@ function Show-PSTermBackupCompare {
 
     $grid = New-PSTermFieldGrid
     $grid.Dock = 'Top'
-    [void](Add-PSTermField $grid 'Backups in' $folderPanel $theme -Tip 'The folder the copies are in: a sub-folder per device. The Config backup plugin writes them (by default to PSTerm Backups in your Documents folder).' -Tips $tips)
+    [void](Add-PSTermField $grid 'Backups in' $folderPanel $theme -Tip 'The folder the copies are in: a subfolder per device. The Config backup plugin writes them (by default to PSTerm Backups in your Documents folder).' -Tips $tips)
     $deviceBox = Add-PSTermField $grid 'Device' (New-PSTermComboField -Items @() -Value '') $theme -Tip 'The device whose saved copies to compare.' -Tips $tips
     $oldBox = Add-PSTermField $grid 'Older copy' (New-PSTermComboField -Items @() -Value '') $theme -Tip 'The copy to compare from.' -Tips $tips
     $newBox = Add-PSTermField $grid 'Newer copy' (New-PSTermComboField -Items @() -Value '') $theme -Tip 'The copy to compare to. Lines only in this one are added (+), lines only in the older one are removed (-).' -Tips $tips
@@ -1282,7 +1598,7 @@ function Show-PSTermBackupCompare {
         try {
             $r = Compare-PSTermBackupCopy -OldPath $old -NewPath $new
             $view.Text = $(if ($r.DiffText) { $r.DiffText } else { 'No differences.' })
-            $summary.Text = $(if ($r.Added + $r.Removed -eq 0) { 'The two copies are the same (clock stamps and byte counts are ignored).' } else { "$($r.Added) line(s) added, $($r.Removed) removed, in $($r.Blocks) block(s)." })
+            $summary.Text = $(if ($r.Added + $r.Removed -eq 0) { 'The two copies are the same (clock stamps and byte counts are ignored).' } else { "$(Format-PSTermCount $r.Added 'line') added, $($r.Removed) removed, in $(Format-PSTermCount $r.Blocks 'block')." })
         }
         catch { $view.Text = ''; $summary.Text = $_.Exception.Message }
     }.GetNewClosure()
@@ -1316,7 +1632,7 @@ function Show-PSTermBackupCompare {
     $folderBox.Add_Leave({ & $loadDevices }.GetNewClosure())
     $folderBox.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; & $loadDevices } }.GetNewClosure())
     $browse.Add_Click({
-        $path = Select-PSTermFolder -Owner $shell.Form -Title 'The folder with the saved configurations (a sub-folder per device)' -Current $folderBox.Text.Trim()
+        $path = Select-PSTermFolder -Owner $shell.Form -Title 'The folder with the saved configurations (a subfolder per device)' -Current $folderBox.Text.Trim()
         if ($path) { $folderBox.Text = $path; & $loadDevices }
     }.GetNewClosure())
     $copy.Add_Click({ if ($view.Text) { try { [System.Windows.Forms.Clipboard]::SetText($view.Text) } catch { } } }.GetNewClosure())
@@ -1372,7 +1688,7 @@ function Invoke-PSTermExportSessions {
 
     try {
         $count = Export-PSTermSessions -Store $State.Store -Path $picker.FileName -Profiles $profiles -FolderPaths $folders
-        Set-PSTermStatusMessage -State $State -Message "Exported $count connection(s) to $($picker.FileName). Passwords are not included."
+        Set-PSTermStatusMessage -State $State -Message "Exported $(Format-PSTermCount $count 'connection') to $($picker.FileName). Passwords are not included."
     }
     catch {
         [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Export' -Level Danger -Message "The file could not be written.`r`n`r`n$($_.Exception.Message)")
@@ -1411,7 +1727,7 @@ function Invoke-PSTermImportSessions {
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
     Update-PSTermTree -State $State
     $skipped = @($imported.Profiles).Count - $added
-    Set-PSTermStatusMessage -State $State -Message "Imported $added connection(s)$(if ($skipped -gt 0) { "; $skipped already existed and were skipped" }). Passwords are not part of a session file, so set them again if needed."
+    Set-PSTermStatusMessage -State $State -Message "Imported $(Format-PSTermCount $added 'connection')$(if ($skipped -gt 0) { "; $skipped already existed and $(if ($skipped -eq 1) { 'was' } else { 'were' }) skipped" }). Passwords are not part of a session file, so set them again if needed."
     if (@($imported.Left).Count -gt 0) {
         [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Import' -Level Warning -Message (
             "Some settings in the file were not taken over, because they run commands, reach files or use stored passwords on this computer:`r`n`r`n" +
@@ -1444,7 +1760,7 @@ function Show-PSTermBulkEdit {
     $shell.Ok.Width = [int](110 * $scale)
 
     $intro = New-Object System.Windows.Forms.Label
-    $intro.Text = "Tick what to change. Only the ticked settings are written to the $($profiles.Count) connection$(if ($profiles.Count -ne 1) { 's' }); every other setting stays as it is. A setting that does not fit a connection (a port on a serial line) leaves that one alone."
+    $intro.Text = "Check what to change. Only the checked settings are written to the $($profiles.Count) connection$(if ($profiles.Count -ne 1) { 's' }); every other setting stays as it is. A setting that does not fit a connection (a port on a serial line) leaves that one alone."
     $intro.Dock = 'Top'
     $intro.AutoSize = $false
     $intro.Height = [int]((New-PSTermFont).Height * 3.6)
@@ -1491,7 +1807,7 @@ function Show-PSTermBulkEdit {
                 $items = @('(default: Cisco IOS / IOS XE)'); $map = @{ '(default: Cisco IOS / IOS XE)' = '' }
                 foreach ($d in $drivers) { $items += [string]$d.Description; $map[[string]$d.Description] = [string]$d.Name }
             }
-            'mark' { $items = @('(none)', 'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple', 'Grey'); $map = @{ '(none)' = '' } }
+            'mark' { $items = @('(none)', 'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple', 'Gray'); $map = @{ '(none)' = ''; 'Gray' = 'Grey' } }
             'scheme' { $items = @('(default)') + @(Get-PSTermTerminalSchemeNames); $map = @{ '(default)' = '' } }
             'logging' { $items = @('On', 'Off', 'Like the folder'); $map = @{ 'Like the folder' = 'Folder' } }
         }
@@ -1520,7 +1836,7 @@ function Show-PSTermBulkEdit {
         $grid.Controls.Add($control, 1, $row)
         $hint = $(if ($same -or $fits.Count -eq 0) { '' } else { ' They differ now.' })
         $shell.Tips.SetTip($control, "Sets '$caption' on every connection it fits.$hint")
-        $shell.Tips.SetTip($tick, "Tick to change '$caption' on all of them.$hint")
+        $shell.Tips.SetTip($tick, "Check to change '$caption' on all of them.$hint")
         $rows.Add([pscustomobject]@{ Key = $key; Caption = $caption; Tick = $tick; Control = $control; Map = $map })
     }
     $grid.ResumeLayout($true)
@@ -1553,7 +1869,7 @@ function Show-PSTermBulkEdit {
 
     $changes = @{}
     foreach ($row in $rows) { if ($row.Tick.Checked) { $changes[$row.Key] = (& $read $row) } }
-    if ($changes.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Nothing was ticked, so nothing was changed.'; return $false }
+    if ($changes.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Nothing was checked, so nothing was changed.'; return $false }
 
     $count = Set-PSTermProfilesBulk -Store $State.Store -Ids $Ids -Changes $changes
     Save-PSTermProfiles -Root $State.Root -Store $State.Store
@@ -1643,7 +1959,7 @@ function Show-PSTermMasterPassword {
             $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title $title -Buttons YesNo -Level Warning -Message "Remove the master password and every password saved under it?`r`n`r`nThey cannot be brought back, for this PC and for every other one that uses this profile folder. Connections, folders and credentials stay; their passwords have to be typed in again."
             if ($answer -ne 'Yes') { return }
             $count = Remove-PSTermVault -Root $State.Root
-            $done.Message = "Master password removed, together with $count saved password(s)."
+            $done.Message = "Master password removed, together with $(Format-PSTermCount $count 'saved password')."
             $shell.Form.DialogResult = 'Cancel'
         }.GetNewClosure())
     }
@@ -1673,7 +1989,7 @@ function Show-PSTermMasterPassword {
                     $result = Enable-PSTermVault -Root $State.Root -Password $password
                     $done.Message = if ($mode -eq 'None') { 'Master password set.' } else { 'Master password changed.' }
                     if ($result.Unreadable) {
-                        $done.Warning = "$($result.Unreadable) saved password(s) cannot be read on this PC, so they are not covered yet.`r`n`r`nStart PSTerm on the PC that saved them and enter the master password there, or type them in again."
+                        $done.Warning = "$(Format-PSTermCount $result.Unreadable 'saved password') cannot be read on this PC and $(if ($result.Unreadable -eq 1) { 'is' } else { 'are' }) not covered yet.`r`n`r`nStart PSTerm on the PC that saved $(if ($result.Unreadable -eq 1) { 'it' } else { 'them' }) and enter the master password there, or type $(if ($result.Unreadable -eq 1) { 'it' } else { 'them' }) in again."
                     }
                 }
             }
@@ -1756,6 +2072,7 @@ function Switch-PSTermProfileFolder {
     Apply-PSTermTheme -State $State
     Update-PSTermTree -State $State
     Update-PSTermHighlights -State $State
+    Update-PSTermSnippetBar -State $State
     Update-PSTermStatus -State $State
     Set-PSTermStatusMessage -State $State -Message "Profile$(if ($State.ProfileName) { " '$($State.ProfileName)'" }): $new"
 }
@@ -1797,9 +2114,9 @@ function Show-PSTermColorPicker {
     .OUTPUTS
         '#RRGGBB', '' for "none of my own", or $null when cancelled.
     #>
-    param([Parameter(Mandatory)]$State, $Owner, [string]$Title = 'Colour', [AllowEmptyString()][string]$Value = '')
+    param([Parameter(Mandatory)]$State, $Owner, [string]$Title = 'Color', [AllowEmptyString()][string]$Value = '')
 
-    $shell = New-PSTermDialogShell -State $State -Title $Title -Width 460 -Height 440 -OkText 'Use it'
+    $shell = New-PSTermDialogShell -State $State -Title $Title -Width 460 -Height 440 -OkText 'OK'
     $scale = $shell.Scale
     $theme = $State.Theme
 
@@ -1817,18 +2134,18 @@ function Show-PSTermColorPicker {
     $wheel = New-Object PSTerm.Render.ColorWheel
     $wheel.Dock = 'Left'
     $wheel.Width = [int](236 * $scale)
-    $wheel.AccessibleName = 'Colour wheel and brightness'
-    $shell.Tips.SetTip($wheel, 'Click or drag in the wheel for the colour, and on the bar beside it for how bright it is. Keys: the arrows, Page Up and Page Down.')
+    $wheel.AccessibleName = 'Color wheel and brightness'
+    $shell.Tips.SetTip($wheel, 'Click or drag in the wheel for the color, and on the bar beside it for how bright it is. Keys: the arrows, Page Up and Page Down.')
 
     $side = New-Object PSTerm.Render.ThemedPanel
     $side.Dock = 'Fill'
 
     $box = New-PSTermTextField $Value
-    $box.AccessibleName = 'Colour as #RRGGBB'
+    $box.AccessibleName = 'Color as #RRGGBB'
     $fields = New-PSTermFieldGrid
     $fields.Dock = 'Top'
     $fields.Padding = New-Object System.Windows.Forms.Padding(0)
-    [void](Add-PSTermField $fields '#RRGGBB' $box $theme -Tips $shell.Tips -Tip 'The colour as red, green and blue in hexadecimal, for example #1E2A3C. Empty: no colour of your own.')
+    [void](Add-PSTermField $fields '#RRGGBB' $box $theme -Tips $shell.Tips -Tip 'The color as red, green and blue in hexadecimal, for example #1E2A3C. Empty: no color of your own.')
     $channels = @(foreach ($name in 'Red', 'Green', 'Blue') {
         $channel = New-PSTermTextField ''
         [void](Add-PSTermField $fields $name $channel $theme -Tips $shell.Tips -Tip "How much $($name.ToLowerInvariant()), 0 to 255.")
@@ -1845,10 +2162,10 @@ function Show-PSTermColorPicker {
     $was = New-Object System.Windows.Forms.Label
     $now = New-Object System.Windows.Forms.Label
     foreach ($label in $was, $now) { $label.Dock = 'Fill'; $label.Margin = New-Object System.Windows.Forms.Padding(0); $label.TextAlign = 'MiddleCenter'; $label.AutoSize = $false }
-    $was.AccessibleName = 'Colour before'; $now.AccessibleName = 'New colour'
+    $was.AccessibleName = 'Color before'; $now.AccessibleName = 'New color'
     $compare.Controls.Add($was, 0, 0); $compare.Controls.Add($now, 1, 0)
-    $shell.Tips.SetTip($was, 'The colour as it was. Click to go back to it.')
-    $shell.Tips.SetTip($now, 'The colour you are picking.')
+    $shell.Tips.SetTip($was, 'The color as it was. Click to go back to it.')
+    $shell.Tips.SetTip($now, 'The color you are picking.')
     $was.Add_Click({ $box.Text = $Value }.GetNewClosure())
 
     $side.Controls.Add($fields)
@@ -1881,7 +2198,7 @@ function Show-PSTermColorPicker {
         if ($sender.DialogResult -eq 'OK' -and $box.Text.Trim() -and -not (Test-PSTermColorText -Text $box.Text)) {
             $e.Cancel = $true
             $sender.DialogResult = 'None'
-            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title $Title -Level Warning -Message 'Write the colour as #RRGGBB, for example #1E2A3C.')
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title $Title -Level Warning -Message 'Write the color as #RRGGBB, for example #1E2A3C.')
         }
     }.GetNewClosure())
 
@@ -1932,6 +2249,9 @@ function Show-PSTermColorPicker {
     $wheel.Add_Picked({ $box.Text = [PSTerm.Render.TerminalPalette]::ColorToHex($wheel.Color) }.GetNewClosure())
     & $paint $was $Value
     & $follow
+
+    # The keyboard starts where a colour can be typed, not on the wheel.
+    $shell.Form.Add_Shown({ $box.Focus() | Out-Null; $box.SelectAll() }.GetNewClosure())
 
     try {
         $parent = if ($Owner) { $Owner } else { $State.Form }
@@ -1984,6 +2304,7 @@ function Show-PSTermSettings {
         $probe = New-PSTermTextField
         $probe.Font = $shell.Form.Font
         $button.Height = $probe.PreferredHeight    # as tall as the fields above it
+        $button.Tag = 'slim'                       # so the outline is painted and the text keeps its room
         $probe.Dispose()
         $button.Width = [int](170 * $scale)
         $button.AccessibleName = $Caption
@@ -2005,7 +2326,7 @@ function Show-PSTermSettings {
         -Tip 'Added to short host names (sw1 becomes sw1.corp.example) when connecting and when checking names in DNS, for connections and folders that set no domain of their own. Empty: Windows'' own DNS search list.'
     $reopen = Add-PSTermField $general '' (New-PSTermCheckField 'Open the sessions again that were open when PSTerm closed' ([bool]$settings.reopenSessions)) $theme -Tips $shell.Tips `
         -Tip 'PSTerm remembers which tabs were open when you close it, and connects them again at the next start. Passwords are not kept with them.'
-    $updates = Add-PSTermField $general '' (New-PSTermCheckField 'Check for a new version once a day' ([bool]$settings.checkForUpdates)) $theme -Tips $shell.Tips `
+    $updates = Add-PSTermField $general '' (New-PSTermCheckField 'Check for updates once a day' ([bool]$settings.checkForUpdates)) $theme -Tips $shell.Tips `
         -Tip 'Asks GitHub whether there is a newer release of PSTerm and shows an Update button beside Menu when there is. Nothing but the question is sent. Menu > Check for updates asks at any time.'
 
     & $addHeading $general 'Your files'
@@ -2035,7 +2356,7 @@ function Show-PSTermSettings {
     # ---- terminal --------------------------------------------------------------------
     $terminal = New-PSTermFieldGrid
     $highlight = Add-PSTermField $terminal '' (New-PSTermCheckField 'Highlight keywords (down, errors, warnings, ...)' ([bool]$settings.highlightKeywords)) $theme -Tips $shell.Tips `
-        -Tip 'Paints words such as down, err-disabled, % Invalid input and non-zero error counters in colour as they are drawn. The text itself is not changed, so copying and logs are the same. Your own rules go in Profiles\highlights.json (see the README).'
+        -Tip 'Paints words such as down, err-disabled, % Invalid input and non-zero error counters in color as they are drawn. The text itself is not changed, so copying and logs are the same. Your own rules go in Profiles\highlights.json (see the README).'
     $paste = Add-PSTermField $terminal '' (New-PSTermCheckField 'Ask before pasting several lines' ([bool]$settings.confirmMultilinePaste)) $theme -Tips $shell.Tips `
         -Tip 'A pasted line break is an Enter keypress, so every line runs at once. This gives you the chance to say no.'
     $pace = Add-PSTermField $terminal 'Paced paste' (New-PSTermComboField -Items @('Auto', 'Off', 'Serial', 'All') -Value ([string]$settings.pacePaste)) $theme -Tips $shell.Tips `
@@ -2052,14 +2373,16 @@ function Show-PSTermSettings {
         Paste        = 'Paste'
         Menu         = 'Show a menu'
     }
-    $rightClick = Add-PSTermField $terminal 'Right click' (New-PSTermComboField -Items @($clickChoices.Values) -Value $(if ($clickChoices.Contains([string]$settings.rightClick)) { $clickChoices[[string]$settings.rightClick] } else { $clickChoices.CopyOrPaste })) $theme -Tips $shell.Tips `
-        -Tip 'Copy the selection, or paste: as in Windows Terminal - with text selected a right click copies it, without, it pastes. Copy the selection and paste it in: as in PuTTY or SecureCRT, the selected text is typed straight into the terminal. Paste: always paste. Show a menu: Copy, Paste, Select all, Find and more.'
+    $rightClick = Add-PSTermField $terminal 'Right-click' (New-PSTermComboField -Items @($clickChoices.Values) -Value $(if ($clickChoices.Contains([string]$settings.rightClick)) { $clickChoices[[string]$settings.rightClick] } else { $clickChoices.CopyOrPaste })) $theme -Tips $shell.Tips `
+        -Tip 'Copy the selection, or paste: as in Windows Terminal - with text selected a right-click copies it, without, it pastes. Copy the selection and paste it in: as in PuTTY or SecureCRT, the selected text is typed straight into the terminal. Paste: always paste. Show a menu: Copy, Paste, Select all, Find and more.'
     $copySelect = Add-PSTermField $terminal '' (New-PSTermCheckField 'Copy text as soon as it is selected' ([bool]$settings.copyOnSelect)) $theme -Tips $shell.Tips `
         -Tip 'Puts the selected text on the clipboard when you let go of the mouse button, without Ctrl+C.'
     $readable = Add-PSTermField $terminal '' (New-PSTermCheckField 'Keep text readable on the background' ((-not $settings.PSObject.Properties['keepReadable']) -or [bool]$settings.keepReadable)) $theme -Tips $shell.Tips `
-        -Tip 'A device can send text in a colour that is almost the background, black on a dark terminal for example, so lines seem to be missing until you select them. With this on, such text is lightened or darkened until it can be read. Colours that already read well are not touched.'
+        -Tip 'A device can send text in a color that is almost the background, black on a dark terminal for example, so lines seem to be missing until you select them. With this on, such text is lightened or darkened until it can be read. Colors that already read well are not touched.'
     $lineTimes = Add-PSTermField $terminal '' (New-PSTermCheckField 'Show when each line arrived' ([bool]$settings.showLineTimes)) $theme -Tips $shell.Tips `
         -Tip 'The time at the right end of a line, where the line leaves room, once for each second of output.'
+    $announce = Add-PSTermField $terminal '' (New-PSTermCheckField 'Announce new output to screen readers' ([bool]($settings.PSObject.Properties['announceOutput'] -and $settings.announceOutput))) $theme -Tips $shell.Tips `
+        -Tip 'For Narrator, NVDA and the like: new output of the terminal you are typing in is read out, at most once a second. Password prompts are never announced.'
     $widthChoices = @('Fit the window', '80', '132', '160', '200', '250')
     $columns = Add-PSTermField $terminal 'Width (columns)' (New-PSTermComboField -Items $widthChoices -Value $(if ((ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) -gt 0) { [string](ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) } else { 'Fit the window' }) -Editable) $theme -Tips $shell.Tips `
         -Tip 'How many columns the device is told the terminal has, for connections and folders that set none. Fit the window: as many as fit, changing with the window. A number (20 to 500) keeps long lines from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways.'
@@ -2073,7 +2396,7 @@ function Show-PSTermSettings {
         $row.Tag.AccessibleName = $Label
         $rows[$Key] = $row
         $box = $row.Tag
-        $shell.Tips.SetTip($row.Controls[1], 'Choose the colour.')
+        $shell.Tips.SetTip($row.Controls[1], 'Choose the color.')
         # A closure keeps only the variables of this block, so the ones of the function are taken in.
         $ownerState = $State
         $ownerForm = $shell.Form
@@ -2083,29 +2406,29 @@ function Show-PSTermSettings {
         }.GetNewClosure())
     }
 
-    & $addHeading $terminal 'Colours (unless a folder or connection sets its own)'
-    $scheme = Add-PSTermField $terminal 'Colour scheme' (New-PSTermComboField -Items (@('(default)') + @(Get-PSTermTerminalSchemeNames)) -Value $(if ($settings.terminalScheme) { [string]$settings.terminalScheme } else { '(default)' })) $theme -Tips $shell.Tips `
+    & $addHeading $terminal 'Colors (unless a folder or connection sets its own)'
+    $scheme = Add-PSTermField $terminal 'Color scheme' (New-PSTermComboField -Items (@('(default)') + @(Get-PSTermTerminalSchemeNames)) -Value $(if ($settings.terminalScheme) { [string]$settings.terminalScheme } else { '(default)' })) $theme -Tips $shell.Tips `
         -Tip 'For connections that pick none, and whose folders pick none. (default): Dark.'
-    & $addColour $terminal 'terminalForeground' 'Text colour' ([string]$settings.terminalForeground) 'Empty: the scheme''s.'
-    & $addColour $terminal 'terminalBackground' 'Background colour' ([string]$settings.terminalBackground) 'Empty: the scheme''s.'
-    & $addColour $terminal 'terminalCursor' 'Cursor colour' ([string]$settings.terminalCursor) 'Empty: the scheme''s.'
+    & $addColour $terminal 'terminalForeground' 'Text color' ([string]$settings.terminalForeground) 'Empty: the scheme''s.'
+    & $addColour $terminal 'terminalBackground' 'Background color' ([string]$settings.terminalBackground) 'Empty: the scheme''s.'
+    & $addColour $terminal 'terminalCursor' 'Cursor color' ([string]$settings.terminalCursor) 'Empty: the scheme''s.'
     $terminalPreview = New-PSTermTerminalPreview -Font (New-PSTermMonospaceFont -Family ([string]$settings.fontFamily) -Size ([float]$settings.fontSize)) -Scale $scale
-    [void](Add-PSTermField $terminal 'Preview' $terminalPreview $theme -Tips $shell.Tips -Tip 'How a terminal looks with these colours, with the cursor on the last line.')
+    [void](Add-PSTermField $terminal 'Preview' $terminalPreview $theme -Tips $shell.Tips -Tip 'How a terminal looks with these colors, with the cursor on the last line.')
 
     # ---- window ----------------------------------------------------------------------
     $window = New-PSTermFieldGrid
     $themeBox = Add-PSTermField $window 'Theme' (New-PSTermComboField -Items @('Dark', 'Light') -Value ([string]$settings.theme)) $theme -Tips $shell.Tips `
-        -Tip 'The theme PSTerm uses. Each has colours of its own, edited below.'
+        -Tip 'The theme PSTerm uses. Each has colors of its own, edited below.'
     # Both themes' own colours are held here while the window is open; the four boxes show one of them.
     $own = @{}
     foreach ($mode in 'Dark', 'Light') { foreach ($part in 'Background', 'Surface', 'Text', 'Accent') { $own["ui$mode$part"] = [string]$settings."ui$mode$part" } }
     $shown = @{ Mode = [string]$themeBox.SelectedItem; Loading = $false }
     & $addColour $window 'Background' 'Background' $own["ui$($shown.Mode)Background"] 'Behind the panels. Empty: PSTerm''s own.'
-    & $addColour $window 'Surface' 'Panels' $own["ui$($shown.Mode)Surface"] 'The session list, the toolbar and the dialogs. Fields and borders are shaded from this.'
-    & $addColour $window 'Text' 'Text' $own["ui$($shown.Mode)Text"] 'The text of the window. Pick one that stands out against the panel colour.'
+    & $addColour $window 'Surface' 'Panels' $own["ui$($shown.Mode)Surface"] 'The connection list, the toolbar and the dialogs. Fields and borders are shaded from this.'
+    & $addColour $window 'Text' 'Text' $own["ui$($shown.Mode)Text"] 'The text of the window. Pick one that stands out against the panel color.'
     & $addColour $window 'Accent' 'Highlight' $own["ui$($shown.Mode)Accent"] 'The toolbar icons, selections, the active tab and other marks.'
     $windowPreview = New-PSTermWindowPreview -Scale $scale
-    [void](Add-PSTermField $window 'Preview' $windowPreview $theme -Tips $shell.Tips -Tip 'The main window with these colours.')
+    [void](Add-PSTermField $window 'Preview' $windowPreview $theme -Tips $shell.Tips -Tip 'The main window with these colors.')
 
     $showWindow = {
         $look = [pscustomobject]@{}
@@ -2180,9 +2503,9 @@ function Show-PSTermSettings {
     $shell.Body.Controls.Add($pageHost)
 
     $reset = New-Object System.Windows.Forms.Button
-    $reset.Text = 'Reset colours'
+    $reset.Text = 'Reset colors'
     $reset.Width = [int](130 * $scale); $reset.Height = $shell.RowHeight
-    $shell.Tips.SetTip($reset, 'Empty the colour boxes on this page, for PSTerm''s own colours. Applied when you press Save.')
+    $shell.Tips.SetTip($reset, 'Empty the color boxes on this page, for PSTerm''s own colors. Applied when you press Save.')
     $shell.Flow.Controls.Add($reset)
     $reset.Add_Click({
         if ($strip.SelectedIndex -eq 3) {
@@ -2202,8 +2525,8 @@ function Show-PSTermSettings {
         for ($i = 0; $i -lt $pages.Count; $i++) { $pages[$i].Visible = ($i -eq $index) }
         if ($index -ge 0) { $pages[$index].BringToFront() }
         $reset.Visible = ($index -gt 0)
-        $reset.Text = $(if ($index -eq 3) { 'Reset keys' } else { 'Reset colours' })
-        $shell.Tips.SetTip($reset, $(if ($index -eq 3) { 'Put every command back on its own keys and take the keys off the snippets. Applied when you press Save.' } else { 'Empty the colour boxes on this page, for PSTerm''s own colours. Applied when you press Save.' }))
+        $reset.Text = $(if ($index -eq 3) { 'Reset keys' } else { 'Reset colors' })
+        $shell.Tips.SetTip($reset, $(if ($index -eq 3) { 'Put every command back on its own keys and take the keys off the snippets. Applied when you press Save.' } else { 'Empty the color boxes on this page, for PSTerm''s own colors. Applied when you press Save.' }))
     }.GetNewClosure()
     $strip.Add_SelectedChanged({ param($sender, $e) & $showPage $e.Index }.GetNewClosure())
     $strip.SelectedIndex = [array]::IndexOf($pageNames, $Page)
@@ -2240,8 +2563,8 @@ function Show-PSTermSettings {
                 $text = $box.Text.Trim()
                 if (-not $text) { continue }
                 $keys = ConvertFrom-PSTermKeys -Text $text
-                $why = $(if ($keys -eq [System.Windows.Forms.Keys]::None) { 'these keys cannot be read' } else { Test-PSTermKeysAllowed -Keys $keys })
-                if (-not $why -and $taken.ContainsKey([int]$keys)) { $why = "$text is already on $($taken[[int]$keys])" }
+                $why = $(if ($keys -eq [System.Windows.Forms.Keys]::None) { "'$text' is not a key combination PSTerm understands" } else { Test-PSTermKeysAllowed -Keys $keys })
+                if (-not $why -and $taken.ContainsKey([int]$keys)) { $why = "$text is already used by $($taken[[int]$keys])" }
                 if ($why) { $wrong = @(3, "$($box.AccessibleName)", '', "$($box.AccessibleName): $why."); break }
                 $taken[[int]$keys] = [string]$box.AccessibleName
             }
@@ -2258,7 +2581,7 @@ function Show-PSTermSettings {
             $sender.DialogResult = 'None'
             $strip.SelectedIndex = $wrong[0]
             if ($wrong[2]) { $themeBox.SelectedItem = $wrong[2] }
-            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Settings' -Level Warning -Message "$($wrong[1]): write the colour as #RRGGBB, for example #1E2A3C, or leave it empty.")
+            [void](Show-PSTermMessage -Theme $theme -Owner $sender -Title 'Settings' -Level Warning -Message "$($wrong[1]): write the color as #RRGGBB, for example #1E2A3C, or leave it empty.")
             return
         }
         $chosen.Theme = $(if ([string]$themeBox.SelectedItem -eq 'Light') { 'Light' } else { 'Dark' })
@@ -2298,6 +2621,7 @@ function Show-PSTermSettings {
     $settings.copyOnSelect = $copySelect.Checked
     $settings.keepReadable = $readable.Checked
     $settings.showLineTimes = $lineTimes.Checked
+    $settings.announceOutput = $announce.Checked
     $settings.terminalColumns = $chosen.Columns
     if (-not $reopen.Checked) { $settings.lastSessions = @() }
     if (-not $updates.Checked) { Show-PSTermUpdateNotice -State $State }
@@ -2317,7 +2641,8 @@ function Show-PSTermSettings {
     Update-PSTermHighlights -State $State
     Update-PSTermTerminalOptions -State $State
     if ($State.PSObject.Properties['KeyMap']) { $State.KeyMap = $null }
-    Set-PSTermStatusMessage -State $State -Message 'Settings saved. The serial port setting applies the next time PSTerm starts.'
+    $restart = [bool]$settings.detectSerialPorts -ne [bool]$opened.detectSerialPorts -or [int]$settings.detectedPortBaud -ne [int]$opened.detectedPortBaud
+    Set-PSTermStatusMessage -State $State -Message "Settings saved.$(if ($restart) { ' The serial port setting applies the next time PSTerm starts.' })"
 
     # Last, because it reads everything again from the folder it moves to.
     Set-PSTermNewProfileFolder -State $State -Folder $folderBox.Text

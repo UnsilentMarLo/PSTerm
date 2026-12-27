@@ -130,6 +130,7 @@ public sealed class TerminalTab
     {
         if (State == TabState.Connecting || State == TabState.Connected || _disposed) return;
         Dispose(false);
+        View.ResetRemoteModes();
         State = TabState.Connecting;
         Failed = false;
         AuthFailed = false;
@@ -226,6 +227,7 @@ public sealed class TerminalTab
         if (logFailure != null) View.WriteLocal("\x1b[0;33m[Logging could not start: " + logFailure + "]\x1b[0m\r\n");
         session.Logger = _logger;
         _session = session;
+        if (_baudRate > 0 && backend is SerialBackend line) line.Settings.BaudRate = _baudRate;
 
         try
         {
@@ -240,7 +242,11 @@ public sealed class TerminalTab
         {
             // The session never got going: release it (and its log file), so Enter starts a new one.
             Dispose(false);
-            Ended(ex.Message + SerialPermissionHint(ex), null);
+            // The shared words for a serial port are Windows ones, and .NET here reports a missing port as "access denied".
+            string why = ex is SerialOpenException { Cause: var cause } && backend is SerialBackend serial && !OperatingSystem.IsWindows()
+                ? SerialProblem(serial.Settings.PortName, cause, System.IO.File.Exists)
+                : ex.Message;
+            Ended(why + SerialPermissionHint(ex), null);
         }
     }
 
@@ -310,6 +316,8 @@ public sealed class TerminalTab
         Status = "Connected";
         _connectedAt = DateTime.UtcNow;
         Raise();
+        // A console says nothing until it is asked to, and at the wrong speed it says nonsense.
+        if (Profile.Type == "Serial") Automated?.Invoke("Connected - press Enter if nothing appears; garbled text means the speed is wrong (right-click the tab, Detect speed).");
     }
 
     /// <summary>Marks an SSH tab connected once its login is through (Wait-PSTermLogin).</summary>
@@ -433,6 +441,21 @@ public sealed class TerminalTab
         }, TaskScheduler.Default);
     }
 
+    /// <summary>Why a serial port could not be opened on macOS or Linux, in plain English.
+    /// <paramref name="exists"/> tells whether there is such a device file.</summary>
+    public static string SerialProblem(string port, Exception error, Func<string, bool> exists)
+    {
+        if (!exists(port)) return "The port " + port + " does not exist on this computer.";
+        // The system's own reason is inside the exception .NET throws.
+        string reason = "";
+        for (var e = error; e != null; e = e.InnerException) reason += e.Message + "\n";
+        bool Says(string text) => reason.Contains(text, StringComparison.OrdinalIgnoreCase);
+        if (Says("busy") || Says("temporarily unavailable")) return port + " is in use by another program.";
+        if (error is ArgumentOutOfRangeException || Says("invalid argument")) return port + " does not accept these settings (speed, data bits, parity or stop bits).";
+        if (error is UnauthorizedAccessException || Says("denied") || Says("not permitted")) return "Access to " + port + " was denied.";
+        return port + " could not be opened. Check the adapter and its driver, then try again.";
+    }
+
     /// <summary>Linux: serial devices belong to a group (dialout, or uucp on Arch) that a new user is not in.</summary>
     private string SerialPermissionHint(Exception ex)
     {
@@ -462,7 +485,7 @@ public sealed class TerminalTab
     }
 
     private void Closing(string note, string why)
-        => View.WriteLocal("\r\n\x1b[0;90m[" + note + why + "  Press Enter to connect again, " + Platform.Label(Avalonia.Input.Key.W) + " to close the tab.]\x1b[0m\r\n");
+        => View.WriteLocal("\r\n\x1b[0;1m[" + note + why + "  Press Enter to connect again, " + Platform.Label(Avalonia.Input.Key.W) + " to close the tab.]\x1b[0m\r\n");
 
     /// <summary>What happens after a session ended: help with what ssh could not do, or reconnect by itself, or wait for Enter.</summary>
     private async Task AfterEnd(string note, bool neverConnected, int? exitCode)
@@ -494,7 +517,7 @@ public sealed class TerminalTab
         var decision = AutoReconnect.Decide(Profile, _attempt, uptime, neverConnected, exitCode, AuthFailed, _typed.Last);
         if (decision.Reconnect)
         {
-            View.WriteLocal("\r\n\x1b[0;90m  --- " + note + " Reconnecting in " + decision.DelaySeconds + " s (attempt " + decision.Attempt + " of " + AutoReconnect.MaxAttempts + "). Press Enter to connect now, " + Platform.Label(Avalonia.Input.Key.W) + " to close the tab. ---\x1b[0m\r\n");
+            View.WriteLocal("\r\n\x1b[0;1m  --- " + note + " Reconnecting in " + decision.DelaySeconds + " s (attempt " + decision.Attempt + " of " + AutoReconnect.MaxAttempts + "). Press Enter to connect now, " + Platform.Label(Avalonia.Input.Key.W) + " to close the tab. ---\x1b[0m\r\n");
             ScheduleReconnect(decision.Attempt, decision.DelaySeconds);
             return;
         }
@@ -674,6 +697,23 @@ public sealed class TerminalTab
         }
         return false;
     }
+
+    // A line speed found on this tab, kept over a reconnect; 0 takes the connection's.
+    private int _baudRate;
+
+    /// <summary>A serial connection whose port is open: its speed can be detected.</summary>
+    public bool CanDetectSpeed => Profile.Type == "Serial" && IsLive;
+
+    /// <summary>Try the common speeds on the line (BaudDetector). Throws when it cannot start.</summary>
+    public PSTerm.Automation.BaudDetectionJob StartSpeedDetection()
+    {
+        var s = _session;
+        if (s == null || !CanDetectSpeed) throw new InvalidOperationException("There is no open serial port in this tab.");
+        return PSTerm.Automation.BaudDetectionJob.Start(s);
+    }
+
+    /// <summary>Keep a speed for this tab; 0 goes back to the connection's.</summary>
+    public void KeepSpeed(int baudRate) => _baudRate = baudRate;
 
     /// <summary>A tab that is not in the saved list (typed in the connect box, or a detected port).</summary>
     public bool Temporary { get; set; }

@@ -109,12 +109,12 @@ try {
     }
     Test-Case 'CDP on the core lists the edge switch' {
         $s = Open-Ssh
-        try { Assert-True ((Invoke-PSTermCommand $s 'show cdp neighbors').Text -match 'CMICR|edge') 'no neighbour' }
+        try { Assert-True ((Invoke-PSTermCommand $s 'show cdp neighbors').Text -match 'CMICR|edge') 'no neighbor' }
         finally { Disconnect-PSTermDevice $s }
     }
 
     Write-Host "`nSafe apply (edge)" -ForegroundColor Yellow
-    Test-Case 'a healthy change is kept and the timer is cancelled' {
+    Test-Case 'a healthy change is kept and the timer is canceled' {
         $s = Open-Serial $EdgePort
         try {
             $r = Send-PSTermConfig -Session $s -Line @('interface vlan 1', 'description psterm-lab-test') -Safe -RollbackMinutes 3 -Verify { $true }
@@ -173,7 +173,7 @@ try {
         $link = $r.Rows | Where-Object { $_.Device -eq 'lab-core' -and $_.Interface -eq 'GigabitEthernet0/10' } | Select-Object -First 1
         Assert-True ($link -and $link.State -eq 'connected' -and $link.Speed -match '1000') "link: $($link | Out-String)"
     }
-    Test-Case 'the neighbour plugin draws the two switches and the cable between them' {
+    Test-Case 'the neighbor plugin draws the two switches and the cable between them' {
         $r = Invoke-LabPlugin 'cdp-topology'
         $t = Get-PSTermTopology -Row @($r.Rows)
         $l = @($t.Links | Where-Object { ($_.A -eq 'lab-core' -and $_.B -eq 'lab-edge') -or ($_.A -eq 'lab-edge' -and $_.B -eq 'lab-core') })

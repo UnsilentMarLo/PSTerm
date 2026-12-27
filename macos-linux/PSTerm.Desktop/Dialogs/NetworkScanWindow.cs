@@ -121,7 +121,7 @@ public sealed class NetworkScanWindow : Window
         _ports.Text = "22";
         _folder.ItemsSource = new[] { TopLevel }.Concat(store.AllFolderPaths()).ToList();
         _folder.Text = folder.Length > 0 ? folder : TopLevel;
-        ToolTip.SetTip(_folder, "The folder new connections go into: one that exists, or a new name. They take its default settings (user name, saved login, password).");
+        ToolTip.SetTip(_folder, "The folder new connections go into: one that exists, or a new name. They take its default settings (user name, saved credential, password).");
         _addresses.Height = _ports.Height = _folder.Height = ChromeTheme.RowHeight;
         // The theme's own minimum is taller than the other fields.
         _folder.MinHeight = ChromeTheme.RowHeight;
@@ -157,13 +157,19 @@ public sealed class NetworkScanWindow : Window
                 if (_found.FirstOrDefault(f => ReferenceEquals(f.Row, row)) is { } f) f.Tick.IsChecked = f.Tick.IsChecked != true;
         };
 
-        var all = Kit.Button("Tick all", "Tick every device found.");
-        var none = Kit.Button("Untick all", "Untick every device.");
-        var add = Kit.Button("Add ticked", "Make connections for the ticked devices.", 100);
+        var all = Kit.Button("Check all", "Check every device found.");
+        var none = Kit.Button("Uncheck all", "Uncheck every device.");
+        var add = Kit.Button("Add checked", "Make connections for the checked devices.", 100);
         all.Click += (_, _) => { foreach (var f in _found) f.Tick.IsChecked = true; };
         none.Click += (_, _) => { foreach (var f in _found) f.Tick.IsChecked = false; };
         add.Click += (_, _) => AddTicked();
-        var footer = Kit.Footer(this, all, none, add);
+        // The buttons for the list on the left; Close and the action at the right, as in the other windows.
+        var picks = Kit.Row(all, none);
+        picks.VerticalAlignment = VerticalAlignment.Bottom;
+        DockPanel.SetDock(picks, Dock.Left);
+        var footer = new DockPanel { LastChildFill = true };
+        footer.Children.Add(picks);
+        footer.Children.Add(Kit.Footer(this, add));
 
         var body = new DockPanel { Margin = new Thickness(16) };
         DockPanel.SetDock(top, Dock.Top);
@@ -219,7 +225,7 @@ public sealed class NetworkScanWindow : Window
         _scanner = new SshScanner(targets, ports, 1500, 64);
         _scanner.Start();
         _scan.Content = "Stop";
-        _status.Text = "Looking at " + targets.Length + " address(es)...";
+        _status.Text = "Looking at " + targets.Length + (targets.Length == 1 ? " address..." : " addresses...");
         _timer.Start();
     }
 
@@ -234,7 +240,7 @@ public sealed class NetworkScanWindow : Window
         _timer.Stop();
         _status.Text = scanner.Done < scanner.Total
             ? "Stopped after " + scanner.Done + " of " + scanner.Total + ": " + _found.Count + " found."
-            : "Done: " + _found.Count + " found at " + scanner.Total + " address(es) and port(s).";
+            : "Done: " + _found.Count + " found; " + scanner.Total + " address and port " + (scanner.Total == 1 ? "combination" : "combinations") + " tried.";
         _scan.Content = "Scan";
     }
 
@@ -261,7 +267,7 @@ public sealed class NetworkScanWindow : Window
     private void AddTicked()
     {
         var picked = _found.Where(f => f.Tick.IsChecked == true).Select(f => f.Host).ToList();
-        if (picked.Count == 0) { _status.Text = "Nothing is ticked yet. Scan, then tick the devices to add."; return; }
+        if (picked.Count == 0) { _status.Text = "Nothing is checked yet. Scan, then check the devices to add."; return; }
         string folder = (_folder.Text ?? "").Trim();
         Folder = folder == TopLevel ? "" : ProfileStore.JoinFolder(ProfileStore.SplitFolder(folder));
         Picked = picked;

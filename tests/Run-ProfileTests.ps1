@@ -28,6 +28,7 @@ Initialize-PSTermCore -Root $root
 . (Join-Path $root 'src\Highlights.ps1')
 . (Join-Path $root 'src\PasteGuard.ps1')
 . (Join-Path $root 'src\Snippets.ps1')
+. (Join-Path $root 'src\Workspaces.ps1')
 . (Join-Path $root 'src\Reconnect.ps1')
 . (Join-Path $root 'src\Broadcast.ps1')
 Add-Type -AssemblyName System.Drawing
@@ -342,7 +343,7 @@ Test-Case 'every migrated profile gets an id' {
     }
 }
 
-Test-Case 'migrating twice does not happen - the file is v2 afterwards' {
+Test-Case 'migrating twice does not happen - the file is v2 afterward' {
     $again = Import-PSTermProfiles -Root $migrationRoot
     Assert-Equal 3 (@($again.profiles).Count)
     Assert-Equal 'COM7' (Get-PSTermProfileByName -Store $again -Name 'Lab-Switch').serial.portName
@@ -646,7 +647,7 @@ Test-Case 'an SSH profile with no host is refused with a clear message' {
 Test-Case 'a serial profile with no port is refused with a clear message' {
     $p = New-PSTermProfile -Type 'Serial'
     try { New-PSTermBackend -Profile $p | Out-Null; throw 'should have thrown' }
-    catch { Assert-True ($_.Exception.Message -match 'COM port') "got: $($_.Exception.Message)" }
+    catch { Assert-True ($_.Exception.Message -match 'no serial port') "got: $($_.Exception.Message)" }
 }
 
 Test-Case 'a bad enum name in a hand-edited profile falls back instead of throwing' {
@@ -741,7 +742,7 @@ Test-Case 'changing several connections at once touches only the settings given,
     Assert-Equal 'Folder' (Get-PSTermBulkValue -Profile $a -Key 'logging') 'a new connection logs like its folder'
 
     $count = Set-PSTermProfilesBulk -Store $store -Ids $ids -Changes @{ user = 'admin'; port = 830; mark = 'Green' }
-    Assert-Equal 4 $count 'every connection took the colour'
+    Assert-Equal 4 $count 'every connection took the color'
     Assert-Equal 'admin' $a.ssh.user; Assert-Equal 'admin' $b.ssh.user
     Assert-Equal 830 $a.ssh.port; Assert-Equal 830 $t.telnet.port 'the Telnet port'
     Assert-Equal 23 $a.telnet.port 'the SSH connection''s unused Telnet port was changed'
@@ -1260,7 +1261,7 @@ function Get-LookText {
     "$($Look.Scheme)|$($Look.Foreground)|$($Look.Background)|$($Look.Highlight)"
 }
 
-Test-Case 'terminal colours and highlighting come from the nearest place that sets them' {
+Test-Case 'terminal colors and highlighting come from the nearest place that sets them' {
     $t = New-LookStore
     $settings = New-PSTermDefaultSettings
     $p = New-PSTermProfile; $p.folder = 'Site/Prod/Rack'
@@ -1281,7 +1282,7 @@ Test-Case 'terminal colours and highlighting come from the nearest place that se
     Assert-Equal 'Light|||True' (Get-LookText (Get-PSTermTerminalLook -Store $t.Store -Profile $plain -Settings $settings))
 }
 
-Test-Case 'colours are not copied into new connections: they follow the folder' {
+Test-Case 'colors are not copied into new connections: they follow the folder' {
     $t = New-LookStore
     $new = New-PSTermProfileInFolder -Store $t.Store -Folder 'Site' -Name 'sw'
     Assert-Equal '||' "$($new.terminal.scheme)|$($new.terminal.highlight)|$($new.terminal.background)"
@@ -1324,7 +1325,7 @@ Write-Host "`nCSV and session files" -ForegroundColor Yellow
 
 $netbox = Join-Path $root 'docs\netbox_IP-Adressen.csv'
 
-Test-Case 'a NetBox export is read and its columns recognised' {
+Test-Case 'a NetBox export is read and its columns recognized' {
     if (-not (Test-Path -LiteralPath $netbox)) { return }
     $csv = Read-PSTermCsv -Path $netbox
     Assert-True ($csv.Rows.Count -gt 50) "rows: $($csv.Rows.Count)"
@@ -1427,18 +1428,18 @@ Test-Case 'an imported file with a harmless profile loses nothing and reports no
     Assert-Equal 'Logs\{host}\{name}.log' @($r.Profiles)[0].logging.pathTemplate
 }
 
-Test-Case 'the Cisco highlight preset compiles, has colours for both themes, and does not colour zero counters' {
+Test-Case 'the Cisco highlight preset compiles, has colors for both themes, and does not color zero counters' {
     foreach ($dark in $true, $false) {
         $rules = [PSTerm.Render.HighlightRule[]]@(ConvertTo-PSTermHighlightRule -Rule @(Get-PSTermHighlightPreset -Dark $dark))
         $h = New-Object PSTerm.Render.Highlighter(,$rules)
         Assert-Equal 0 @($h.Errors).Count "errors: $(@($h.Errors) -join '; ')"
         Assert-Equal $rules.Count $h.Count
         $map = New-Object 'int[]' 80
-        Assert-True (-not $h.Map('     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored', $map)) 'a zero counter was coloured'
-        Assert-True ($h.Map('     7 input errors, 3 CRC', $map)) 'a real counter was not coloured'
-        Assert-True ($h.Map('Gi1/0/3  uplink  notconnect 1 auto auto', $map)) 'notconnect was not coloured'
-        Assert-True ($h.Map('%LINK-3-UPDOWN: Interface Gi0/1, changed state to down', $map)) 'a severity 3 message was not coloured'
-        Assert-True ($h.Map('% Invalid input detected at the ^ marker.', $map)) 'an invalid-input error was not coloured'
+        Assert-True (-not $h.Map('     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored', $map)) 'a zero counter was colored'
+        Assert-True ($h.Map('     7 input errors, 3 CRC', $map)) 'a real counter was not colored'
+        Assert-True ($h.Map('Gi1/0/3  uplink  notconnect 1 auto auto', $map)) 'notconnect was not colored'
+        Assert-True ($h.Map('%LINK-3-UPDOWN: Interface Gi0/1, changed state to down', $map)) 'a severity 3 message was not colored'
+        Assert-True ($h.Map('% Invalid input detected at the ^ marker.', $map)) 'an invalid-input error was not colored'
     }
 }
 
@@ -1476,16 +1477,16 @@ Test-Case 'each kind of device has rules: counters that are not zero get a red o
     Assert-True (-not $made.Back.IsEmpty) 'a style in highlights.json gave no background'
 }
 
-Test-Case 'highlighting is off unless it is switched on, your own rules come first, and bad colours are dropped' {
+Test-Case 'highlighting is off unless it is switched on, your own rules come first, and bad colors are dropped' {
     $r = Join-Path $sandbox 'hl'; New-Item -ItemType Directory -Path (Join-Path $r 'Profiles') -Force | Out-Null
     $s = New-PSTermDefaultSettings
     Assert-Equal 0 @(Get-PSTermHighlightRules -Root $r -Settings $s).Count 'rules were returned while highlighting was off'
     $s.highlightKeywords = $true
     $presetCount = @(Get-PSTermHighlightRules -Root $r -Settings $s).Count
     Assert-True ($presetCount -gt 3) 'the preset is missing'
-    [IO.File]::WriteAllText((Join-Path $r 'Profiles\highlights.json'), '[ {"pattern":"core-[0-9]+","fore":"#112233"}, {"pattern":"x","fore":"not a colour"}, {"nopattern":1} ]')
+    [IO.File]::WriteAllText((Join-Path $r 'Profiles\highlights.json'), '[ {"pattern":"core-[0-9]+","fore":"#112233"}, {"pattern":"x","fore":"not a color"}, {"nopattern":1} ]')
     $rules = @(Get-PSTermHighlightRules -Root $r -Settings $s)
-    Assert-Equal ($presetCount + 1) $rules.Count 'a rule with no valid colour should be left out, the good one added'
+    Assert-Equal ($presetCount + 1) $rules.Count 'a rule with no valid color should be left out, the good one added'
     Assert-Equal 'core-[0-9]+' $rules[0].Pattern 'the user rule is not first'
     Assert-Equal 17 $rules[0].Fore.R
     [IO.File]::WriteAllText((Join-Path $r 'Profiles\highlights.json'), '{ broken')
@@ -1726,6 +1727,7 @@ Test-Case 'an unreadable credential file is copied aside before it can be overwr
 }
 
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'SnippetScriptTests.ps1')
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'WorkspaceTests.ps1')
 
     Write-Host "`nFound in the audit" -ForegroundColor Yellow
 

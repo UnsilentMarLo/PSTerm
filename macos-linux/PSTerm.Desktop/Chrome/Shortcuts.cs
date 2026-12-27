@@ -23,11 +23,11 @@ public static class Shortcuts
     public static readonly IReadOnlyList<KeyAction> Actions = new[]
     {
         new KeyAction("palette", "Command palette", Key.P, Cmd | KeyModifiers.Shift, new KeyGesture(Key.P, KeyModifiers.Control | KeyModifiers.Shift)),
-        new KeyAction("quickconnect", "Go to the connect bar", Key.L, Cmd),
+        new KeyAction("quickconnect", "Go to the Connect to box", Key.L, Cmd),
         new KeyAction("newconnection", "New connection", Key.N, Cmd),
         new KeyAction("localshell", "New local shell", Key.T, Cmd),
         new KeyAction("duplicate", "Duplicate the tab", Key.D, Cmd),
-        new KeyAction("edit", "Edit the connection", Key.E, Cmd),
+        new KeyAction("edit", "Edit connection", Key.E, Cmd),
         new KeyAction("reconnect", "Reconnect", Key.R, Cmd),
         new KeyAction("disconnect", "Disconnect", Key.D, Cmd | KeyModifiers.Shift),
         new KeyAction("closetab", "Close the tab", Key.W, Cmd),
@@ -42,16 +42,16 @@ public static class Shortcuts
         new KeyAction("rollout", "Rollout", Key.None, KeyModifiers.None),
         new KeyAction("comparebackups", "Compare backups", Key.None, KeyModifiers.None),
         new KeyAction("snippets", "Snippets menu", Key.None, KeyModifiers.None),
-        new KeyAction("sidebar", "Show or hide the session list", Key.S, Cmd | KeyModifiers.Control),
+        new KeyAction("sidebar", "Show or hide the connection list", Key.S, Cmd | KeyModifiers.Control),
         new KeyAction("layoutsingle", "Layout: one tab", Key.None, KeyModifiers.None),
         new KeyAction("layoutcolumns", "Layout: two side by side", Key.None, KeyModifiers.None),
         new KeyAction("layoutrows", "Layout: two, one above the other", Key.None, KeyModifiers.None),
         new KeyAction("layoutgrid", "Layout: four", Key.None, KeyModifiers.None),
         new KeyAction("nextpane", "Next pane", Key.OemCloseBrackets, Cmd, new KeyGesture(Key.OemCloseBrackets, KeyModifiers.Control | KeyModifiers.Alt)),
         new KeyAction("prevpane", "Previous pane", Key.OemOpenBrackets, Cmd, new KeyGesture(Key.OemOpenBrackets, KeyModifiers.Control | KeyModifiers.Alt)),
-        new KeyAction("splitright", "Split the pane to the right", Key.None, KeyModifiers.None),
-        new KeyAction("splitdown", "Split the pane downwards", Key.None, KeyModifiers.None),
-        new KeyAction("closepane", "Close the pane", Key.None, KeyModifiers.None),
+        new KeyAction("splitright", "Split pane to the right", Key.None, KeyModifiers.None),
+        new KeyAction("splitdown", "Split pane down", Key.None, KeyModifiers.None),
+        new KeyAction("closepane", "Close pane", Key.None, KeyModifiers.None),
         new KeyAction("paneleft", "Go to the pane on the left", Key.None, KeyModifiers.None),
         new KeyAction("paneright", "Go to the pane on the right", Key.None, KeyModifiers.None),
         new KeyAction("paneup", "Go to the pane above", Key.None, KeyModifiers.None),
@@ -102,6 +102,15 @@ public static class Shortcuts
     }
 
     public static string Format(KeyGesture? gesture) => gesture == null ? "" : Format(gesture.Key, gesture.KeyModifiers);
+
+    /// <summary>The keys as a tooltip writes them: with the Mac's symbols there, "Ctrl+Shift+R" elsewhere.</summary>
+    public static string Label(KeyGesture gesture)
+    {
+        if (!Platform.IsMac) return Format(gesture);
+        var m = gesture.KeyModifiers;
+        return (m.HasFlag(KeyModifiers.Control) ? "⌃" : "") + (m.HasFlag(KeyModifiers.Alt) ? "⌥" : "")
+            + (m.HasFlag(KeyModifiers.Shift) ? "⇧" : "") + (m.HasFlag(KeyModifiers.Meta) ? "⌘" : "") + Format(gesture.Key, KeyModifiers.None);
+    }
 
     /// <summary>The keys a text names, or null when it names none (or is empty).</summary>
     public static KeyGesture? Parse(string? text)

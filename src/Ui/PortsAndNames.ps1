@@ -50,6 +50,11 @@ function Resume-PSTermWaitingTabs {
     }
 }
 
+function Get-PSTermSerialAdapterProblems {
+    <# USB serial adapters Windows cannot use properly, asked only where a port was wanted and is missing. #>
+    try { [PSTerm.Interop.SerialAdapters]::Find() } catch { }
+}
+
 function Open-PSTermDetectedPort {
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$PortName, [int]$Baud = 0)
 
@@ -192,7 +197,7 @@ function Invoke-PSTermDnsCheck {
     $timer.Add_Tick({
         $done = 0
         foreach ($e in $entries) { if ((-not $e.ReverseLookup -or $e.ReverseLookup.Done) -and (-not $e.ForwardLookup -or $e.ForwardLookup.Done)) { $done++ } }
-        $line.Text = "Asking DNS about $($entries.Count) connection(s): $done answered"
+        $line.Text = "Asking DNS about $(Format-PSTermCount $entries.Count 'connection'): $done answered"
         $fill.Width = [int]($track.ClientSize.Width * $done / [double]$entries.Count)
         if ($done -ge $entries.Count -or ([DateTime]::UtcNow - $started).TotalSeconds -gt 15) { $timer.Stop(); $form.DialogResult = 'OK' }
     }.GetNewClosure())
@@ -208,7 +213,7 @@ function Invoke-PSTermDnsCheck {
     $found = @(Get-PSTermDnsProposals -Entries $entries.ToArray())
     $changes = @($found | Where-Object { $_.Kind -ne 'NotFound' })
     if ($found.Count -eq 0) {
-        [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Message "All $($entries.Count) connection(s) match DNS.")
+        [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Message $(if ($entries.Count -eq 1) { 'The connection matches DNS.' } else { "All $($entries.Count) connections match DNS." }))
         return
     }
 
@@ -270,7 +275,7 @@ function Invoke-PSTermDnsCheck {
         Save-PSTermProfiles -Root $State.Root -Store $State.Store
         Update-PSTermTree -State $State
     }
-    Set-PSTermStatusMessage -State $State -Message "DNS check: $renamed renamed, $moved new address(es), $(@($found | Where-Object { $_.Kind -eq 'NotFound' }).Count) not found."
+    Set-PSTermStatusMessage -State $State -Message "DNS check: $renamed renamed, $(Format-PSTermCount $moved 'new address' 'new addresses'), $(@($found | Where-Object { $_.Kind -eq 'NotFound' }).Count) not found."
 }
 
 function Start-PSTermPromptNameWatch {
@@ -363,7 +368,7 @@ function Update-PSTermScanView {
     $Scan.Timer.Stop()
     if ($count) { $Scan.Grid.Sort($Scan.Grid.Columns[1], [System.ComponentModel.ListSortDirection]::Ascending) }
     $Scan.Status.Text = $(if ($scanner.Done -lt $scanner.Total) { "Stopped after $($scanner.Done) of $($scanner.Total): $count found." }
-        else { "Done: $count found at $($scanner.Total) address(es) and port(s)." })
+        else { "Done: $count found. Addresses and ports tried: $($scanner.Total)." })
     $Scan.Button.Text = 'Scan'
 }
 
@@ -389,7 +394,7 @@ function Start-PSTermScan {
     $Scan.Scanner = New-Object PSTerm.Automation.SshScanner($targets, $ports, 1500, 64)
     $Scan.Scanner.Start()
     $Scan.Button.Text = 'Stop'
-    $Scan.Status.Text = "Looking at $($targets.Count) address(es)..."
+    $Scan.Status.Text = "Looking at $(Format-PSTermCount $targets.Count 'address' 'addresses')..."
     $Scan.Timer.Start()
 }
 
@@ -410,7 +415,7 @@ function Show-PSTermNetworkScan {
     param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Folder = '')
 
     $theme = $State.Theme
-    $shell = New-PSTermDialogShell -State $State -Title 'Scan the network for SSH' -Width 780 -Height 520 -OkText 'Add ticked' -CancelText 'Close'
+    $shell = New-PSTermDialogShell -State $State -Title 'Scan network for SSH' -Width 780 -Height 520 -OkText 'Add checked' -CancelText 'Close'
     $scale = $shell.Scale
     $shell.Form.FormBorderStyle = 'Sizable'
     $shell.Form.MinimumSize = New-Object System.Drawing.Size([int](620 * $scale), [int](420 * $scale))
@@ -422,7 +427,7 @@ function Show-PSTermNetworkScan {
     $portBox = Add-PSTermField $fields 'Port' (New-PSTermTextField '22') $theme -Tips $shell.Tips -Tip 'The SSH port. Several separated by commas, such as 22, 2222.'
     $top = '(top level)'
     $folderBox = Add-PSTermField $fields 'Add to folder' (New-PSTermComboField -Items (@($top) + @(Get-PSTermAllFolderPaths -Store $State.Store)) -Value $(if ($Folder) { $Folder } else { $top }) -Editable) $theme -Tips $shell.Tips `
-        -Tip 'The folder new connections go into: one that exists, or a new name. They take its default settings (user name, saved login, password).'
+        -Tip 'The folder new connections go into: one that exists, or a new name. They take its default settings (user name, saved credential, password).'
     $fields.ResumeLayout()
 
     $status = New-Object System.Windows.Forms.Label
@@ -506,8 +511,8 @@ function Show-PSTermNetworkScan {
         $e.Handled = $true
     })
 
-    $tickAll = New-Object System.Windows.Forms.Button; $tickAll.Text = 'Tick all'
-    $tickNone = New-Object System.Windows.Forms.Button; $tickNone.Text = 'Untick all'
+    $tickAll = New-Object System.Windows.Forms.Button; $tickAll.Text = 'Check all'
+    $tickNone = New-Object System.Windows.Forms.Button; $tickNone.Text = 'Uncheck all'
     foreach ($button in $tickAll, $tickNone) { $button.Width = [int](96 * $scale); $button.Height = $shell.RowHeight }
     $tickAll.Add_Click({ Set-PSTermScanTick -Scan $scan -Rows @($scan.Grid.Rows) -On $true }.GetNewClosure())
     $tickNone.Add_Click({ Set-PSTermScanTick -Scan $scan -Rows @($scan.Grid.Rows) -On $false }.GetNewClosure())
@@ -517,12 +522,15 @@ function Show-PSTermNetworkScan {
     $shell.Body.Controls.Add($grid)
     $shell.Body.Controls.Add($status)
     $shell.Body.Controls.Add($fields)
+    # The keyboard starts at the addresses and goes down.
+    $fields.TabIndex = 0; $grid.TabIndex = 1
+    $shell.Form.Add_Shown({ $scan.Addresses.Focus() | Out-Null }.GetNewClosure())
 
     # "Add ticked" only closes the window when something is ticked.
     $shell.Ok.DialogResult = 'None'
     $shell.Ok.Add_Click({
         if (@($scan.Grid.Rows | Where-Object { [string]$_.Cells[0].Value -eq $scan.On }).Count) { $shell.Form.DialogResult = 'OK' }
-        else { $scan.Status.Text = 'Nothing is ticked yet. Scan, then tick the devices to add.' }
+        else { $scan.Status.Text = 'Nothing is checked yet. Scan, then check the devices to add.' }
     }.GetNewClosure())
 
     Set-PSTermFormTheme -Control $shell.Form -Theme $theme
@@ -539,7 +547,7 @@ function Show-PSTermNetworkScan {
         $added = Add-PSTermScanned -Store $State.Store -Found $picked -Folder $target
         Save-PSTermProfiles -Root $State.Root -Store $State.Store
         Update-PSTermTree -State $State
-        Set-PSTermStatusMessage -State $State -Message "Added $added connection(s) from the scan$(if ($target) { " to '$target'" })."
+        Set-PSTermStatusMessage -State $State -Message "Added $(Format-PSTermCount $added 'connection') from the scan$(if ($target) { " to '$target'" })."
     }
     finally {
         $timer.Stop(); $timer.Dispose()

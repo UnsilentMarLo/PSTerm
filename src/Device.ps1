@@ -213,6 +213,8 @@ function Open-PSTermDeviceSession {
 
     $user = [string]$Login.User
     $Profile = Get-PSTermDeviceProfile -Profile $Profile -Login $Login -AcceptHostKey:$AcceptHostKey
+    # RouterOS takes login options after the user name ("admin+ct": plain text, no terminal questions).
+    if ($Driver.LoginSuffix -and $user -and -not $user.Contains('+')) { $user += $Driver.LoginSuffix }
 
     # A wide virtual screen, so a long line is not broken by the pseudo-console.
     $backend = New-PSTermBackend -Profile $Profile -Cols 250 -Rows 60 -User $user -NoForwards
@@ -251,6 +253,12 @@ function Get-PSTermSessionHostname {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Session)
     $p = [string]$Session.Prompt
+    # LANCOM LCOS "root@name:/path >" (test mode: "[Test]root@...") and LCOS SX "(name) #".
+    if ($p -match '^(?:\[Test\])?[^@\s\[]*@([^:\s>]*):/[^>]*>\s*$') { return $Matches[1].Trim() }
+    if ($p -match '^\(([^()]+)\)\s*(\([^()]*\)\s*)?[>#]\s*$') { return $Matches[1].Trim() }
+    # MikroTik "[admin@name] >" and Huawei "<name>" or "[~name]".
+    if ($p -match '^\[[^\]@]+@([^\]]+)\]') { return $Matches[1].Trim() }
+    if ($p -match '^\s*(?:HRP_[MSA])?[<\[][~*]?([^<>\[\]]+)[>\]]\s*$') { return $Matches[1].Trim() }
     $p = $p -replace '\(.*\)\s*[>#]\s*$', '' -replace '\s*[>#]\s*$', ''
     $p.Trim()
 }
@@ -463,6 +471,7 @@ function Send-PSTermConfig {
     )
 
     $driver = $Session.Driver
+    if ($driver.IsLookOnly) { throw "PSTerm's driver for this kind of device ($($driver.Name)) only reads: it cannot send configuration. Make the change in a tab." }
     $result = [pscustomobject]@{ Applied = 0; Failed = $null; Error = ''; RolledBack = $false; Saved = $false; Sent = @(); TimerStillArmed = $false; StillInConfigMode = $false; RollbackMinutes = 0; Committed = $false; Discarded = $false }
 
     $clean = @($Line | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ -and -not $_.TrimStart().StartsWith('!') })
@@ -520,7 +529,7 @@ function Send-PSTermConfig {
             if (-not $cancel.Succeeded) {
                 # The device may still reload by itself: said loudly, never only in a flag nobody reads.
                 $result.TimerStillArmed = $true
-                $result.Error = (@($result.Error, "The rollback timer ($RollbackMinutes minutes) could NOT be cancelled and may still reload the device: $($cancel.Error)") | Where-Object { $_ }) -join ' '
+                $result.Error = (@($result.Error, "The rollback timer ($RollbackMinutes minutes) could NOT be canceled and may still reload the device: $($cancel.Error)") | Where-Object { $_ }) -join ' '
             }
         }
         else {
@@ -559,12 +568,23 @@ function Get-PSTermRunningConfig {
         Start-Sleep -Milliseconds 1500
     }
 
+    # A device whose refusals are not known could answer with an error text: that is no configuration.
+    $marker = [string]$Session.Driver.ConfigMarkerPattern
+    if ($marker -and $result.Text -notmatch $marker) {
+        $first = @($result.Lines | Where-Object { $_.Trim() } | Select-Object -First 1)
+        throw "$($Session.Driver.ShowConfigCommand) did not print a configuration$(if ($first.Count) { ": $($first[0].Trim())" } else { '.' })"
+    }
+
     # What changes by itself is the driver's to say: an ASA has other lines than IOS.
     if (-not $Volatile) { $Volatile = @([string]$Session.Driver.VolatileConfigPattern) }
-    @($result.Lines | Where-Object {
+    $lines = @($result.Lines | Where-Object {
         $line = $_
         -not ($Volatile | Where-Object { $_ -and $line -match $_ })
     })
+    # FortiOS encrypts a stored password anew for every listing: a placeholder, so copies can be compared.
+    $value = [string]$Session.Driver.VolatileValuePattern
+    if ($value) { $lines = @($lines | ForEach-Object { $_ -replace $value, '<differs-each-time>' }) }
+    $lines
 }
 
 function Save-PSTermConfigBackup {

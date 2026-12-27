@@ -75,7 +75,7 @@ function Copy-PSTermDeviceFile {
     $remote = "$folder/$name"
     $size = [long]$file.Length
 
-    $check = { if ($Status['Cancel']) { throw 'Cancelled.' } }
+    $check = { if ($Status['Cancel']) { throw 'Canceled.' } }
     $step = { param($text) & $check; $Status['Step'] = $text; $Status['Percent'] = -1 }
     $open = {
         if ($OpenSession) { return (& $OpenSession) }

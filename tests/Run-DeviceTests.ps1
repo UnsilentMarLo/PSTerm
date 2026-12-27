@@ -22,6 +22,7 @@ foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'CloudLm
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
 Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeIosDevice.cs')
+Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeVendorDevice.cs')
 
 $script:Passed = 0; $script:Failed = 0
 $script:Failures = New-Object System.Collections.Generic.List[string]
@@ -168,6 +169,17 @@ Test-Case 'a console that shows only a log line, with no prompt redrawn, is woke
     $t.Session.Dispose()
 }
 
+Test-Case 'a question for a one-time code is reported as a second factor, and the password is not sent again' {
+    foreach ($question in 'Verification code: ', 'Enter PASSCODE: ', 'Duo two-factor login. Passcode or option (1-3): ') {
+        $t = New-Device -Login
+        $t.Device.SecondFactorQuestion = $question
+        $problem = $t.Session.Open($null, 'loginpw', 'enablepw', $true, 8000)
+        Assert-True ($problem -match 'second factor') "'$question' gave: '$problem'"
+        Assert-Equal 'loginpw' ($t.Device.Sent -join '|') 'something was typed at the one-time code question'
+        $t.Session.Dispose()
+    }
+}
+
 Test-Case 'a login that asks for a password nobody supplied says so' {
     $t = New-Device -Login
     $problem = $t.Session.Open($null, $null, $null, $false, 8000)
@@ -294,7 +306,7 @@ Test-Case 'a blank line in a pasted block is skipped instead of refusing the who
     $t.Session.Dispose()
 }
 
-Test-Case 'safe apply: the timer is armed, answers "no" to saving, and is cancelled when the change is fine' {
+Test-Case 'safe apply: the timer is armed, answers "no" to saving, and is canceled when the change is fine' {
     $t = New-Device -Open
     $t.Device.Dirty = $true                         # unsaved changes make IOS ask "Save?"
     $r = Send-PSTermConfig -Session $t.Session -Line @('interface gi0/1', 'description ok') -Safe -RollbackMinutes 3 -Verify { $true }
@@ -323,7 +335,7 @@ Test-Case 'safe apply: when the way in is gone the timer is left running' {
     $t = New-Device -Open
     $r = Send-PSTermConfig -Session $t.Session -Line @('hostname broken') -Safe -RollbackMinutes 1 -Verify { $false }
     Assert-True $r.RolledBack 'not reported'
-    Assert-True $t.Device.ReloadArmed 'the timer was cancelled'
+    Assert-True $t.Device.ReloadArmed 'the timer was canceled'
     $t.Session.Dispose()
 }
 
@@ -397,7 +409,7 @@ Test-Case 'an unpaced paste sends the lines at once (the contrast)' {
 
 Test-Case 'a switch prompt is told from a shell prompt, so Auto pacing knows which paste to feed slowly' {
     $t = New-PasteSession
-    Assert-True ($t.Session.LooksLikeNetworkDevice()) 'the switch prompt was not recognised'
+    Assert-True ($t.Session.LooksLikeNetworkDevice()) 'the switch prompt was not recognized'
     $t.Device.Syslog('*Dec  1 2026 10:53:42.518: %AAAA-4-CLI_DEPRECATED: WARNING: type 0 password', $false)
     Start-Sleep -Milliseconds 300
     Assert-True ($t.Session.LooksLikeNetworkDevice()) 'a log message hid the prompt above it'
@@ -495,9 +507,9 @@ Test-Case 'a log message of the device''s own, in any of its usual forms, does n
     }
 }
 
-Test-Case 'the noise pattern recognises the forms of a log line, and not ordinary output' {
+Test-Case 'the noise pattern recognizes the forms of a log line, and not ordinary output' {
     $rx = New-Object System.Text.RegularExpressions.Regex((New-Object PSTerm.Automation.DeviceDriver).NoisePattern)
-    foreach ($yes in '*Nov 18 16:20:53.817: %SYS-5-X: y', '000123: *Nov 18 2026 16:20:53.817 UTC: %SYS-5-X: y', 'Nov 18 16:20:53 CET: %LINK-3-UPDOWN: x', '*.Nov 18 16:20:53.817: %X-1-Y: z', '%LINK-3-UPDOWN: x', '*** shutdown ***') { Assert-True $rx.IsMatch($yes) "not recognised: $yes" }
+    foreach ($yes in '*Nov 18 16:20:53.817: %SYS-5-X: y', '000123: *Nov 18 2026 16:20:53.817 UTC: %SYS-5-X: y', 'Nov 18 16:20:53 CET: %LINK-3-UPDOWN: x', '*.Nov 18 16:20:53.817: %X-1-Y: z', '%LINK-3-UPDOWN: x', '*** shutdown ***') { Assert-True $rx.IsMatch($yes) "not recognized: $yes" }
     foreach ($no in 'sw1#show version', 'Cisco IOS Software, Version 15.2(7)E3', 'Nov 18 is a date', '% Invalid input detected at marker.', 'GigabitEthernet0/1 is up') { Assert-True (-not $rx.IsMatch($no)) "taken for noise: $no" }
 }
 
@@ -526,7 +538,7 @@ Test-Case 'a paste waiting behind one that stopped at a question is not sent, on
     $t.Session.Dispose()
 }
 
-Test-Case 'a cancelled paste takes the waiting one with it' {
+Test-Case 'a canceled paste takes the waiting one with it' {
     $t = New-PasteSession
     $t.Session.SendPaced("slow`rslow`rslow`r")
     $t.Session.SendPaced("show clock`r")
@@ -564,6 +576,76 @@ Test-Case 'a paced paste stops at a line the device refuses' {
     Wait-NotPacing $t.Session
     Assert-Equal 'show version|interface Gi9/9' (@($t.Device.Sent) -join '|')
     $t.Session.Dispose()
+}
+
+Test-Case 'the refusal forms of Junos, MikroTik, Huawei, FortiOS and AOS-CX are recognized' {
+    foreach ($said in @(
+            "show version a`r`n                  ^`r`nsyntax error.`r`n",
+            "set system host-nam x`r`n                      ^`r`nsyntax error, expecting <command>.`r`n",
+            "show i`r`n         ^`r`n'i' is ambiguous.`r`nPossible completions:`r`n",
+            "shwo`r`n^`r`nunknown command.`r`n",
+            "bad command name this (line 1 column 1)`r`n",
+            "$([char]27)[32mexpected end of command (line 1 column 9)$([char]27)[0m`r`n",
+            "syntax error (line 1 column 3)`r`n",
+            "input does not match any value of interface`r`n",
+            "failure: dns name does not exist`r`n",
+            "display boot-loader`r`n                            ^`r`nError: Unrecognized command found at '^' position.`r`n",
+            "Error:Wrong parameter found at '^' position.`r`n",
+            "Command parse error before 'test'`r`nCommand fail. Return code -61`r`n",
+            "command parse error before 'collector-ip'`r`n",
+            "Unknown action 0`r`n",
+            "Invalid input: systemctl`r`n",
+            "% Command incomplete.`r`n",
+            "% Invalid input detected at '^' marker.`r`n")) {
+        Assert-True ([PSTerm.TerminalSession]::IsRefusal($said, 'a line')) "not a refusal: $said"
+    }
+}
+
+Test-Case 'ordinary output and echoed lines are not taken for a refusal' {
+    foreach ($said in @(
+            "Dec  1 10:00:00 gw mgd[1]: UI_CMDLINE_READ_LINE: syntax error.`r`n",
+            "syntax error.`r`n",                                                  # Junos prints a caret line first
+            "  description unknown command.`r`n",
+            "Last error: syntax error (line 1 column 3) in script`r`n",
+            "Error: 3 packets dropped at position 4`r`n",
+            "Command fail counter 0`r`n",
+            "  Unknown action 0 packets`r`n",
+            "Invalid input packets: 0`r`n",
+            "FortiOS command parse error before 'x' seen 3 times`r`n",
+            "GigabitEthernet0/1 input errors 0, no such item`r`n",
+            "         ^`r`nTotal: 5`r`n")) {
+        Assert-True (-not [PSTerm.TerminalSession]::IsRefusal($said, 'show log')) "taken for a refusal: $said"
+    }
+    # A pasted line that reads like an error is its own echo.
+    Assert-True (-not [PSTerm.TerminalSession]::IsRefusal("failure: none yet`r`n", "failure: none yet`r"))
+    Assert-True (-not [PSTerm.TerminalSession]::IsRefusal("% Invalid input`r`n", "banner 100% Invalid input`r"))
+}
+
+Test-Case 'a paced paste stops at a line refused in the Junos or Huawei way' {
+    foreach ($answer in "        ^`nsyntax error.", "           ^`nError: Unrecognized command found at '^' position.", "bad command name x (line 1 column 1)") {
+        $t = New-PasteSession
+        $t.Device.Canned['set nonsense'] = $answer
+        $t.Session.SendPaced("show version`rset nonsense`rshow version`r")
+        Wait-NotPacing $t.Session
+        Assert-Equal 'show version|set nonsense' (@($t.Device.Sent) -join '|') "after: $answer"
+        $t.Session.Dispose()
+    }
+}
+
+Test-Case 'the prompts of Junos, MikroTik, Huawei and FortiGate count for pacing and for waiting' {
+    $term = New-Object PSTerm.Vt.TerminalEmulator(100, 10, 100)
+    $session = New-Object PSTerm.TerminalSession((New-Object FakeIosDevice), (New-Object PSTerm.EmulatorSink($term)), $term, (New-Object PSTerm.Vt.StreamDecoder([PSTerm.Vt.TerminalEncoding]::Utf8)))
+    foreach ($line in 'netops@mx1> ', 'netops@mx1# ', '[admin@MikroTik] > ', '[admin@MikroTik] /ip/address> ', '[admin@MikroTik] <SAFE> ', '<HUAWEI>', 'HRP_M<FW_A>', '[HUAWEI]', '[~HUAWEI-GigabitEthernet0/0/1]', '[*HUAWEI]', 'FGT # ', 'FGT (global) # ', 'FortiGate-60F (interface) # ', 'sw1(config-if)#') {
+        $term.Write("`r`n$line")
+        Assert-True ($session.LooksLikeNetworkDevice()) "no pacing at: $line"
+        Assert-True ([PSTerm.TerminalSession]::IsCommandPromptLine($line)) "not a prompt: $line"
+    }
+    foreach ($line in 'admin@web01:~$ ', 'root@web01:~# ', 'user@host ~ % ', 'PS C:\> ', '[OK]', '[confirm]', '[edit]', '<html>', '<br>', 'Port number [22]:') {
+        $term.Write("`r`n$line")
+        Assert-True (-not $session.LooksLikeNetworkDevice()) "taken for a network device: $line"
+    }
+    Assert-True (-not [PSTerm.TerminalSession]::IsCommandPromptLine('[edit]')) 'the Junos [edit] line was taken for a prompt'
+    $session.Dispose()
 }
 
 Test-Case 'banner text, which has no prompt after each line, is not held up or taken for a question' {
@@ -786,6 +868,7 @@ finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyCon
 . (Join-Path $PSScriptRoot 'Fixtures\SshNegotiationTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\ConfigDiffTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\ImportTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\MRemoteNGTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\CloudTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\UpdateTests.ps1')
 . (Join-Path $PSScriptRoot 'Fixtures\HostKeyChangeTests.ps1')
@@ -872,6 +955,9 @@ Test-Case 'through a jump host the device password answers only a question that 
     }
 }
 Remove-Item -LiteralPath $copyFile -Force
+
+. (Join-Path $PSScriptRoot 'Fixtures\VendorDriverTests.ps1')
+. (Join-Path $PSScriptRoot 'Fixtures\FeatureTests.ps1')
 
 Write-Host ""
 Write-Host ("-" * 60)

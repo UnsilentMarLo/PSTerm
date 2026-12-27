@@ -161,8 +161,8 @@ Test-Case 'Update: the download, unpacking and install say how far they are, and
         $before = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'psterm-update-*').Count
         $progress = [hashtable]::Synchronized(@{ Step = ''; Done = 0L; Total = 0L; Cancel = $true })
         $m = Get-ThrownMessage { Get-PSTermUpdatePackage -Release $release -AllowInsecure -Progress $progress }
-        Assert-True ($m -match 'Cancelled') $m
-        Assert-Equal $before @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'psterm-update-*').Count 'a cancelled download left its folder'
+        Assert-True ($m -match 'Canceled') $m
+        Assert-Equal $before @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'psterm-update-*').Count 'a canceled download left its folder'
     }
     finally { Stop-MockWeb $server }
 }

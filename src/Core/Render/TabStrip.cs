@@ -523,7 +523,9 @@ namespace PSTerm.Render
 
         private int TrailingWidth
         {
-            get { return ShowNewTabButton ? NewTabButtonWidth : 0; }
+            // The button and a little room before it: a tab that is scrolled partly out of sight ends
+            // there instead of running into the "+".
+            get { return ShowNewTabButton ? NewTabButtonWidth + (int)Math.Round(6 * NativeTheme.GetScale(Font)) : 0; }
         }
 
         private int TabWidth

@@ -8,17 +8,19 @@ using PSTerm.Desktop.Profiles;
 
 namespace PSTerm.Desktop.Sessions;
 
-public sealed record TransferKind(bool Send, string Protocol, string Label, string Tip);
+/// <param name="Label">As the toolbar, the menus and the command palette write it.</param>
+/// <param name="MenuBarLabel">The same in title case, for the menu bar at the top of the screen.</param>
+public sealed record TransferKind(bool Send, string Protocol, string Label, string MenuBarLabel, string Tip);
 
 public static class Transfers
 {
     public static readonly IReadOnlyList<TransferKind> Kinds = new[]
     {
-        new TransferKind(true, "xmodem-1k", "Send a file with XMODEM-1K...", "XMODEM with 1024-byte blocks and a CRC: the usual choice for a boot loader or a console."),
-        new TransferKind(true, "xmodem", "Send a file with XMODEM (128-byte blocks)...", "The oldest and slowest form, for a device that only knows the small blocks."),
-        new TransferKind(true, "ymodem", "Send a file with YMODEM...", "XMODEM-1K that also sends the name and the exact length of the file."),
-        new TransferKind(false, "xmodem", "Receive a file with XMODEM...", "The device sends a file; XMODEM carries no name, so you choose where to save it."),
-        new TransferKind(false, "ymodem", "Receive files with YMODEM...", "The device sends one or more files under their own names into a folder you choose."),
+        new TransferKind(true, "xmodem-1k", "Send a file with XMODEM-1K...", "Send a File with XMODEM-1K...", "XMODEM with 1024-byte blocks and a CRC: the usual choice for a boot loader or a console."),
+        new TransferKind(true, "xmodem", "Send a file with XMODEM (128-byte blocks)...", "Send a File with XMODEM (128-Byte Blocks)...", "The oldest and slowest form, for a device that only knows the small blocks."),
+        new TransferKind(true, "ymodem", "Send a file with YMODEM...", "Send a File with YMODEM...", "XMODEM-1K that also sends the name and the exact length of the file."),
+        new TransferKind(false, "xmodem", "Receive a file with XMODEM...", "Receive a File with XMODEM...", "The device sends a file; XMODEM carries no name, so you choose where to save it."),
+        new TransferKind(false, "ymodem", "Receive files with YMODEM...", "Receive Files with YMODEM...", "The device sends one or more files under their own names into a folder you choose."),
     };
 
     /// <summary>Why a transfer cannot run on this tab, or an empty string when it can (Test-PSTermTransferPossible).</summary>
@@ -31,7 +33,7 @@ public static class Transfers
         // With software flow control the serial driver takes the bytes 0x11 and 0x13 out of the data as stop and go
         // signals, so a binary file arrives damaged (or the line stops for good).
         if (type == "Serial" && Profile.Str(tab.Profile.Section("serial"), "handshake").Contains("XOn", System.StringComparison.OrdinalIgnoreCase))
-            return "This serial connection uses software flow control (XON/XOFF): the driver would swallow bytes of the file. Set Flow control to None or RequestToSend in the connection and connect again.";
+            return "This serial connection uses software flow control (XON/XOFF): the driver would swallow bytes of the file. Set Flow control to None or RTS/CTS in the connection and connect again.";
         if (tab.TransferActive) return "A file transfer is already running on this connection.";
         return "";
     }

@@ -15,13 +15,15 @@ using PSTerm.Desktop.Chrome;
 
 namespace PSTerm.Desktop.Dialogs;
 
-public sealed record PaletteCommand(string Title, string Hint, Action Run);
+/// <param name="Words">More words the command is found by, not shown: a connection's notes.</param>
+public sealed record PaletteCommand(string Title, string Hint, Action Run, string Words = "");
 
 public sealed class CommandPalette : Window
 {
     private readonly IReadOnlyList<PaletteCommand> _commands;
     private readonly TextBox _query = new() { PlaceholderText = "Type a command or the name of a connection" };
     private readonly ListBox _list = new();
+    private readonly TextBlock _none = new() { Text = "No command or connection matches.", IsVisible = false, Margin = new Thickness(12, 10), VerticalAlignment = VerticalAlignment.Top };
     private List<PaletteCommand> _shown = new();
     private bool _closing;
 
@@ -77,7 +79,8 @@ public sealed class CommandPalette : Window
         DockPanel.SetDock(line, Dock.Top);
         root.Children.Add(_query);
         root.Children.Add(line);
-        root.Children.Add(_list);
+        _none.Foreground = new SolidColorBrush(t.TextMuted);
+        root.Children.Add(new Panel { Children = { _list, _none } });
         Content = root;
 
         _query.TextChanged += (_, _) => Filter();
@@ -103,14 +106,15 @@ public sealed class CommandPalette : Window
     private void Filter()
     {
         string text = (_query.Text ?? "").Trim();
-        // Every word must be found, in the title or the hint, in any order.
+        // Every word must be found, in the title, the hint or the hidden words, in any order.
         var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        _shown = _commands.Where(c => words.All(w => c.Title.Contains(w, StringComparison.OrdinalIgnoreCase) || c.Hint.Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
+        _shown = _commands.Where(c => words.All(w => c.Title.Contains(w, StringComparison.OrdinalIgnoreCase) || c.Hint.Contains(w, StringComparison.OrdinalIgnoreCase) || c.Words.Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
         // Titles that start with what was typed come first.
         if (words.Length > 0)
             _shown = _shown.OrderBy(c => c.Title.StartsWith(text, StringComparison.OrdinalIgnoreCase) || c.Title.Contains(": " + text, StringComparison.OrdinalIgnoreCase) ? 0 : 1).ToList();
         _list.ItemsSource = _shown;
         _list.SelectedIndex = _shown.Count > 0 ? 0 : -1;
+        _none.IsVisible = _shown.Count == 0;
     }
 
     private void OnKey(object? sender, KeyEventArgs e)

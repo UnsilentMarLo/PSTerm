@@ -132,6 +132,15 @@ function Complete-PSTermSearch {
     Update-PSTermTree -State $State
 }
 
+function Get-PSTermNotesTip {
+    <# The start of a connection's notes, short enough for the tip of its row. #>
+    param([AllowEmptyString()][string]$Notes)
+
+    $lines = @($Notes.Trim() -split "`r?`n" | ForEach-Object { if ($_.Length -gt 90) { $_.Substring(0, 87) + '...' } else { $_ } })
+    if ($lines.Count -gt 6) { $lines = @($lines[0..4]) + '...' }
+    $lines -join "`n"
+}
+
 function Update-PSTermTree {
     <#
     .SYNOPSIS
@@ -141,7 +150,7 @@ function Update-PSTermTree {
     param([Parameter(Mandatory)]$State)
 
     $tree = $State.Tree
-    $filter = [string](Get-PSTermPlaceholderText -TextBox $State.SearchBox)
+    $filter = $State.SearchBox.Text.Trim()
     $searched = $filter -cne $State.TreeFilter
     $selectedPath = Get-PSTermNodePath -Node $tree.SelectedNode
     # Several picked rows: where each was, so the same ones are picked again when the list is built.
@@ -168,7 +177,8 @@ function Update-PSTermTree {
             # A plain loop, and the address only when the name and folder do not match: this runs for
             # every connection at every search.
             $profiles = @(foreach ($p in $profiles) {
-                if ($p.name -like $pattern -or $p.folder -like $pattern -or (Get-PSTermProfileTarget -Profile $p) -like $pattern) { $p }
+                if ($p.name -like $pattern -or $p.folder -like $pattern -or (Get-PSTermProfileTarget -Profile $p) -like $pattern -or
+                    ($p.PSObject.Properties['notes'] -and [string]$p.notes -like $pattern)) { $p }
             })
         }
 
@@ -181,10 +191,10 @@ function Update-PSTermTree {
             $node.Tag = "p:$($profile.id)"
             $node.ToolTipText = "$($profile.type): $target"
             $cloud = $(if ($profile.PSObject.Properties['cloud']) { Get-PSTermCloudSummary -Profile $profile })
-            if ($cloud) {
-                $node.ToolTipText += "`n$cloud"
-                $tree.RowTips[[string]$node.Tag] = [string]$node.ToolTipText
-            }
+            $notes = $(if ($profile.PSObject.Properties['notes'] -and $profile.notes) { Get-PSTermNotesTip -Notes ([string]$profile.notes) })
+            if ($cloud) { $node.ToolTipText += "`n$cloud" }
+            if ($notes) { $node.ToolTipText += "`n$notes" }
+            if ($cloud -or $notes) { $tree.RowTips[[string]$node.Tag] = [string]$node.ToolTipText }
             $node
         }
 
@@ -376,7 +386,8 @@ function Update-PSTermTreeButtons {
     if ($mode) {
         $on = [bool]$State.Tree.CheckMode
         $mode.BackColor = $(if ($on) { $State.Theme.Selection } else { $State.Theme.Field })
-        $mode.FlatAppearance.BorderColor = $(if ($on) { $State.Theme.Accent } else { $State.Theme.Border })
+        $mode.ForeColor = $(if ($on) { $State.Theme.SelectionText } else { $State.Theme.Text })
+        $mode.FlatAppearance.BorderColor = $(if ($on) { $State.Theme.Accent } else { (New-PSTermControlTheme -Theme $State.Theme).ControlOutline })
     }
 }
 
@@ -646,7 +657,7 @@ function Start-PSTermAddressLookup {
     if (-not $pending.Count) { return }
 
     $script:PSTermLookupRunning = $true
-    Set-PSTermStatusMessage -State $State -Message "Looking up $($pending.Count) address(es) to sort by..."
+    Set-PSTermStatusMessage -State $State -Message "Looking up $(Format-PSTermCount $pending.Count 'address' 'addresses') to sort by..."
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 150
     $until = [DateTime]::UtcNow.AddSeconds(20)
@@ -716,7 +727,7 @@ function Add-PSTermArrangeMenu {
     $index = -1
     for ($i = 0; $i -lt $entries.Count; $i++) { if ($entries[$i].Kind -eq $Kind -and $entries[$i].Value -eq $Value) { $index = $i } }
     $sorted = (Get-PSTermFolderSort -Store $State.Store -Path $folder).By -ne 'manual'
-    $note = $(if ($sorted -and $Kind -ne 's') { ' Past anything but a separator, this keeps the folder in the order you arrange from then on.' } else { '' })
+    $note = $(if ($sorted -and $Kind -ne 's') { ' Moving past anything other than a separator line switches this folder to your own order.' } else { '' })
     [void](Add-PSTermMenuItem $menu 'Move up' { Invoke-PSTermMoveEntry -State $State -Kind $Kind -Value $Value -Delta -1 }.GetNewClosure() "One place up (Alt+Up). You can also drag it.$note" ($index -gt 0))
     [void](Add-PSTermMenuItem $menu 'Move down' { Invoke-PSTermMoveEntry -State $State -Kind $Kind -Value $Value -Delta 1 }.GetNewClosure() "One place down (Alt+Down). You can also drag it.$note" ($index -ge 0 -and $index -lt $entries.Count - 1))
     if ($Kind -ne 's') {
@@ -777,8 +788,8 @@ function Show-PSTermTreeContext {
     $info = Get-PSTermNodeInfo -Node $Node
 
     if (-not $info) {
-        [void](Add-PSTermMenuItem $menu 'Select several' { Switch-PSTermSelectMode -State $State }.GetNewClosure() 'Show a box before every connection, folder and separator: tick connections to open, change, move or delete them together. Ctrl+click and Shift+click pick rows without the boxes.')
-        [void](Add-PSTermMenuItem $menu 'Select all connections' { $State.Tree.PickAllConnections() }.GetNewClosure() 'Pick every connection in the list (Ctrl+A).')
+        [void](Add-PSTermMenuItem $menu 'Select several' { Switch-PSTermSelectMode -State $State }.GetNewClosure() 'Show a box before every connection, folder and separator: check connections to open, change, move or delete them together. Ctrl+click and Shift+click select rows without the boxes.')
+        [void](Add-PSTermMenuItem $menu 'Select all connections' { $State.Tree.PickAllConnections() }.GetNewClosure() 'Select every connection in the list (Ctrl+A).')
         [void]$menu.Items.Add('-')
         [void](Add-PSTermMenuItem $menu 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure() 'Create a connection at the top level.')
         [void](Add-PSTermMenuItem $menu 'New folder...' { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure() 'Create a folder.')
@@ -788,7 +799,7 @@ function Show-PSTermTreeContext {
         Add-PSTermSortMenu -Menu $menu -State $State -Folder ''
         [void](Add-PSTermMenuItem $menu 'Add separator' { Invoke-PSTermAddSeparator -State $State -Folder '' }.GetNewClosure() 'A line at the end of the top level, with a label if you like. Sorting keeps to each side of a line.')
         [void]$menu.Items.Add('-')
-        [void](Add-PSTermMenuItem $menu 'Scan the network for SSH...' { Show-PSTermNetworkScan -State $State }.GetNewClosure() 'Find SSH servers in an address range and add the ones you pick.')
+        [void](Add-PSTermMenuItem $menu 'Scan network for SSH...' { Show-PSTermNetworkScan -State $State }.GetNewClosure() 'Find SSH servers in an address range and add the ones you select.')
         [void](Add-PSTermMenuItem $menu 'Import from CSV...' { Invoke-PSTermImportCsv -State $State }.GetNewClosure() 'Create connections from a spreadsheet export.')
         [void](Add-PSTermMenuItem $menu 'Import PSTerm session file...' { Invoke-PSTermImportSessions -State $State }.GetNewClosure())
         $menu.Show($Location)
@@ -846,7 +857,7 @@ function Show-PSTermTreeContext {
             [void](Add-PSTermMenuItem $menu 'New subfolder...' { Invoke-PSTermNewFolder -State $State -Parent $path }.GetNewClosure())
             [void]$menu.Items.Add('-')
             [void](Add-PSTermMenuItem $menu 'Folder settings...' { [void](Invoke-PSTermEditProfile -State $State -FolderMode -FolderPath $path) }.GetNewClosure() 'The settings every new connection in this folder starts with: user, password, ports, terminal, logging, auto-enable. Connections here and in subfolders use its user and password when nothing nearer sets them, its automatic host key acceptance, and its logging unless they log themselves.')
-            [void](Add-PSTermMenuItem $menu 'Rename...' { Invoke-PSTermRenameFolder -State $State -Path $path }.GetNewClosure() 'Rename the folder (F2).')
+            (Add-PSTermMenuItem $menu 'Rename...' { Invoke-PSTermRenameFolder -State $State -Path $path }.GetNewClosure() 'Rename the folder.').ShortcutKeyDisplayString = 'F2'
             [void](Add-PSTermMenuItem $menu 'Check names in DNS...' { Invoke-PSTermDnsCheck -State $State -Folder $path }.GetNewClosure() 'Look up the connections in this folder and its subfolders in DNS: offers the names DNS gives their addresses, new addresses for names that moved, and lists names DNS does not know. Uses the folder''s DNS domain.')
             $node = $Node
             [void](Add-PSTermMenuItem $menu $(if ($Node.IsExpanded) { 'Collapse' } else { 'Expand' }) { if ($node.IsExpanded) { $node.Collapse($true) } else { $node.Expand() } }.GetNewClosure())
@@ -858,16 +869,16 @@ function Show-PSTermTreeContext {
             [void]$menu.Items.Add('-')
             [void](Add-PSTermMenuItem $menu 'Export folder...' { Invoke-PSTermExportSessions -State $State -Scope Folder -Target $path }.GetNewClosure() 'Save this folder, its settings and its connections to a file you can share.')
             [void](Add-PSTermMenuItem $menu 'Import CSV into this folder...' { Invoke-PSTermImportCsv -State $State -Folder $path }.GetNewClosure())
-            [void](Add-PSTermMenuItem $menu 'Scan for SSH into this folder...' { Show-PSTermNetworkScan -State $State -Folder $path }.GetNewClosure() 'Find SSH servers in an address range and add the ones you pick here.')
-            [void](Add-PSTermMenuItem $menu 'Delete folder' { Invoke-PSTermDeleteFolder -State $State -Path $path }.GetNewClosure() 'Delete the folder.')
+            [void](Add-PSTermMenuItem $menu 'Scan for SSH into this folder...' { Show-PSTermNetworkScan -State $State -Folder $path }.GetNewClosure() 'Find SSH servers in an address range and add the ones you select here.')
+            (Add-PSTermMenuItem $menu 'Delete folder' { Invoke-PSTermDeleteFolder -State $State -Path $path }.GetNewClosure() 'Delete the folder.').ShortcutKeyDisplayString = 'Del'
         }
         's' {
             $sid = $info.Value
-            [void](Add-PSTermMenuItem $menu 'Rename...' { Invoke-PSTermLabelSeparator -State $State -Id $sid }.GetNewClosure() 'The label on the line, such as "Core" or "Access"; empty for a plain line (F2).')
+            (Add-PSTermMenuItem $menu 'Rename...' { Invoke-PSTermLabelSeparator -State $State -Id $sid }.GetNewClosure() 'The label on the line, such as "Core" or "Access"; empty for a plain line.').ShortcutKeyDisplayString = 'F2'
             Add-PSTermSortMenu -Menu $menu -State $State -Folder ([string](Get-PSTermEntryFolder -Store $State.Store -Kind s -Value $sid))
             Add-PSTermArrangeMenu -Menu $menu -State $State -Kind s -Value $sid
             [void]$menu.Items.Add('-')
-            [void](Add-PSTermMenuItem $menu 'Remove separator' { Invoke-PSTermRemoveSeparator -State $State -Id $sid }.GetNewClosure() 'Take the line away. The connections stay where they are.')
+            (Add-PSTermMenuItem $menu 'Remove separator' { Invoke-PSTermRemoveSeparator -State $State -Id $sid }.GetNewClosure() 'Take the line away. The connections stay where they are.').ShortcutKeyDisplayString = 'Del'
         }
         'com' {
             $port = $info.Value
@@ -911,7 +922,7 @@ function Add-PSTermConnectAsMenu {
         $other = $as.DropDownItems.Add('Other user...')
         $other.Add_Click({ Connect-PSTermProfileAs -State $State -Id $id }.GetNewClosure())
     }
-    $manage = $as.DropDownItems.Add('Manage credentials...')
+    $manage = $as.DropDownItems.Add('Manage credentials')
     $manage.Add_Click({ Show-PSTermCredentialManager -State $State }.GetNewClosure())
 }
 
@@ -979,7 +990,7 @@ function Invoke-PSTermDeleteFolder {
     $contents = $false
     if ($inside.Count -gt 0) {
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Delete folder' -Buttons YesNo -YesText 'Delete all' -NoText 'Keep' -Level Warning `
-            -Message "'$Path' holds $($inside.Count) connection(s).`r`n`r`nDelete the folder AND its connections?"
+            -Message "'$Path' holds $(Format-PSTermCount $inside.Count 'connection').`r`n`r`nDelete the folder AND its connections?"
         if ($answer -ne 'Yes') { return }
         $contents = $true
     }
@@ -1041,7 +1052,7 @@ function Invoke-PSTermDeleteSelected {
 # =============================================================================
 # Several rows at once
 # =============================================================================
-# Ctrl+click and Shift+click (a range, as in Explorer) pick rows; with the tick boxes on, a box on a
+# Ctrl+click and Shift+click (a range, as in Explorer) pick rows; with the check boxes on, a box on a
 # folder or a separator picks the connections under it. What is picked is held by the list control
 # (ThemedTreeView.SelectedNodes); the commands here read it as connections, folders and separators.
 
@@ -1130,7 +1141,7 @@ function Switch-PSTermSelectMode {
     $State.Tree.CheckMode = -not $State.Tree.CheckMode
     Update-PSTermTreeButtons -State $State
     if ($State.Tree.CheckMode) {
-        Set-PSTermStatusMessage -State $State -Message 'Tick connections to pick them. A box on a folder or a separator picks everything under it. Ctrl+click and Shift+click work too.'
+        Set-PSTermStatusMessage -State $State -Message 'Check connections to select them. A box on a folder or a separator selects everything under it. Ctrl+click and Shift+click work too.'
     }
     elseif (-not $State.SelectionNote) { Set-PSTermStatusMessage -State $State -Message '' }
     $State.Tree.Focus() | Out-Null
@@ -1141,7 +1152,7 @@ function Invoke-PSTermConnectSelection {
     param([Parameter(Mandatory)]$State)
 
     $ids = @((Get-PSTermTreeSelection -State $State).ProfileIds | Where-Object { Get-PSTermProfileById -Store $State.Store -Id $_ })
-    if ($ids.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Pick connections to open.' -Level Warning; return }
+    if ($ids.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Select connections to open.' -Level Warning; return }
     if ($ids.Count -gt 10) {
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Connect' -Buttons YesNo -YesText "Open $($ids.Count)" -NoText 'Cancel' -Level Warning `
             -Message "Open $($ids.Count) connections at once?`r`n`r`nEach gets a tab of its own and logs in."
@@ -1156,7 +1167,7 @@ function Invoke-PSTermEditSelection {
     param([Parameter(Mandatory)]$State)
 
     $ids = @((Get-PSTermTreeSelection -State $State).ProfileIds)
-    if ($ids.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Pick connections to change.' -Level Warning; return }
+    if ($ids.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Select connections to change.' -Level Warning; return }
     [void](Show-PSTermBulkEdit -State $State -Ids $ids)
 }
 
@@ -1168,7 +1179,7 @@ function Invoke-PSTermDeleteSelection {
     $folders = @($picked.Folders)
     $direct = @($picked.DirectIds | Where-Object { Get-PSTermProfileById -Store $State.Store -Id $_ })
     $separators = @($picked.Separators)
-    if ($direct.Count + $folders.Count + $separators.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Nothing is picked to delete.' -Level Warning; return }
+    if ($direct.Count + $folders.Count + $separators.Count -eq 0) { Set-PSTermStatusMessage -State $State -Message 'Nothing is selected to delete.' -Level Warning; return }
 
     # Everything a picked folder holds goes with it, hidden by a search or not.
     $held = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -1269,7 +1280,7 @@ function Show-PSTermSelectionMenu {
     [void]$menu.Items.Add('-')
     $plural = $(if ($count -ne 1) { 's' } else { '' })
     [void](Add-PSTermMenuItem $menu "Connect ($count)" { Invoke-PSTermConnectSelection -State $State }.GetNewClosure() "Open the $count connection$plural, each in a tab of its own (Enter)." $any)
-    [void](Add-PSTermMenuItem $menu 'Change settings...' { Invoke-PSTermEditSelection -State $State }.GetNewClosure() 'Change one setting, or several, on all of them at once. Only the settings you tick are touched (F2).' $any)
+    [void](Add-PSTermMenuItem $menu 'Change settings...' { Invoke-PSTermEditSelection -State $State }.GetNewClosure() 'Change one setting, or several, on all of them at once. Only the settings you check are touched (F2).' $any)
     [void](Add-PSTermMenuItem $menu 'Duplicate' { Invoke-PSTermDuplicateSelection -State $State }.GetNewClosure() 'Make a copy of each (without passwords).' $any)
     $allPinned = $any -and (@($ids | Where-Object { Test-PSTermPinned -Store $State.Store -Id $_ }).Count -eq $count)
     [void](Add-PSTermMenuItem $menu $(if ($allPinned) { 'Unpin' } else { 'Pin to top' }) { Switch-PSTermPinnedSelection -State $State }.GetNewClosure() 'Keep them in the Pinned list at the top, or take them out of it.' $any)
@@ -1277,7 +1288,7 @@ function Show-PSTermSelectionMenu {
     $move = $menu.Items.Add('Move to folder')
     $move.ToolTipText = 'Put all of them in another folder. You can also drag them there.'
     $move.Enabled = ($any -and $picked.Folders.Count -eq 0)
-    if ($picked.Folders.Count -gt 0) { $move.ToolTipText = 'A folder is picked as well: drag the rows to move them.' }
+    if ($picked.Folders.Count -gt 0) { $move.ToolTipText = 'A folder is selected as well: drag the rows to move them.' }
     $move.DropDown.Renderer = $menu.Renderer
     $move.DropDown.BackColor = $State.Theme.Surface
     $move.DropDown.ForeColor = $State.Theme.Text
@@ -1294,7 +1305,7 @@ function Show-PSTermSelectionMenu {
     [void]$menu.Items.Add('-')
     [void](Add-PSTermMenuItem $menu 'Export...' { Invoke-PSTermExportSessions -State $State -Scope Selection -Ids $ids }.GetNewClosure() 'Save these connections to a file you can share. Passwords are not included.' $any)
     [void](Add-PSTermMenuItem $menu 'Select only this one' { $State.Tree.NarrowSelection() }.GetNewClosure() 'Back to the row with the focus (Esc).')
-    $delete = Add-PSTermMenuItem $menu 'Delete...' { Invoke-PSTermDeleteSelection -State $State }.GetNewClosure() 'Delete everything picked, after one question.'
+    $delete = Add-PSTermMenuItem $menu 'Delete' { Invoke-PSTermDeleteSelection -State $State }.GetNewClosure() 'Delete everything selected, after one question.'
     $delete.ShortcutKeyDisplayString = 'Del'
     $menu.Show($Location)
 }

@@ -312,6 +312,6 @@ function Initialize-PSTermCore {
         if (Test-Path -LiteralPath $tempDll) {
             Remove-Item -LiteralPath $tempDll -Force -ErrorAction SilentlyContinue
         }
-        throw "Failed to compile the PSTerm core.`n$($_.Exception.Message)"
+        throw "PSTerm could not build its program files. Check that the folder is complete and not blocked.`n`n$($_.Exception.Message)"
     }
 }

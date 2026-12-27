@@ -86,8 +86,10 @@ namespace PSTerm.Render
     {
         public readonly string Text;
         public readonly int LineCount;
+        /// <summary>The far end asked for bracketed paste, which normally holds the text until Enter.</summary>
+        public readonly bool Bracketed;
         public bool Cancel;
-        public TerminalPasteEventArgs(string text, int lineCount) { Text = text; LineCount = lineCount; }
+        public TerminalPasteEventArgs(string text, int lineCount, bool bracketed) { Text = text; LineCount = lineCount; Bracketed = bracketed; }
     }
 
     /// <summary>GDI entry points used by the batched text path.</summary>
@@ -409,6 +411,132 @@ namespace PSTerm.Render
 
         protected override AccessibleObject CreateAccessibilityInstance() { return new TerminalAccessible(this); }
 
+        /// <summary>
+        /// True while the line at the cursor asks for a password, a PIN or the like. The accessible
+        /// object then says it is protected, so that a screen reader does not speak what is typed.
+        /// </summary>
+        public bool AtPasswordPrompt()
+        {
+            lock (_sync)
+            {
+                ScreenBuffer screen = _term.Screen;
+                int row = screen.HistoryCount + _term.CursorY;
+                return row < screen.TotalLines && PSTerm.Io.SessionLogger.IsPasswordPrompt(WholeLine(screen, row));
+            }
+        }
+
+        // The row and the rows it wrapped from. Call with the lock held.
+        private static string WholeLine(ScreenBuffer screen, int row)
+        {
+            string text = screen.GetLineText(row);
+            for (int above = row - 1; above >= 0 && above >= row - 8 && screen.GetAbsolute(above).Wrapped; above--)
+                text = screen.GetLineText(above) + text;
+            return text.TrimEnd();
+        }
+
+        // ---- new output for screen readers ----------------------------------------------
+        // Off by default. While off there is no timer and nothing is looked at.
+
+        private Timer _announceTimer;
+        private long _announceFrom;          // first line (buffer row + lines dropped) not announced yet
+        private string _announcedLine = "";  // what the cursor line said when it was last announced
+        private long _announcedBytes;
+        private int _typedTick = unchecked(Environment.TickCount - 60000);
+
+        /// <summary>
+        /// Tell screen readers about new output (a UI Automation notification, at most once a second,
+        /// while this terminal has the keyboard). Password prompts are never announced.
+        /// </summary>
+        public bool AnnounceOutput
+        {
+            get { return _announceTimer != null; }
+            set
+            {
+                if (value == (_announceTimer != null)) return;
+                if (value)
+                {
+                    SkipAnnouncement();
+                    _announceTimer = new Timer();
+                    _announceTimer.Interval = 1000;
+                    _announceTimer.Tick += OnAnnounceTick;
+                    _announceTimer.Start();
+                }
+                else
+                {
+                    _announceTimer.Stop();
+                    _announceTimer.Dispose();
+                    _announceTimer = null;
+                }
+            }
+        }
+
+        private void OnAnnounceTick(object sender, EventArgs e)
+        {
+            if (BytesFed == _announcedBytes) return;
+            // Output nobody is looking at is not read out later.
+            if (!Focused || !IsHandleCreated) { SkipAnnouncement(); return; }
+            string text = TakeNewOutput();
+            if (text.Length > 0) UiaNotification.Raise(Handle, text);
+        }
+
+        private void SkipAnnouncement()
+        {
+            _announcedBytes = BytesFed;
+            lock (_sync)
+            {
+                ScreenBuffer screen = _term.Screen;
+                _announceFrom = screen.ScrolledLines + _term.CursorY;
+                _announcedLine = WholeLine(screen, screen.HistoryCount + _term.CursorY);
+            }
+        }
+
+        /// <summary>
+        /// The output that arrived since the last call, as it is to be announced: whole lines, and the
+        /// line at the cursor once nothing has been typed for a moment (a screen reader speaks typed
+        /// keys itself). At most the last twenty lines. Nothing from a full-screen program.
+        /// </summary>
+        public string TakeNewOutput()
+        {
+            _announcedBytes = BytesFed;
+            lock (_sync)
+            {
+                if (_term.IsAlternateScreen) return "";
+                ScreenBuffer screen = _term.Screen;
+                long evicted = screen.ScrolledLines - screen.HistoryCount;
+                long cursor = screen.ScrolledLines + _term.CursorY;
+                // The screen was cleared or reset: start again from here.
+                if (cursor < _announceFrom) { _announceFrom = cursor; _announcedLine = ""; }
+                long from = Math.Max(Math.Max(_announceFrom, evicted), cursor - 20);
+
+                List<string> lines = new List<string>();
+                for (long key = from; key < cursor; key++)
+                {
+                    int row = (int)(key - evicted);
+                    if (row >= screen.TotalLines) break;
+                    if (screen.GetAbsolute(row).Wrapped) continue;   // read with the row it goes on in
+                    string line = WholeLine(screen, row);
+                    if (line.Length == 0 || PSTerm.Io.SessionLogger.IsPasswordPrompt(line)) continue;
+                    // A prompt already read out is not read again because Return was pressed on it.
+                    if (key == _announceFrom && line == _announcedLine) continue;
+                    lines.Add(line);
+                }
+
+                string last = WholeLine(screen, screen.HistoryCount + _term.CursorY);
+                bool typing = unchecked(Environment.TickCount - _typedTick) < 1500;
+                if (!typing)
+                {
+                    // A prompt like the one before is new when it is on a new line.
+                    if ((cursor != _announceFrom || last != _announcedLine) && last.Length > 0 && !PSTerm.Io.SessionLogger.IsPasswordPrompt(last)) lines.Add(last);
+                    _announcedLine = last;
+                }
+                else if (cursor != _announceFrom) _announcedLine = "";
+                _announceFrom = cursor;
+
+                string text = string.Join("\n", lines.ToArray());
+                return text.Length > 1500 ? text.Substring(text.Length - 1500) : text;
+            }
+        }
+
         /// <summary>Lock this around any access to the emulator from another thread.</summary>
         public object SyncRoot { get { return _sync; } }
 
@@ -684,6 +812,7 @@ namespace PSTerm.Render
         private void RaiseInput(string text, bool isPaste, bool isReply)
         {
             if (string.IsNullOrEmpty(text)) return;
+            if (!isReply) _typedTick = Environment.TickCount;
             EventHandler<TerminalInputEventArgs> h = Input;
             if (h == null) return;
 
@@ -2553,6 +2682,20 @@ namespace PSTerm.Render
 
         public void PasteText(string text)
         {
+            Paste(text, false);
+        }
+
+        /// <summary>
+        /// Send whole lines as a paste does, with the same questions, and Enter after the last one also
+        /// where the other end takes a paste as one block. False when nothing was sent.
+        /// </summary>
+        public bool SendLines(string text)
+        {
+            return Paste(text, true);
+        }
+
+        private bool Paste(string text, bool enter)
+        {
             // Normalise line endings: a device expects CR, not the CRLF that comes
             // off the Windows clipboard, and a stray LF would double-space input.
             text = text.Replace("\r\n", "\r").Replace("\n", "\r");
@@ -2561,27 +2704,26 @@ namespace PSTerm.Render
             // text. The one that matters is ESC: a clipboard carrying ESC[201~ would
             // end a bracketed paste early and let the rest run as typed commands.
             text = StripPasteControls(text);
-            if (text.Length == 0) return;
+            if (enter) text = text.TrimEnd('\r');
+            if (text.Length == 0) return false;
+            string asked = enter ? text + "\r" : text;
 
             bool bracketed;
             lock (_sync) { bracketed = _term.BracketedPaste; }
 
-            // A pasted line break is an Enter keypress. Bracketed paste lets the remote
-            // application hold the text back; without it every line runs immediately,
-            // so give the operator the chance to say no.
-            if (!bracketed)
-            {
-                int lines = 1;
-                foreach (char c in text) { if (c == '\r') lines++; }
-                if (text[text.Length - 1] == '\r') lines--;
+            // A pasted line break is an Enter keypress. Every paste with one is offered to whoever
+            // asks the operator, also under bracketed paste: the far end turns that mode on, and it
+            // must not be able to switch off the warning about "reload" or "write erase" by doing so.
+            int lines = 1;
+            foreach (char c in asked) { if (c == '\r') lines++; }
+            if (asked[asked.Length - 1] == '\r') lines--;
 
-                EventHandler<TerminalPasteEventArgs> confirm = PasteRequested;
-                if ((lines > 1 || OddCharacters.IsMatch(text)) && confirm != null)
-                {
-                    TerminalPasteEventArgs args = new TerminalPasteEventArgs(text, lines);
-                    confirm(this, args);
-                    if (args.Cancel) return;
-                }
+            EventHandler<TerminalPasteEventArgs> confirm = PasteRequested;
+            if ((asked.IndexOf('\r') >= 0 || OddCharacters.IsMatch(asked)) && confirm != null)
+            {
+                TerminalPasteEventArgs args = new TerminalPasteEventArgs(asked, lines, bracketed && !enter);
+                confirm(this, args);
+                if (args.Cancel) return false;
             }
 
             ScrollToBottom();
@@ -2590,12 +2732,13 @@ namespace PSTerm.Render
             {
                 // Bracketed paste lets the remote application tell pasted text from
                 // typed text, which is what stops editors auto-indenting a paste.
-                RaiseInput("\x1b[200~" + text + "\x1b[201~", true, false);
+                RaiseInput("\x1b[200~" + text + "\x1b[201~" + (enter ? "\r" : ""), true, false);
             }
             else
             {
-                RaiseInput(text, true, false);
+                RaiseInput(asked, true, false);
             }
+            return true;
         }
 
         /// <summary>Remove control characters other than Tab and CR from pasted text.</summary>
@@ -2865,6 +3008,7 @@ namespace PSTerm.Render
                 if (_renderTimer != null) { _renderTimer.Stop(); _renderTimer.Dispose(); }
                 if (_blinkTimer != null) { _blinkTimer.Stop(); _blinkTimer.Dispose(); }
                 if (_zoomTimer != null) { _zoomTimer.Stop(); _zoomTimer.Dispose(); }
+                if (_announceTimer != null) { _announceTimer.Stop(); _announceTimer.Dispose(); }
                 DisposeBackBuffer();
                 DisposeFonts();
                 DisposeCaches();

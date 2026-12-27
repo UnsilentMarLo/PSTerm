@@ -77,6 +77,8 @@ public sealed class MacSettings
     public bool CopyOnSelect { get; set; }
     /// <summary>Text a device sends in a colour the background swallows (black on a dark terminal) is lightened or darkened.</summary>
     public bool KeepReadable { get; set; } = true;
+    /// <summary>Read new output of the terminal being typed in to the screen reader (macOS only).</summary>
+    public bool AnnounceOutput { get; set; }
     /// <summary>The terminal colours where no connection or folder sets any.</summary>
     public string TerminalScheme { get; set; } = "";
     public string TerminalForeground { get; set; } = "";
@@ -89,6 +91,10 @@ public sealed class MacSettings
     public Dictionary<string, string> KeyBindings { get; set; } = new();
     /// <summary>Keys that send a snippet, by snippet id.</summary>
     public Dictionary<string, string> SnippetKeys { get; set; } = new();
+    /// <summary>The snippet button bar (snippetBarVisible and snippetButtons on Windows): whether it is shown,
+    /// and the ids of the snippets that have a button, in the order of the buttons.</summary>
+    public bool SnippetBarVisible { get; set; }
+    public List<string> SnippetButtons { get; set; } = new();
 
     /// <summary>The theme the settings describe, with the window colours chosen for it.</summary>
     public PSTerm.Desktop.Chrome.ChromeTheme ChromeTheme()
@@ -98,6 +104,9 @@ public sealed class MacSettings
 
     /// <summary>What the file held when these settings were read from it or written to it.</summary>
     private string _loaded = "";
+
+    /// <summary>These were read from the file (and are not the defaults that stand in for it).</summary>
+    internal bool FromFile => _loaded.Length > 0;
 
     /// <summary>Take every value from other settings (another profile folder's), keeping this object.</summary>
     public void CopyFrom(MacSettings other)
@@ -173,7 +182,7 @@ public sealed class MacSettings
     }
 }
 
-public sealed class MainWindow : Window
+public sealed partial class MainWindow : Window
 {
     private readonly MacSettings _settings = MacSettings.Load();
     private ProfileStore _store;
@@ -196,12 +205,13 @@ public sealed class MainWindow : Window
     private readonly Grid _split = new();
     private readonly DockPanel _sidebar = new();
     private readonly GridSplitter _splitter = new() { ResizeDirection = GridResizeDirection.Columns };
-    private readonly TextBox _searchBox = new() { PlaceholderText = "Search sessions", Classes = { "chrome" } };
+    private readonly TextBox _searchBox = new() { PlaceholderText = "Search connections", Classes = { "chrome" } };
     private readonly Button _sidebarButton = new() { Classes = { "chrome", "glyph" } };
     private readonly Button _sidebarExpand = new() { Classes = { "chrome", "glyph" } };
     private readonly Button _selectButton = new() { Classes = { "chrome", "glyph" } };
     private readonly SessionTreeView _tree = new();
     private readonly ScrollViewer _treeScroll = new();
+    private readonly TextBlock _noMatch = new() { Text = "No connection matches the search.", IsVisible = false, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 4, 12, 8) };
     private readonly Button _newButton = new() { Content = "New", Classes = { "chrome" } };
     private readonly Button _folderButton = new() { Content = "Folder", Classes = { "chrome" } };
     private readonly Button _editButton = new() { Content = "Edit", Classes = { "chrome" } };
@@ -277,7 +287,8 @@ public sealed class MainWindow : Window
         Opened += async (_, _) =>
         {
             _quickBox.Focus();
-            SetStatusMessage(Platform.Label(Key.N) + " for a new connection. Type a destination above and press Enter.");
+            var newKeys = Shortcuts.For("newconnection", _settings.KeyBindings);
+            SetStatusMessage((newKeys != null ? Shortcuts.Label(newKeys) + " for a new connection. Or type" : "Type") + " a destination in the Connect to box and press Enter.");
             if (_storeError != null)
                 _ = Ask.Show(this, "PSTerm", "The connection list could not be read, so it is not shown and nothing will be saved to it.", DataPaths.ProfilesFile + "\n\n" + _storeError, "OK");
             else
@@ -315,7 +326,7 @@ public sealed class MainWindow : Window
         var topBar = new Border { Padding = new Thickness(8, 6), Child = top, Tag = "background" };
         ToolTip.SetTip(_quickBox, "Type where to connect and press Enter: user@host, host:2222, telnet host, ttyUSB0:115200, a saved connection name, or shell.");
         ToolTip.SetTip(_connectButton, "Connect to what is typed in the box (Enter).");
-        ToolTip.SetTip(_menuButton, "The logs folder, keyboard and paste options, and the About box.");
+        ToolTip.SetTip(_menuButton, "New connections, tools, import and export, settings, updates and About.");
         _quickBox.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter) { e.Handled = true; QuickConnectNow(); }
@@ -339,16 +350,16 @@ public sealed class MainWindow : Window
         searchRow.Children.Add(_selectButton);
         searchRow.Children.Add(_sidebarButton);
         ToolTip.SetTip(_searchBox, "Filter the list by name, address or folder.");
-        ToolTip.SetTip(_sidebarButton, "Hide the session list.");
-        ToolTip.SetTip(_selectButton, "Show tick boxes in the list to pick several connections: then open, change, move or delete them together. A box on a folder or a separator picks everything under it. " + Platform.CommandKeyName + "+click and Shift+click work without the boxes.");
+        ToolTip.SetTip(_sidebarButton, "Hide the connection list.");
+        ToolTip.SetTip(_selectButton, "Show checkboxes in the list to select several connections: then open, change, move or delete them together. A box on a folder or a separator selects everything under it. " + Platform.CommandKeyName + "+click and Shift+click work without the boxes.");
         UpdateSelectButton();
         _selectButton.Click += (_, _) => ToggleSelectMode();
-        Avalonia.Automation.AutomationProperties.SetName(_sidebarButton, "Hide the session list");
-        Avalonia.Automation.AutomationProperties.SetName(_sidebarExpand, "Show the session list");
+        Avalonia.Automation.AutomationProperties.SetName(_sidebarButton, "Hide the connection list");
+        Avalonia.Automation.AutomationProperties.SetName(_sidebarExpand, "Show the connection list");
         Avalonia.Automation.AutomationProperties.SetName(_quickBox, "Connect to");
-        Avalonia.Automation.AutomationProperties.SetName(_searchBox, "Search sessions");
+        Avalonia.Automation.AutomationProperties.SetName(_searchBox, "Search connections");
         Avalonia.Automation.AutomationProperties.SetName(_ribbon, "Toolbar");
-        Avalonia.Automation.AutomationProperties.SetName(_tree, "Sessions");
+        Avalonia.Automation.AutomationProperties.SetName(_tree, "Connections");
         _searchBox.TextChanged += (_, _) => RefreshTree();
         _searchBox.KeyDown += (_, e) =>
         {
@@ -371,9 +382,9 @@ public sealed class MainWindow : Window
         }
         ToolTip.SetTip(_newButton, "New connection. If a folder is selected it is created inside it.");
         ToolTip.SetTip(_folderButton, "New folder (inside the selected folder, if there is one).");
-        ToolTip.SetTip(_editButton, "Edit the selected connection. With several picked: change settings on all of them at once.");
-        ToolTip.SetTip(_pinButton, "Pin the selected connection to the top of the list, or unpin it. With several picked: all of them.");
-        ToolTip.SetTip(_deleteButton, "Delete the selected connection or empty folder. With several picked: all of them, after one question.");
+        ToolTip.SetTip(_editButton, "Edit the selected connection. With several selected: change settings on all of them at once.");
+        ToolTip.SetTip(_pinButton, "Pin the selected connection to the top of the list, or unpin it. With several selected: all of them.");
+        ToolTip.SetTip(_deleteButton, "Delete the selected connection or folder. With several selected: all of them, after one question.");
         _newButton.Click += (_, _) => _ = NewConnection(SelectedFolder());
         _folderButton.Click += (_, _) => _ = NewFolder(_tree.Selected?.Kind == NodeKind.Folder ? _tree.Selected.Value : "");
         _editButton.Click += (_, _) =>
@@ -424,8 +435,10 @@ public sealed class MainWindow : Window
         _tree.MoveRequested += (node, delta) => MoveTreeEntry(node, delta);
 
         DockPanel.SetDock(searchRow, Dock.Top);
+        DockPanel.SetDock(_noMatch, Dock.Top);
         DockPanel.SetDock(buttons, Dock.Bottom);
         _sidebar.Children.Add(searchRow);
+        _sidebar.Children.Add(_noMatch);
         _sidebar.Children.Add(buttons);
         _sidebar.Children.Add(_treeScroll);
 
@@ -434,7 +447,7 @@ public sealed class MainWindow : Window
         _sidebarExpand.Width = _strip.Height; _sidebarExpand.Height = _strip.Height;
         _sidebarExpand.Content = IconBox("chevron-right");
         _sidebarExpand.BorderThickness = new Thickness(0, 0, 0, 1);
-        ToolTip.SetTip(_sidebarExpand, "Show the session list.");
+        ToolTip.SetTip(_sidebarExpand, "Show the connection list.");
         _sidebarExpand.Click += (_, _) => SetSidebar(true);
         DockPanel.SetDock(_sidebarExpand, Dock.Left);
         tabRow.Children.Add(_sidebarExpand);
@@ -479,6 +492,9 @@ public sealed class MainWindow : Window
         BuildFindBar();
         DockPanel.SetDock(_findBar, Dock.Top);
         right.Children.Add(_findBar);
+        InitSnippetBar();
+        DockPanel.SetDock(_snippetBar, Dock.Bottom);
+        right.Children.Add(_snippetBar);
         right.Children.Add(_terminals);
 
         _split.ColumnDefinitions = new ColumnDefinitions { new ColumnDefinition(_settings.SidebarWidth, GridUnitType.Pixel) { MinWidth = 180 }, new ColumnDefinition(4, GridUnitType.Pixel), new ColumnDefinition(1, GridUnitType.Star) { MinWidth = 300 } };
@@ -527,8 +543,8 @@ public sealed class MainWindow : Window
         _findBox.Height = row;
         _findBox.Width = 280;
         ToolTip.SetTip(_findBox, "The text to look for in the scrollback. Enter: older (back from the newest output); Shift+Enter: newer.");
-        ToolTip.SetTip(older, "The next match going back towards older output (Enter).");
-        ToolTip.SetTip(newer, "The next match towards newer output (Shift+Enter).");
+        ToolTip.SetTip(older, "The next match going back toward older output (Enter).");
+        ToolTip.SetTip(newer, "The next match toward newer output (Shift+Enter).");
         ToolTip.SetTip(close, "Close the find bar (Escape).");
         older.Click += (_, _) => FindNext(true);
         newer.Click += (_, _) => FindNext(false);
@@ -621,7 +637,7 @@ public sealed class MainWindow : Window
     {
         var text = new TextBlock
         {
-            Text = "No tab open. Type where to connect in the box above and press Enter, or double-click a saved connection.",
+            Text = "No tab open. Type where to connect in the Connect to box and press Enter, or double-click a saved connection.",
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = TextAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -638,6 +654,7 @@ public sealed class MainWindow : Window
         Foreground = new SolidColorBrush(t.Text);
         _sidebar.Background = new SolidColorBrush(t.Surface);
         _treeScroll.Background = new SolidColorBrush(t.Surface);
+        _noMatch.Foreground = new SolidColorBrush(t.TextMuted);
         _splitter.Background = new SolidColorBrush(t.Border);
         _terminals.Background = new SolidColorBrush(t.Background);
         _empty.Background = new SolidColorBrush(t.Background);
@@ -659,29 +676,41 @@ public sealed class MainWindow : Window
 
     private void BuildRibbon()
     {
-        string cmd = Platform.IsMac ? "⌘" : "Ctrl+Shift+";
-        _ribbon.Add("Connection", "new", "New", "new", "New connection. Opens the connection editor (type a destination in the box above instead).");
-        _ribbon.Add("Connection", "reconnect", "Reconnect", "reconnect", "Close this session and connect again with the same settings (" + cmd + "R).");
+        _ribbon.Add("Connection", "new", "New", "new", "New connection. Opens the connection editor (or type a destination in the Connect to box).");
+        _ribbon.Add("Connection", "reconnect", "Reconnect", "reconnect", "Close this session and connect again with the same settings.");
         _ribbon.Add("Connection", "duplicate", "Duplicate", "duplicate", "Open another session to the same device in a new tab.");
-        _ribbon.Add("Connection", "close", "Close", "close", "Close this tab (" + cmd + "W).");
-        _ribbon.Add("Edit", "paste", "Paste", "paste", "Paste the clipboard into the session (" + cmd + "V, or right-click).");
+        _ribbon.Add("Connection", "close", "Close", "close", "Close this tab.");
+        _ribbon.Add("Edit", "paste", "Paste", "paste", "Paste the clipboard into the session.");
         _ribbon.Add("Edit", "selectall", "Select all", "selectall", "Select everything in the terminal, scrollback included.");
-        _ribbon.Add("Terminal", "find", "Find", "find", "Search the scrollback (" + cmd + "F).");
-        _ribbon.Add("Terminal", "clear", "Clear", "clear", "Clear the scrollback (" + cmd + "K).");
-        _ribbon.Add("Terminal", "reset", "Reset", "reset", "Reset the terminal: clear the screen, the scrollback and any stuck modes or colours.");
+        _ribbon.Add("Terminal", "find", "Find", "find", "Search the scrollback.");
+        _ribbon.Add("Terminal", "clear", "Clear", "clear", "Clear the scrollback.");
+        _ribbon.Add("Terminal", "reset", "Reset", "reset", "Reset the terminal: clear the screen, the scrollback and any stuck modes or colors.");
         _ribbon.Add("Terminal", "transfer", "Transfer", "transfer", "Send or receive a file with XMODEM or YMODEM over a serial or Telnet connection.", dropDown: true);
         _ribbon.Add("Terminal", "break", "Break", "break", "Send a serial break (serial connections only). Used to interrupt a boot or reach a ROM monitor.");
-        _ribbon.Add("Automation", "creds", "Credentials", "creds", "Saved credentials: send a user name or password to the terminal, or manage the saved logins.", dropDown: true);
+        _ribbon.Add("Automation", "creds", "Credentials", "creds", "Saved credentials: send a user name or password to the terminal, or manage the saved credentials.", dropDown: true);
         _ribbon.Add("Automation", "broadcast", "Broadcast", "broadcast", "Send one line to several tabs at once.");
         _ribbon.Add("Automation", "snippets", "Snippets", "snippets", "Send a saved block of commands to the current connection, or manage the snippets.", dropDown: true);
         _ribbon.Add("Automation", "plugins", "Plugins", "plugins", "Plugins: read-only checks of many devices at once - health, interfaces, optics, inventory, topology.");
         _ribbon.Add("Automation", "rollout", "Rollout", "rollout", "Rollout: change many devices from one template and a table of values - plan, dry run, then apply with canary devices, rollback timers and an audit log.");
-        _ribbon.Add("Sessions", "import", "Import", "import", "Import connections from a CSV file, a PSTerm session file, PuTTY, ssh_config, SecureCRT or MobaXterm.", dropDown: true);
-        _ribbon.Add("Sessions", "export", "Export", "export", "Export connections to a PSTerm session file, for a backup or another PC (Windows too). Passwords are not included.", dropDown: true);
-        _ribbon.Add("View", "sidebar", "Sessions", "sidebar", "Show or hide the session list.", toggle: true);
+        _ribbon.Add("Connection list", "import", "Import", "import", "Import connections from a CSV file, a PSTerm session file, PuTTY, ssh_config, SecureCRT, MobaXterm or mRemoteNG.", dropDown: true);
+        _ribbon.Add("Connection list", "export", "Export", "export", "Export connections to a PSTerm session file, for a backup or another PC (Windows too). Passwords are not included.", dropDown: true);
+        _ribbon.Add("View", "sidebar", "Connections", "sidebar", "Show or hide the connection list.", toggle: true);
         _ribbon.Add("View", "layout", "Layout", "layout", "Show several tabs at once, side by side, one above the other or in a grid, and arrange them. A click on a tab puts it in the pane marked as active.", dropDown: true);
         _ribbon.Add("View", "theme", "Theme", "theme", "Switch between the dark and the light interface.");
         _ribbon.ItemClicked += OnRibbon;
+        UpdateKeyTips();
+    }
+
+    /// <summary>The toolbar tooltips that name keys follow Settings > Keys; called again when the menu is rebuilt.</summary>
+    private void UpdateKeyTips()
+    {
+        string Keys(string id) => Shortcuts.For(id, _settings.KeyBindings) is { } g ? " (" + Shortcuts.Label(g) + ")" : "";
+        void Tip(string key, string text) { if (_ribbon.Find(key) is { } item) item.Tip = text; }
+        Tip("reconnect", "Close this session and connect again with the same settings" + Keys("reconnect") + ".");
+        Tip("close", "Close this tab" + Keys("closetab") + ".");
+        Tip("find", "Search the scrollback" + Keys("find") + ".");
+        Tip("clear", "Clear the scrollback" + Keys("clearscrollback") + ".");
+        Tip("paste", "Paste the clipboard into the session (" + (Platform.IsMac ? "⌘V" : "Ctrl+Shift+V") + ", or right-click).");
     }
 
     private void OnRibbon(RibbonItem item, Rect anchor)
@@ -817,14 +846,14 @@ public sealed class MainWindow : Window
             Sub("Shell",
                 Cmd("newconnection", "New Connection...", () => _ = NewConnection(SelectedFolder())),
                 Cmd("localshell", "New Local Shell", OpenLocalShell),
-                Cmd("quickconnect", "Connect To...", FocusQuickConnect),
+                Cmd("quickconnect", "Connect To", FocusQuickConnect),
                 Cmd("duplicate", "Duplicate Tab", () => { if (_active != null) Open(_active.Profile, _active.Temporary); }),
                 new NativeMenuItemSeparator(),
                 Cmd("edit", "Edit Connection...", () => { if (_active != null && !_active.Temporary) _ = Edit(_active.Profile); }),
                 Cmd("reconnect", "Reconnect", () => _active?.Reconnect()),
                 Cmd("disconnect", "Disconnect", () => _active?.Disconnect()),
                 Cmd("break", "Send Break", SendBreak),
-                Sub("File Transfer", Transfers.Kinds.Select(k => (NativeMenuItemBase)Item(k.Label, () => _ = StartTransfer(k))).ToArray()),
+                Sub("File Transfer", Transfers.Kinds.Select(k => (NativeMenuItemBase)Item(k.MenuBarLabel, () => _ = StartTransfer(k))).ToArray()),
                 new NativeMenuItemSeparator(),
                 Item("Show Logs Folder", ShowLogs),
                 new NativeMenuItemSeparator(),
@@ -832,21 +861,25 @@ public sealed class MainWindow : Window
                     Item("From CSV File...", () => _ = ImportCsv()),
                     Item("From PSTerm Session File...", () => _ = ImportSessions()),
                     Item("From PuTTY .reg File...", () => _ = ImportPutty()),
-                    Item("From ssh_config Hosts", () => _ = ImportSshConfig()),
+                    Item(MenuText("From ssh_config Hosts"), () => _ = ImportSshConfig()),
                     Item("From SecureCRT Sessions...", () => _ = ImportSecureCrt()),
                     Item("From MobaXterm Export...", () => _ = ImportMobaXterm()),
+                    Item("From mRemoteNG File...", () => _ = ImportMRemoteNG()),
                     new NativeMenuItemSeparator(),
                     Item("From NetBox...", () => _ = ImportNetBox()),
                     Item("From LANCOM LMC...", () => _ = ImportLmc())),
                 Item("Export All Connections...", () => _ = ExportSessions("All", "")),
                 new NativeMenuItemSeparator(),
-                Cmd("broadcast", "Send to Several Tabs...", ShowBroadcast),
-                Cmd("plugins", "Plugins...", ShowPlugins),
+                Cmd("broadcast", "Broadcast to Several Tabs...", ShowBroadcast),
+                Cmd("plugins", "Plugins", ShowPlugins),
                 Cmd("rollout", "Rollout...", ShowRollout),
                 Cmd("comparebackups", "Compare Backups...", ShowBackupCompare),
+                Item("TFTP Server", ShowTftpServer),
                 Cmd("snippets", "Snippets...", () => ShowSnippetMenu(_ribbon.Find("snippets")?.Bounds ?? default)),
-                Item("Manage Snippets...", ShowSnippetManager),
-                Item("Manage Credentials...", ShowCredentialManager),
+                Item("Manage Snippets", ShowSnippetManager),
+                Item("Scratchpad", ShowScratchpad),
+                WorkspacesNativeItem(),
+                Item("Manage Credentials", ShowCredentialManager),
                 Item("Master Password...", () => _ = ShowMasterPassword()),
                 new NativeMenuItemSeparator(),
                 ProfileMenu(),
@@ -873,8 +906,9 @@ public sealed class MainWindow : Window
                 Item("Smaller", () => Zoom(-1), Key.OemMinus, KeyModifiers.Meta, new KeyGesture(Key.OemMinus, KeyModifiers.Control)),
                 Item("Default Size", () => Zoom(0), Key.D0, KeyModifiers.Meta, new KeyGesture(Key.D0, KeyModifiers.Control)),
                 new NativeMenuItemSeparator(),
-                Cmd("sidebar", "Show or Hide Session List", () => SetSidebar(!_sidebar.IsVisible)),
+                Cmd("sidebar", "Show or Hide Connection List", () => SetSidebar(!_sidebar.IsVisible)),
                 Item("Dark or Light Interface", ToggleTheme),
+                Item("Show or Hide Snippet Buttons", () => ChangeSnippetBar("", null, !_settings.SnippetBarVisible)),
                 new NativeMenuItemSeparator(),
                 _optionMetaItem,
                 _highlightItem,
@@ -892,7 +926,7 @@ public sealed class MainWindow : Window
                 Item("Layout: Nine", () => SetPaneLayout("Grid9")),
                 new NativeMenuItemSeparator(),
                 Cmd("splitright", "Split Pane to the Right", () => SplitActivePane(DockEdge.Right)),
-                Cmd("splitdown", "Split Pane Downwards", () => SplitActivePane(DockEdge.Bottom)),
+                Cmd("splitdown", "Split Pane Down", () => SplitActivePane(DockEdge.Bottom)),
                 Cmd("closepane", "Close Pane", () => ClosePaneAt(-1)),
                 new NativeMenuItemSeparator(),
                 Cmd("nextpane", "Next Pane", () => SelectNextPane(1)),
@@ -907,33 +941,97 @@ public sealed class MainWindow : Window
                 Item("About PSTerm", () => _ = ShowAbout())),
         };
         NativeMenu.SetMenu(this, menu);
+        UpdateKeyTips();
     }
 
-    /// <summary>The Menu button beside Connect.</summary>
+    /// <summary>The Menu button beside Connect, with the entries of the Windows build's menu. On Linux it is the
+    /// only menu there is.</summary>
     private void ShowMainMenu()
     {
-        var logs = new MenuItem { Header = "Show logs folder" };
-        logs.Click += (_, _) => ShowLogs();
+        MenuItem Entry(string header, Action action, string? keys = null)
+        {
+            var m = new MenuItem { Header = header };
+            if (keys != null) m.InputGesture = Shortcuts.For(keys, _settings.KeyBindings);
+            m.Click += (_, _) => action();
+            return m;
+        }
         var meta = new MenuItem { Header = "Use " + Platform.AltKeyName + " as Meta key", ToggleType = MenuItemToggleType.CheckBox, IsChecked = _settings.OptionIsMeta };
         meta.Click += (_, _) => ToggleOptionMeta();
         var paste = new MenuItem { Header = "Ask before pasting several lines", ToggleType = MenuItemToggleType.CheckBox, IsChecked = _settings.ConfirmMultiLinePaste };
         paste.Click += (_, _) => { _settings.ConfirmMultiLinePaste = !_settings.ConfirmMultiLinePaste; _settings.Save(); };
         var ports = new MenuItem { Header = "Show detected serial ports", ToggleType = MenuItemToggleType.CheckBox, IsChecked = _settings.DetectSerialPorts };
         ports.Click += (_, _) => { _settings.DetectSerialPorts = !_settings.DetectSerialPorts; _settings.Save(); _detectedPorts = DetectPorts(); RefreshTree(); };
-        var about = new MenuItem { Header = "About PSTerm" };
-        about.Click += (_, _) => _ = ShowAbout();
-        var update = new MenuItem { Header = "Check for updates..." };
-        update.Click += (_, _) => _ = CheckForUpdatesNow();
-        var settings = new MenuItem { Header = "Settings...", InputGesture = Shortcuts.For("settings", _settings.KeyBindings) };
-        settings.Click += (_, _) => _ = ShowSettings();
-        var palette = new MenuItem { Header = "Command palette...", InputGesture = Shortcuts.For("palette", _settings.KeyBindings) };
-        palette.Click += (_, _) => ShowPalette();
         var menu = new ContextMenu
         {
-            ItemsSource = new object[] { settings, palette, new Separator(), logs, new Separator(), meta, paste, ports, new Separator(), update, about },
+            ItemsSource = new object[]
+            {
+                Entry("Command palette...", ShowPalette, "palette"),
+                new Separator(),
+                Entry("New connection...", () => _ = NewConnection(SelectedFolder()), "newconnection"),
+                Entry("New local shell", OpenLocalShell, "localshell"),
+                Entry("New folder...", () => _ = NewFolder("")),
+                Entry("Credentials", ShowCredentialManager),
+                Entry("Master password...", () => _ = ShowMasterPassword()),
+                Entry("Plugins", ShowPlugins, "plugins"),
+                Entry("Rollout...", ShowRollout, "rollout"),
+                Entry("Compare backups...", ShowBackupCompare, "comparebackups"),
+                Entry("TFTP server", ShowTftpServer),
+                Entry("Broadcast to several tabs...", ShowBroadcast, "broadcast"),
+                Entry("Manage snippets", ShowSnippetManager),
+                Entry("Scratchpad", ShowScratchpad),
+                WorkspacesMenu(),
+                new Separator(),
+                new MenuItem { Header = "Import", ItemsSource = ImportEntries() },
+                Entry("Export all connections...", () => _ = ExportSessions("All", "")),
+                new Separator(),
+                Entry("Settings...", () => _ = ShowSettings(), "settings"),
+                ProfileMenuItem(),
+                Entry("Switch between dark and light", ToggleTheme),
+                SnippetBarMenuItem(),
+                meta, paste, ports,
+                new Separator(),
+                Entry("Open the PSTerm folder", () => Platform.OpenFolder(DataPaths.Root)),
+                Entry("Show logs folder", ShowLogs),
+                Entry("Check for updates", () => _ = CheckForUpdatesNow()),
+                new Separator(),
+                Entry("About PSTerm", () => _ = ShowAbout()),
+            },
             Placement = PlacementMode.BottomEdgeAlignedRight,
         };
+        _mainMenu = menu;
         menu.Open(_menuButton);
+    }
+
+    /// <summary>The Menu button's menu as it was last opened (the tests read it).</summary>
+    private ContextMenu? _mainMenu;
+
+    /// <summary>Profile in the Menu button's menu: the same choices as Shell > Profile.</summary>
+    private MenuItem ProfileMenuItem()
+    {
+        var list = DataPaths.ProfileList();
+        var current = list.FirstOrDefault(e => e.Current);
+        var items = new List<object>();
+        foreach (var entry in list)
+        {
+            var e = entry;
+            var item = MenuEntry(e.Folder.Length > 0 ? MenuText(e.Name) : "Default (Profiles in the PSTerm folder)",
+                () => { if (!e.Current) _ = SetNewProfileFolder(e.Folder, e.Name, quiet: true); }, true, DataPaths.Resolve(e.Folder));
+            item.ToggleType = MenuItemToggleType.CheckBox;
+            item.IsChecked = e.Current;
+            items.Add(item);
+        }
+        items.Add(new Separator());
+        items.Add(MenuEntry("Add a profile folder...", () => _ = AddProfileFolder()));
+        var others = list.Where(e => e.Folder.Length > 0 && !e.Current).ToList();
+        if (others.Count > 0)
+            items.Add(new MenuItem { Header = "Take off the list", ItemsSource = others.Select(e => (object)MenuEntry(MenuText(e.Name), () => TakeOffProfileList(e.Folder))).ToList() });
+        return new MenuItem { Header = current is { Folder.Length: > 0 } ? "Profile: " + MenuText(current.Name) : "Profile", ItemsSource = items };
+    }
+
+    private void TakeOffProfileList(string folder)
+    {
+        DataPaths.SaveProfileList(DataPaths.ProfileList(saved: true).Where(x => x.Folder.Length > 0 && x.Folder != folder));
+        BuildMenu();
     }
 
     // ---- updates (UpdateUi.ps1) ----
@@ -1049,6 +1147,7 @@ public sealed class MainWindow : Window
     {
         var roots = SessionTreeModel.Build(_store, _searchBox.Text ?? "", _collapsed, _detectedPorts, _settings.DetectedPortBaud);
         _tree.SetNodes(roots, new HashSet<string>(_store.Pinned()));
+        _noMatch.IsVisible = Filtering && roots.Count == 0;
         UpdateTreeButtons();
         _ = LookUpAddresses();
     }
@@ -1077,7 +1176,7 @@ public sealed class MainWindow : Window
         }
         if (pending.Count == 0) return;
         _lookingUp = true;
-        SetStatusMessage("Looking up " + pending.Count + " address(es) to sort by...");
+        SetStatusMessage("Looking up " + pending.Count + (pending.Count == 1 ? " address" : " addresses") + " to sort by...");
         await Task.WhenAny(Task.WhenAll(pending.Select(x => x.Answer)), Task.Delay(20000));
         foreach (var (id, host, answer) in pending)
         {
@@ -1259,7 +1358,7 @@ public sealed class MainWindow : Window
     {
         _tree.CheckMode = !_tree.CheckMode;
         UpdateSelectButton();
-        if (_tree.CheckMode) SetStatusMessage("Tick connections to pick them. A box on a folder or a separator picks everything under it. " + Platform.CommandKeyName + "+click and Shift+click work too.");
+        if (_tree.CheckMode) SetStatusMessage("Check connections to select them. A box on a folder or a separator selects everything under it. " + Platform.CommandKeyName + "+click and Shift+click work too.");
         else if (_selectionNote.Length == 0) SetStatusMessage("Ready");
         _tree.Focus();
     }
@@ -1278,7 +1377,7 @@ public sealed class MainWindow : Window
             _selectButton.ClearValue(Button.BackgroundProperty);
             _selectButton.ClearValue(Button.BorderBrushProperty);
         }
-        Avalonia.Automation.AutomationProperties.SetName(_selectButton, _tree.CheckMode ? "Hide the tick boxes" : "Show tick boxes to pick several connections");
+        Avalonia.Automation.AutomationProperties.SetName(_selectButton, _tree.CheckMode ? "Hide the checkboxes" : "Show checkboxes to select several connections");
     }
 
     /// <summary>Open every picked connection, each in a tab of its own.</summary>
@@ -1286,7 +1385,7 @@ public sealed class MainWindow : Window
     {
         RefreshFromDisk();
         var profiles = ProfilesOf(PickedSelection().ProfileIds);
-        if (profiles.Count == 0) { SetStatusMessage("Pick connections to open.", 1); return; }
+        if (profiles.Count == 0) { SetStatusMessage("Select connections to open.", 1); return; }
         if (profiles.Count > 10)
         {
             int answer = await Ask.Show(this, "Connect", "Open " + profiles.Count + " connections at once?\n\nEach gets a tab of its own and logs in.", null, "Cancel", "Open " + profiles.Count);
@@ -1301,11 +1400,11 @@ public sealed class MainWindow : Window
     {
         RefreshFromDisk();
         var ids = PickedSelection().ProfileIds.Where(id => _store.Profiles.Any(p => p.Id == id)).ToList();
-        if (ids.Count == 0) { SetStatusMessage("Pick connections to change.", 1); return; }
+        if (ids.Count == 0) { SetStatusMessage("Select connections to change.", 1); return; }
         var dlg = new BulkEditWindow(_store, ProfilesOf(ids));
         await dlg.ShowDialog(this);
         if (dlg.Changes == null) return;
-        if (dlg.Changes.Count == 0) { SetStatusMessage("Nothing was ticked, so nothing was changed."); return; }
+        if (dlg.Changes.Count == 0) { SetStatusMessage("Nothing was checked, so nothing was changed."); return; }
         // What another computer saved while the window was open is kept: the change is made on the list as it is now.
         RefreshFromDisk();
         int count = BulkChanges.Set(_store, ids, dlg.Changes);
@@ -1354,7 +1453,7 @@ public sealed class MainWindow : Window
         var folders = sel.Folders;
         var direct = sel.DirectIds.Where(id => _store.Profiles.Any(p => p.Id == id)).ToList();
         var separators = sel.Separators;
-        if (direct.Count + folders.Count + separators.Count == 0) { SetStatusMessage("Nothing is picked to delete.", 1); return; }
+        if (direct.Count + folders.Count + separators.Count == 0) { SetStatusMessage("Nothing is selected to delete.", 1); return; }
 
         // Everything a picked folder holds goes with it, hidden by a search or not.
         bool InFolder(string folder, string path) => folder.Equals(path, StringComparison.OrdinalIgnoreCase) || SessionMoves.IsBelow(folder, path);
@@ -1366,16 +1465,29 @@ public sealed class MainWindow : Window
         if (direct.Count > 0) what.Add(direct.Count + " connection" + (direct.Count != 1 ? "s" : ""));
         if (folders.Count > 0)
             what.Add(folders.Count + " folder" + (folders.Count != 1 ? "s" : "")
-                + (held.Count > 0 ? " with the " + held.Count + " connection" + (held.Count != 1 ? "s" : "") + " in " + (folders.Count != 1 ? "them" : "it") : ""));
+                + (held.Count > 0 ? " holding " + held.Count + " connection" + (held.Count != 1 ? "s" : "") : ""));
         if (separators.Count > 0) what.Add(separators.Count + " separator line" + (separators.Count != 1 ? "s" : ""));
+        string said = what.Count > 1 ? string.Join(", ", what.Take(what.Count - 1)) + " and " + what[^1] : what[0];
         var names = direct.Select(id => _store.Profiles.First(p => p.Id == id).Name).Concat(folders.Select(f => "folder " + f)).ToList();
         string list = string.Join("\n", names.Take(8).Select(n => "  - " + n));
         if (names.Count > 8) list += "\n  ... and " + (names.Count - 8) + " more";
-        string message = "Delete " + string.Join(", ", what) + "?";
+        string message = "Delete " + said + "?";
         if (list.Length > 0) message += "\n\n" + list;
         message += "\n\nThis cannot be undone. Saved passwords of the connections go too.";
         int answer = await Ask.Show(this, "Delete", message, null, "Keep", "Delete");
         if (answer != 1) return;
+        if (await RemoveForGood(folders, direct, separators)) SetStatusMessage("Deleted " + said + ".");
+    }
+
+    /// <summary>Take out these folders with all they hold, these connections and these separator lines, save,
+    /// and drop the passwords of what is gone. False when the list could not be saved.</summary>
+    private async Task<bool> RemoveForGood(IEnumerable<string> folderPaths, IEnumerable<string> connectionIds, IEnumerable<string> separatorIds)
+    {
+        var folders = folderPaths.ToList();
+        var direct = connectionIds.ToList();
+        bool InFolder(string folder, string path) => folder.Equals(path, StringComparison.OrdinalIgnoreCase) || SessionMoves.IsBelow(folder, path);
+        var total = new HashSet<string>(direct, StringComparer.Ordinal);
+        total.UnionWith(_store.Profiles.Where(p => folders.Any(path => InFolder(p.Folder, path))).Select(p => p.Id));
 
         var keys = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var id in total)
@@ -1388,8 +1500,8 @@ public sealed class MainWindow : Window
             _store.RemoveEmptyFolder(path);
         }
         foreach (var id in direct) if (_store.Profiles.FirstOrDefault(p => p.Id == id) is { } p) _store.Remove(p);
-        foreach (var id in separators) _store.RemoveSeparator(id);
-        if (SaveStoreQuiet() is { } problem) { await Ask.Show(this, "PSTerm", "The connection list could not be saved.", problem, "OK"); RefreshTree(); return; }
+        foreach (var id in separatorIds) _store.RemoveSeparator(id);
+        if (SaveStoreQuiet() is { } problem) { await Ask.Show(this, "PSTerm", "The connection list could not be saved.", problem, "OK"); RefreshTree(); return false; }
         // A password goes only when its connection is really gone: one another computer changed meanwhile is kept.
         foreach (var id in total)
         {
@@ -1399,7 +1511,7 @@ public sealed class MainWindow : Window
         }
         foreach (var path in folderRecords) if (_store.FolderRecord(path) == null) SecretStore.Remove("folder:" + path);
         RefreshTree();
-        SetStatusMessage("Deleted " + string.Join(", ", what) + ".");
+        return true;
     }
 
     /// <summary>The right-click menu over several picked rows.</summary>
@@ -1413,15 +1525,15 @@ public sealed class MainWindow : Window
         entries.Add(new MenuItem { Header = SelectionText(sel), IsEnabled = false });
         entries.Add(new Separator());
         entries.Add(MenuEntry("Connect (" + count + ")", () => _ = ConnectSelection(), any, "Open the " + count + " connection" + plural + ", each in a tab of its own (Enter)."));
-        entries.Add(MenuEntry("Change settings...", () => _ = EditSelection(), any, "Change one setting, or several, on all of them at once. Only the settings you tick are touched (F2)."));
+        entries.Add(MenuEntry("Change settings...", () => _ = EditSelection(), any, "Change one setting, or several, on all of them at once. Only the settings you check are changed (F2)."));
         entries.Add(MenuEntry("Duplicate", DuplicateSelection, any, "Make a copy of each (without passwords)."));
         bool allPinned = any && ids.All(id => _store.IsPinned(id));
         entries.Add(MenuEntry(allPinned ? "Unpin" : "Pin to top", PinSelection, any, "Keep them in the Pinned list at the top, or take them out of it."));
 
         var move = new MenuItem { Header = "Move to folder", IsEnabled = any && sel.Folders.Count == 0 };
-        ToolTip.SetTip(move, sel.Folders.Count > 0 ? "A folder is picked as well: drag the rows to move them." : "Put all of them in another folder. You can also drag them there.");
+        ToolTip.SetTip(move, sel.Folders.Count > 0 ? "A folder is selected as well: drag the rows to move them." : "Put all of them in another folder. You can also drag them there.");
         var folders = new List<object> { MenuEntry("(top level)", () => MoveSelectionToFolder("")) };
-        foreach (var f in _store.AllFolderPaths()) { string target = f; folders.Add(MenuEntry(f, () => MoveSelectionToFolder(target))); }
+        foreach (var f in _store.AllFolderPaths()) { string target = f; folders.Add(MenuEntry(MenuText(f), () => MoveSelectionToFolder(target))); }
         move.ItemsSource = folders;
         entries.Add(move);
 
@@ -1431,7 +1543,7 @@ public sealed class MainWindow : Window
         entries.Add(new Separator());
         entries.Add(MenuEntry("Export...", () => _ = ExportSessions("Selection", string.Join(",", ids)), any, "Save these connections to a file you can share. Passwords are not included."));
         entries.Add(MenuEntry("Select only this one", () => _tree.NarrowSelection(), true, "Back to the row with the focus (Esc)."));
-        entries.Add(MenuEntry("Delete...", () => _ = DeleteSelection(), true, "Delete everything picked, after one question (Del)."));
+        entries.Add(MenuEntry("Delete", () => _ = DeleteSelection(), true, "Delete everything selected, after one question (Del)."));
     }
 
     private async Task RenameFolder(string path)
@@ -1476,7 +1588,7 @@ public sealed class MainWindow : Window
         }
         if (items.Count > 0) items.Add(new Separator());
         if (profile.Type == "SSH") items.Add(MenuEntry("Other user...", () => _ = ConnectAsOther(profile)));
-        items.Add(MenuEntry("Manage credentials...", ShowCredentialManager));
+        items.Add(MenuEntry("Manage credentials", ShowCredentialManager));
         var menu = new MenuItem { Header = "Connect as", ItemsSource = items };
         ToolTip.SetTip(menu, "Log in with another saved credential or user name, just this once. The connection is not changed.");
         return menu;
@@ -1531,7 +1643,7 @@ public sealed class MainWindow : Window
             RefreshTree();
             foreach (var t in _tabs) UpdateTab(t);
         }
-        SetStatusMessage("DNS check: " + renamed + " renamed, " + moved + " new address(es), " + dlg.Found!.Count(f => f.Kind == DnsKind.NotFound) + " not found.");
+        SetStatusMessage("DNS check: " + renamed + " renamed, " + moved + (moved == 1 ? " new address, " : " new addresses, ") + dlg.Found!.Count(f => f.Kind == DnsKind.NotFound) + " not found.");
     }
 
     private void AddSeparator(string folder, char afterKind = '\0', string afterValue = "")
@@ -1557,7 +1669,7 @@ public sealed class MainWindow : Window
         int added = _store.AddStarterConnections();
         if (added > 0) SaveStore();
         RefreshTree();
-        SetStatusMessage(added > 0 ? "Added " + added + " default connection(s) in the folders Local and Serial." : "The default connections are in the list already.");
+        SetStatusMessage(added > 0 ? "Added " + CountText(added, "default connection") + " in the folders Local and Serial." : "The default connections are in the list already.");
     }
 
     private async Task ScanNetwork(string folder)
@@ -1567,13 +1679,13 @@ public sealed class MainWindow : Window
         await dlg.ShowDialog(this);
         if (dlg.Picked == null) return;
         // Not twice what another computer added while this window was open. What was listed already when the
-        // scan found it, and is ticked all the same, is meant.
+        // scan found it, and is checked all the same, is meant.
         RefreshFromDisk();
         var picked = dlg.Picked.Where(f => dlg.KnownWhenFound.Contains(f) || NetworkScan.Known(_store, f).Length == 0).ToList();
         int added = NetworkScan.Add(_store, picked, dlg.Folder);
         SaveStore();
         RefreshTree();
-        SetStatusMessage("Added " + added + " connection(s) from the scan" + (dlg.Folder.Length > 0 ? " to '" + dlg.Folder + "'" : "") + ".");
+        SetStatusMessage("Added " + CountText(added, "connection") + " from the scan" + (dlg.Folder.Length > 0 ? " to '" + dlg.Folder + "'" : "") + ".");
     }
 
     private void SetSort(string folder, string by, bool descending)
@@ -1606,7 +1718,7 @@ public sealed class MainWindow : Window
         var current = SessionTreeModel.FolderSort(_store, sortFolder);
         var record = sortFolder.Length > 0 ? _store.FolderRecord(sortFolder) : _store.RootRecord;
         string own = record == null ? "" : Profile.Str(record, "sort");
-        var sort = new MenuItem { Header = "Sort " + (sortFolder.Length > 0 ? "'" + ProfileStore.SplitFolder(sortFolder).Last() + "'" : "the top level") };
+        var sort = new MenuItem { Header = "Sort " + (sortFolder.Length > 0 ? "'" + MenuText(ProfileStore.SplitFolder(sortFolder).Last()) + "'" : "the top level") };
         ToolTip.SetTip(sort, "How the connections and folders in it are ordered.");
         var items = new List<object>();
         if (sortFolder.Length > 0)
@@ -1720,7 +1832,7 @@ public sealed class MainWindow : Window
             Entry("Edit...", () => _ = Edit(p));
             Entry("Duplicate", () => Duplicate(p));
             if (p.Type is "SSH" or "Telnet") Entry("Check name in DNS...", () => _ = CheckDns("", p), tip: "Look this connection up in DNS: its name for its address, or the address for its name.");
-            Entry(_store.IsPinned(p.Id) ? "Unpin" : "Pin to the top", () => TogglePin(p));
+            Entry(_store.IsPinned(p.Id) ? "Unpin" : "Pin to top", () => TogglePin(p));
             if (_store.Profiles.Contains(p))
             {
                 var move = new MenuItem { Header = "Move to folder" };
@@ -1728,7 +1840,7 @@ public sealed class MainWindow : Window
                 var folders = new List<object>();
                 var top = MenuEntry("(top level)", () => MoveToFolder(p, ""), p.Folder.Length > 0);
                 folders.Add(top);
-                foreach (var f in _store.AllFolderPaths()) { string target = f; folders.Add(MenuEntry(f, () => MoveToFolder(p, target), f != p.Folder)); }
+                foreach (var f in _store.AllFolderPaths()) { string target = f; folders.Add(MenuEntry(MenuText(f), () => MoveToFolder(p, target), f != p.Folder)); }
                 move.ItemsSource = folders;
                 entries.Add(move);
                 entries.Add(new Separator());
@@ -1736,7 +1848,7 @@ public sealed class MainWindow : Window
             }
             entries.Add(new Separator());
             if (_store.Profiles.Contains(p)) Entry("Export...", () => _ = ExportSessions("Profile", p.Id), tip: "Save this connection to a file you can share. The password is not included.");
-            Entry("Delete...", () => _ = DeleteNode(node));
+            Entry("Delete", () => _ = DeleteNode(node));
         }
         else if (node?.Kind == NodeKind.Separator)
         {
@@ -1754,10 +1866,10 @@ public sealed class MainWindow : Window
             Entry("Open all in a tab group", () => _ = OpenFolderAsGroup(node), hasConnections, "Open every connection in this folder and its subfolders, each in a tab, together in a group named after the folder.");
             entries.Add(new Separator());
             Entry("New connection here...", () => _ = NewConnection(path));
-            Entry("New folder inside...", () => _ = NewFolder(path));
+            Entry("New subfolder...", () => _ = NewFolder(path));
             Entry("Rename...", () => _ = RenameFolder(path), tip: "Rename the folder; its connections and subfolders go with it. A slash moves it: Lab/Old.");
-            Entry("Folder settings...", () => _ = EditFolderSettings(path), tip: "What new connections in this folder start with, and what its connections follow: colours, DNS domain, user name and password, accepting new host keys.");
-            Entry("Scan network for SSH...", () => _ = ScanNetwork(path), tip: "Find SSH servers in an address range and add them to this folder.");
+            Entry("Folder settings...", () => _ = EditFolderSettings(path), tip: "What new connections in this folder start with, and what its connections follow: colors, DNS domain, user name and password, accepting new host keys.");
+            Entry("Scan for SSH into this folder...", () => _ = ScanNetwork(path), tip: "Find SSH servers in an address range and add them to this folder.");
             Entry(node.Expanded ? "Collapse" : "Expand", () => _tree.Toggle(node));
             Entry("Check names in DNS...", () => _ = CheckDns(path), tip: "Look up the connections in this folder and its subfolders in DNS: offers the names DNS gives their addresses, new addresses for names that moved, and lists names DNS does not know. Uses the folder's DNS domain.");
             entries.Add(new Separator());
@@ -1769,7 +1881,7 @@ public sealed class MainWindow : Window
             Entry("Collapse all folders", () => SetAllFolders(true), tip: "Fold every folder in the list.");
             Entry("Expand all folders", () => SetAllFolders(false), tip: "Open every folder in the list.");
             entries.Add(new Separator());
-            Entry("Delete folder...", () => _ = DeleteNode(node));
+            Entry("Delete folder", () => _ = DeleteNode(node));
         }
         else if (node?.Kind == NodeKind.Port)
         {
@@ -1795,8 +1907,8 @@ public sealed class MainWindow : Window
             Entry("Collapse all folders", () => SetAllFolders(true), tip: "Fold every folder in the list.");
             Entry("Expand all folders", () => SetAllFolders(false), tip: "Open every folder in the list.");
             entries.Add(new Separator());
-            Entry(_tree.CheckMode ? "Hide tick boxes" : "Select several", ToggleSelectMode, tip: "Show tick boxes in front of the rows to pick several connections, then open, change, move or delete them together.");
-            Entry("Select all connections", () => { _tree.PickAllConnections(); _tree.Focus(); }, tip: "Pick every connection in the list (" + Platform.CommandKeyName + "+A).");
+            Entry(_tree.CheckMode ? "Hide checkboxes" : "Select several", ToggleSelectMode, tip: "Show checkboxes in front of the rows to select several connections, then open, change, move or delete them together.");
+            Entry("Select all connections", () => { _tree.PickAllConnections(); _tree.Focus(); }, tip: "Select every connection in the list (" + Platform.CommandKeyName + "+A).");
             entries.Add(new Separator());
             entries.Add(SortMenu(""));
             Entry("Add separator", () => AddSeparator(""), !Filtering, "A line at the end of the top level, with a label if you like. Sorting keeps to each side of a line.");
@@ -1808,6 +1920,8 @@ public sealed class MainWindow : Window
         }
         if (entries.Count == 0) return;
         _treeMenu = new ContextMenu { ItemsSource = entries };
+        // From the keyboard the menu opens under its row, not where the mouse happens to be.
+        if (_tree.MenuAnchor is { } row) { _treeMenu.Placement = PlacementMode.BottomEdgeAlignedLeft; _treeMenu.PlacementRect = row; }
         _treeMenu.Open(_tree);
     }
 
@@ -1875,11 +1989,11 @@ public sealed class MainWindow : Window
             var credential = c;
             string name = Profile.Str(c, "name"), user = Profile.Str(c, "username");
             if (user.Length > 0)
-                entries.Add(MenuEntry(name + ": send user name  (" + user + ")", () => SendCredential(credential, false), live, "Type the user name and press Enter."));
-            entries.Add(MenuEntry(name + ": send password", () => SendCredential(credential, true), live, "Type the saved secret and press Enter."));
+                entries.Add(MenuEntry(MenuText(name + ": send user name  (" + user + ")"), () => SendCredential(credential, false), live, "Type the user name and press Enter."));
+            entries.Add(MenuEntry(MenuText(name + ": send password"), () => SendCredential(credential, true), live, "Type the saved secret and press Enter."));
         }
         entries.Add(new Separator());
-        entries.Add(MenuEntry("Manage credentials...", ShowCredentialManager));
+        entries.Add(MenuEntry("Manage credentials", ShowCredentialManager));
         OpenRibbonMenu(anchor, entries);
     }
 
@@ -1913,7 +2027,7 @@ public sealed class MainWindow : Window
         var entries = new List<object>();
         if (tab != null && _snippetRuns.TryGetValue(tab, out var running))
         {
-            entries.Add(MenuEntry("Stop '" + running.Name + "'", () => StopSnippet(tab, "Stopped."), true, running.Message));
+            entries.Add(MenuEntry("Stop '" + MenuText(running.Name) + "'", () => StopSnippet(tab, "Stopped."), true, running.Message));
             entries.Add(new Separator());
         }
         var snippets = Snippets.Load();
@@ -1922,17 +2036,36 @@ public sealed class MainWindow : Window
         {
             var snippet = s;
             string first = Snippets.Lines(s.Text).FirstOrDefault() ?? "";
-            entries.Add(MenuEntry(s.Name, () => _ = InvokeSnippet(snippet), live, first.Length > 0 ? "Starts with: " + first : "An empty snippet."));
+            entries.Add(MenuEntry(MenuText(s.Name), () => _ = InvokeSnippet(snippet), live, first.Length > 0 ? "Starts with: " + first : "An empty snippet."));
         }
         entries.Add(new Separator());
-        entries.Add(MenuEntry("Manage snippets...", ShowSnippetManager));
+        entries.Add(MenuEntry("Manage snippets", ShowSnippetManager));
+        entries.Add(MenuEntry("Scratchpad", ShowScratchpad, tip: "A place to write or paste lines and send them one by one. Nothing in it is saved to disk."));
+        entries.Add(SnippetBarMenuItem());
         OpenRibbonMenu(anchor, entries);
     }
 
-    private void ShowSnippetManager()
+    private ScratchpadWindow? _scratchpad;
+    /// <summary>What the scratchpad held when it was closed: kept in memory only, never written to disk.</summary>
+    private string _scratchpadText = "";
+
+    /// <summary>The scratchpad, beside the main window; one at a time.</summary>
+    private void ShowScratchpad()
     {
-        var w = new SnippetManager();
-        w.Changed += message => SetStatusMessage(message);
+        if (_scratchpad != null) { _scratchpad.Activate(); return; }
+        var pad = new ScratchpadWindow(_scratchpadText, _settings.FontSize, () => _active);
+        _scratchpad = pad;
+        pad.Closed += (_, _) => { _scratchpadText = pad.Text; _scratchpad = null; };
+        pad.PlaceBeside(this);
+        pad.Show(this);
+    }
+
+    private void ShowSnippetManager() => ShowSnippetManager("");
+
+    private void ShowSnippetManager(string select)
+    {
+        var w = new SnippetManager(id => _settings.SnippetButtons.Contains(id), (id, pin) => ChangeSnippetBar(id, pin ? PinAction.Pin : PinAction.Unpin), select);
+        w.Changed += message => { SetStatusMessage(message); UpdateSnippetBar(); };
         _ = w.ShowDialog(this);
     }
 
@@ -2085,6 +2218,17 @@ public sealed class MainWindow : Window
         _backupWindow.Show(this);
     }
 
+    private TftpWindow? _tftpWindow;
+
+    /// <summary>The TFTP server's window, beside the main window; one at a time. It stops the server when closed.</summary>
+    private void ShowTftpServer()
+    {
+        if (_tftpWindow != null) { _tftpWindow.Activate(); return; }
+        _tftpWindow = new TftpWindow();
+        _tftpWindow.Closed += (_, _) => _tftpWindow = null;
+        _tftpWindow.Show(this);
+    }
+
     private string _profileName = DataPaths.ProfileName;
 
     /// <summary>The window's title: the tab, PSTerm, and the profile when it is not the default one (as on Windows).</summary>
@@ -2137,7 +2281,7 @@ public sealed class MainWindow : Window
         foreach (var entry in list)
         {
             var e = entry;
-            var item = new NativeMenuItem(e.Folder.Length > 0 ? e.Name : "Default (Profiles in the PSTerm folder)")
+            var item = new NativeMenuItem(e.Folder.Length > 0 ? MenuText(e.Name) : "Default (Profiles in the PSTerm folder)")
             {
                 ToggleType = MenuItemToggleType.CheckBox,
                 IsChecked = e.Current,
@@ -2150,12 +2294,8 @@ public sealed class MainWindow : Window
         items.Add(Item("Add a Profile Folder...", () => _ = AddProfileFolder()));
         var others = list.Where(e => e.Folder.Length > 0 && !e.Current).ToList();
         if (others.Count > 0)
-            items.Add(Sub("Take off the List", others.Select(e => (NativeMenuItemBase)Item(e.Name, () =>
-            {
-                DataPaths.SaveProfileList(DataPaths.ProfileList(saved: true).Where(x => x.Folder.Length > 0 && x.Folder != e.Folder));
-                BuildMenu();
-            })).ToArray()));
-        return Sub(current is { Folder.Length: > 0 } ? "Profile: " + current.Name : "Profile", items.ToArray());
+            items.Add(Sub("Take off the List", others.Select(e => (NativeMenuItemBase)Item(MenuText(e.Name), () => TakeOffProfileList(e.Folder))).ToArray()));
+        return Sub(current is { Folder.Length: > 0 } ? "Profile: " + MenuText(current.Name) : "Profile", items.ToArray());
     }
 
     /// <summary>Add a profile folder to the list, and switch to it.</summary>
@@ -2236,6 +2376,8 @@ public sealed class MainWindow : Window
         ChromeTheme.Use(_settings.ChromeTheme());
         if (PaneTree.Parse(_settings.PaneLayout) is { } layout && _paneHost.LayoutSpec != layout.ToSpec()) SetPaneLayout(_settings.PaneLayout);
         ApplySettings(true);
+        UpdateSnippetBar();
+        RefreshWorkspaceMenu();
         string profile = _profileName = DataPaths.ProfileName;
         Title = WindowTitle(_active?.Title);
         SetStatusMessage("Profile" + (profile.Length > 0 ? " '" + profile + "'" : "") + ": " + target + (_storeError != null ? ". The connection list could not be read: " + _storeError : ""), _storeError != null ? 2 : 0);
@@ -2380,7 +2522,9 @@ public sealed class MainWindow : Window
         if (_tree.PickedCount > 1 && _tree.IsPicked(node)) { await DeleteSelection(); return; }
         if (node.Profile is { } p)
         {
-            int answer = await Ask.Show(this, "Delete connection", "Delete '" + p.Name + "' from the connection list?", null, "Cancel", "Delete");
+            string secret = Profile.Str(p.Node, "credentialKey");
+            int answer = await Ask.Show(this, "Delete connection", "Delete '" + p.Name + "' from the connection list?"
+                + (secret.Length > 0 && SecretStore.IsSaved(secret) ? "\n\nIts saved password goes too." : ""), null, "Cancel", "Delete");
             if (answer != 1) return;
             _store.Remove(p);
             // The password goes with it (only from this system's store: one saved on Windows stays there), once
@@ -2393,10 +2537,15 @@ public sealed class MainWindow : Window
         else if (node.Kind == NodeKind.Folder)
         {
             string path = node.Value;
-            bool used = _store.Profiles.Any(x => x.Folder.Equals(path, StringComparison.OrdinalIgnoreCase) || x.Folder.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase));
-            if (used)
+            int held = _store.Profiles.Count(x => x.Folder.Equals(path, StringComparison.OrdinalIgnoreCase) || x.Folder.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase));
+            if (held > 0)
             {
-                await Ask.Show(this, "Delete folder", "'" + path + "' still holds connections. Move or delete them first.", null, "OK");
+                // As in the Windows build, the folder can go with what is in it; a stray Enter keeps everything.
+                int choice = await Ask.ShowWithDefault(this, "Delete folder", "'" + path + "' holds " + CountText(held, "connection") + ".\n\nDelete the folder AND "
+                    + (held == 1 ? "its connection" : "its connections") + "? This cannot be undone. Saved passwords of the connections go too.", null, 0, "Keep", "Delete all");
+                if (choice != 1) return;
+                if (await RemoveForGood(new[] { path }, Array.Empty<string>(), Array.Empty<string>()))
+                    SetStatusMessage("Deleted the folder '" + path + "' and " + CountText(held, "connection") + ".");
                 return;
             }
             int answer = await Ask.Show(this, "Delete folder", "Delete the empty folder '" + path + "'?", null, "Cancel", "Delete");
@@ -2529,8 +2678,15 @@ public sealed class MainWindow : Window
         clear.Click += (_, _) => tab.View.ClearScrollback();
         var reconnect = new MenuItem { Header = "Reconnect" };
         reconnect.Click += (_, _) => tab.Reconnect();
-        var menu = new ContextMenu { ItemsSource = new object[] { copy, paste, all, new Separator(), clear, new Separator(), reconnect } };
-        menu.Opening += (_, _) => copy.IsEnabled = tab.View.HasSelection;
+        var items = new List<object> { copy, paste, all, new Separator(), clear, new Separator(), reconnect };
+        var detect = tab.Profile.Type == "Serial" ? DetectSpeedItem(tab) : null;
+        if (detect != null) items.Add(detect);
+        var menu = new ContextMenu { ItemsSource = items };
+        menu.Opening += (_, _) =>
+        {
+            copy.IsEnabled = tab.View.HasSelection;
+            if (detect != null) detect.IsEnabled = tab.CanDetectSpeed;
+        };
         return menu;
     }
 
@@ -2554,15 +2710,16 @@ public sealed class MainWindow : Window
             int index = _tabs.IndexOf(tab);
             Entry("Reconnect", tab.Reconnect);
             Entry("Duplicate tab", () => Open(tab.Profile, tab.Temporary));
-            var mark = new MenuItem { Header = "Mark" };
+            if (tab.Profile.Type == "Serial") entries.Add(DetectSpeedItem(tab));
+            var mark = new MenuItem { Header = "Tab color" };
             var marks = new List<object>();
-            var none = new MenuItem { Header = "No mark" };
+            var none = new MenuItem { Header = "No color" };
             none.Click += (_, _) => { item.Mark = null; _strip.Refresh(); };
             marks.Add(none);
             marks.Add(new Separator());
             foreach (var (name, colour) in ChromeTheme.MarkColours)
             {
-                var m = new MenuItem { Header = name, Icon = new Border { Width = 10, Height = 10, Background = new SolidColorBrush(colour) } };
+                var m = new MenuItem { Header = ChromeTheme.ColourLabel(name), Icon = new Border { Width = 10, Height = 10, Background = new SolidColorBrush(colour) } };
                 var c = colour;
                 m.Click += (_, _) => { item.Mark = c; _strip.Refresh(); };
                 marks.Add(m);
@@ -2575,7 +2732,7 @@ public sealed class MainWindow : Window
             Entry("Edit connection...", () => _ = Edit(tab.Profile), !tab.Temporary);
             if (tab.Temporary) Entry("Save as connection...", () => _ = Edit(tab.Profile));
             entries.Add(new Separator());
-            Entry("Close", () => _ = CloseTab(tab));
+            Entry("Close tab", () => _ = CloseTab(tab));
             Entry("Close other tabs", () => _ = CloseTabs(_tabs.Where(t => t != tab).ToList()), _tabs.Count > 1);
             Entry("Close tabs to the right", () => _ = CloseTabs(_tabs.Skip(index + 1).ToList()), index < _tabs.Count - 1);
         }
@@ -2601,7 +2758,7 @@ public sealed class MainWindow : Window
     private MenuItem GroupSubmenu(StripItem item)
     {
         var parent = new MenuItem { Header = "Tab group" };
-        ToolTip.SetTip(parent, "Put this tab in a named, coloured group that can be folded away.");
+        ToolTip.SetTip(parent, "Put this tab in a named, colored group that can be folded away.");
         var list = new List<object>();
         var fresh = new MenuItem { Header = "New group..." };
         fresh.Click += (_, _) => _ = NewGroupFor(item);
@@ -2614,7 +2771,7 @@ public sealed class MainWindow : Window
             string colour = TabGroup.ColourName(target.Colour);
             var m = new MenuItem
             {
-                Header = target.Title.Length > 0 ? target.Title : colour.Length > 0 ? "Unnamed (" + colour + ")" : "Unnamed",
+                Header = target.Title.Length > 0 ? MenuText(target.Title) : colour.Length > 0 ? "Unnamed (" + colour + ")" : "Unnamed",
                 Icon = Swatch(target.Colour),
                 ToggleType = MenuItemToggleType.CheckBox,
                 IsChecked = ReferenceEquals(item.Group, target),
@@ -2637,7 +2794,7 @@ public sealed class MainWindow : Window
     private async Task NewGroupFor(StripItem item)
     {
         string? name = await Ask.Input(this, "New tab group", "Name for the group (it may stay empty):", "",
-            "The tabs of a group stand together in the row, behind a coloured chip. A click on the chip folds them away.");
+            "The tabs of a group stand together in the row, behind a colored chip. A click on the chip folds them away.");
         if (name == null || _strip.IndexOf(item) < 0) return;
         _strip.CreateGroup(new[] { item }, name.Trim());
         SyncTabOrder();
@@ -2673,7 +2830,7 @@ public sealed class MainWindow : Window
             m.Click += (_, _) => { group.Colour = picked; _strip.GroupChanged(); };
             colours.Add(m);
         }
-        entries.Add(new MenuItem { Header = "Colour", ItemsSource = colours });
+        entries.Add(new MenuItem { Header = "Color", ItemsSource = colours });
         entries.Add(new Separator());
         Entry("Ungroup", () => { _strip.Ungroup(group); SyncTabOrder(); }, "Take the tabs out of the group. They stay open.");
         Entry("Close group", () => _ = CloseGroup(group), "Close every tab of the group.");
@@ -2818,12 +2975,23 @@ public sealed class MainWindow : Window
     /// <summary>"Open all in a tab group" on a folder: every connection in it and below, each in a tab, together in a group named after the folder.</summary>
     private Task OpenFolderAsGroup(SessionNode folder) => OpenDropped(PlanDrop(new[] { folder }), DropOn.Anywhere, -1, -1, DockEdge.Centre);
 
-    private async Task<bool> ConfirmPaste(string text, int lines)
+    private async Task<bool> ConfirmPaste(string text, int lines, bool bracketed)
     {
-        if (!_settings.ConfirmMultiLinePaste) return true;
+        // As on Windows: a command that can take the device out of service, or a character that is not
+        // what it looks like, is always asked about; the plain line-count question can be turned off.
+        // A line without an Enter runs nothing yet; as on Windows, only odd characters are worth asking about.
+        if (text.IndexOf('\r') < 0 && !PasteGuard.HasOddCharacters(text)) return true;
+        string warning = PasteGuard.PasteWarning(text);
+        if (warning.Length == 0 && (bracketed || lines < 2 || !_settings.ConfirmMultiLinePaste)) return true;
         string preview = text.Length > 2000 ? text.Substring(0, 2000) + "\n..." : text;
-        int answer = await Ask.Show(this, "Paste", "Paste " + lines + " lines? Each line runs as soon as it arrives.", preview.Replace("\r", "\n"), "Cancel", "Paste");
-        _active?.View.Focus();
+        string question = lines < 2 ? "Paste this line?"
+            : bracketed ? "Paste " + lines + " lines? The other end asked to receive a paste as one block, so it should wait for Enter."
+            : "Paste " + lines + " lines? Each line runs as soon as it arrives.";
+        if (warning.Length > 0) question += "\n\n" + warning;
+        // Asked over the scratchpad when it is what is sending, and the keys stay there.
+        Window owner = _scratchpad is { IsActive: true } pad ? pad : this;
+        int answer = await Ask.Show(owner, "Paste", question, preview.Replace("\r", "\n"), "Cancel", "Paste");
+        if (owner == this) _active?.View.Focus();
         return answer == 1;
     }
 
@@ -2931,9 +3099,10 @@ public sealed class MainWindow : Window
         MenuEntry("From CSV file...", () => _ = ImportCsv(), true, "Create connections from a spreadsheet export, for example a NetBox IP address list."),
         MenuEntry("From PSTerm session file...", () => _ = ImportSessions(), true, "Load a .psterm file exported from PSTerm, on a Mac, Linux or Windows."),
         MenuEntry("From PuTTY .reg file...", () => _ = ImportPutty(), true, "Read PuTTY sessions from a .reg file, exported on a Windows PC with regedit (HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions)."),
-        MenuEntry("From ssh_config hosts", () => _ = ImportSshConfig(), true, "Read the hosts in ~/.ssh/config."),
+        MenuEntry(MenuText("From ssh_config hosts"), () => _ = ImportSshConfig(), true, "Read the hosts in ~/.ssh/config."),
         MenuEntry("From SecureCRT sessions...", () => _ = ImportSecureCrt(), true, "Read SecureCRT's Sessions folder and keep its folders. Passwords are not imported."),
         MenuEntry("From MobaXterm export...", () => _ = ImportMobaXterm(), true, "Read a .mxtsessions file exported from MobaXterm (SSH sessions). Passwords are not imported."),
+        MenuEntry("From mRemoteNG file...", () => _ = ImportMRemoteNG(), true, "Read mRemoteNG's confCons.xml and keep its folders (SSH and Telnet connections). Passwords are not imported."),
         new Separator(),
         MenuEntry("From NetBox...", () => _ = ImportNetBox(), true, "Read the devices of a NetBox server through its API, with a folder per site or role."),
         MenuEntry("From LANCOM LMC...", () => _ = ImportLmc(), true, "Read the devices of LANCOM Management Cloud projects, with a folder per project and site. Run it again to bring them up to date."),
@@ -2945,12 +3114,12 @@ public sealed class MainWindow : Window
     {
         var entries = new List<object> { MenuEntry("All connections...", () => _ = ExportSessions("All", ""), true, "Save every connection and folder to a .psterm file.") };
         var n = _tree.Selected;
-        if (n?.Kind == NodeKind.Folder) { string path = n.Value; entries.Add(MenuEntry("Folder '" + path + "'...", () => _ = ExportSessions("Folder", path))); }
-        else if (n?.Profile is { } p && _store.Profiles.Contains(p)) { string id = p.Id; entries.Add(MenuEntry("Connection '" + p.Name + "'...", () => _ = ExportSessions("Profile", id))); }
+        if (n?.Kind == NodeKind.Folder) { string path = n.Value; entries.Add(MenuEntry("Folder '" + MenuText(path) + "'...", () => _ = ExportSessions("Folder", path))); }
+        else if (n?.Profile is { } p && _store.Profiles.Contains(p)) { string id = p.Id; entries.Add(MenuEntry("Connection '" + MenuText(p.Name) + "'...", () => _ = ExportSessions("Profile", id))); }
         if (_tree.PickedCount > 1)
         {
             var ids = PickedSelection().ProfileIds.Where(id => _store.Profiles.Any(x => x.Id == id)).ToList();
-            if (ids.Count > 1) entries.Add(MenuEntry("The " + ids.Count + " picked connections...", () => _ = ExportSessions("Selection", string.Join(",", ids))));
+            if (ids.Count > 1) entries.Add(MenuEntry("The " + ids.Count + " selected connections...", () => _ = ExportSessions("Selection", string.Join(",", ids))));
         }
         return entries;
     }
@@ -3130,7 +3299,7 @@ public sealed class MainWindow : Window
         RefreshTree();
         var lines = new List<string>
         {
-            "LMC listed " + devices + " device(s) in " + (read.Count - problems.Count) + " project(s).", "",
+            "LMC listed " + CountText(devices, "device") + " in " + CountText(read.Count - problems.Count, "project") + ".", "",
             "New connections: " + total.Added, "Brought up to date: " + total.Updated, "Unchanged: " + total.Unchanged,
         };
         if (total.NoAddress > 0) lines.Add("Left out, no address reported: " + total.NoAddress);
@@ -3182,6 +3351,18 @@ public sealed class MainWindow : Window
         await RunImporter("MobaXterm", () => Importers.MobaXterm(path), "Passwords were not imported. Only SSH sessions are read.", "MobaXterm");
     }
 
+    /// <summary>An mRemoteNG connection file, keeping its folders (Invoke-PSTermImportMRemoteNG).</summary>
+    private async Task ImportMRemoteNG(string? path = null)
+    {
+        path ??= await PickFile("Import from mRemoteNG (confCons.xml or an XML export)", new FilePickerFileType("mRemoteNG connection files") { Patterns = new[] { "*.xml" } });
+        if (string.IsNullOrEmpty(path)) return;
+        ImportResult result;
+        try { result = Importers.MRemoteNG(path); }
+        catch (Exception ex) { await Ask.Show(this, "Import from mRemoteNG", ex.Message, null, "OK"); return; }
+        string note = "Passwords were not imported. Set them again in each connection, or in a folder's settings.";
+        await CompleteImport("mRemoteNG", result, result.Note.Length > 0 ? result.Note + "\n\n" + note : note, "mRemoteNG");
+    }
+
     /// <summary>Connections from a CSV file, with a preview before anything is added (Invoke-PSTermImportCsv).</summary>
     private async Task ImportCsv(string? path = null, string folder = "")
     {
@@ -3219,6 +3400,8 @@ public sealed class MainWindow : Window
             var k = kind;
             entries.Add(MenuEntry(kind.Label, () => _ = StartTransfer(k), why.Length == 0, why.Length > 0 ? why : kind.Tip));
         }
+        entries.Add(new Separator());
+        entries.Add(MenuEntry("TFTP server", ShowTftpServer, true, "Let a device fetch a file from this computer, for a firmware upgrade or ROMMON recovery. Read-only, one folder."));
         return entries;
     }
 
@@ -3507,14 +3690,16 @@ public sealed class MainWindow : Window
         int many = _paneHost.PaneCount;
         bool more = many < PaneTree.MaxPanes;
         int target = paneIndex < 0 ? _paneHost.ActivePane : paneIndex;
-        entries.Add(MenuEntry("Split this pane to the right", () => SplitActivePane(DockEdge.Right, target), more, "Make room for one more pane beside this one."));
-        entries.Add(MenuEntry("Split this pane downwards", () => SplitActivePane(DockEdge.Bottom, target), more, "Make room for one more pane under this one."));
-        entries.Add(MenuEntry("Close this pane", () => ClosePaneAt(target), many > 1, "Take this pane out of the view. Its session stays open as a tab."));
-        entries.Add(MenuEntry("Equal sizes", _paneHost.EqualisePanes, many > 1, "Give every pane the same room again. A double click on a gap does that for the two panes beside it."));
+        entries.Add(MenuEntry("Split pane to the right", () => SplitActivePane(DockEdge.Right, target), more, "Make room for one more pane beside this one."));
+        entries.Add(MenuEntry("Split pane down", () => SplitActivePane(DockEdge.Bottom, target), more, "Make room for one more pane under this one."));
+        entries.Add(MenuEntry("Close pane", () => ClosePaneAt(target), many > 1, "Take this pane out of the view. Its session stays open as a tab."));
+        entries.Add(MenuEntry("Equal sizes", _paneHost.EqualisePanes, many > 1, "Give every pane the same room again. A double-click on a gap does that for the two panes beside it."));
         entries.Add(new Separator());
         var next = MenuEntry("Next pane", () => SelectNextPane(1), many > 1, "Bring the tab in the next pane forward.");
         next.InputGesture = Platform.IsMac ? Platform.Shortcut(Key.OemCloseBrackets, KeyModifiers.Meta) : new KeyGesture(Key.OemCloseBrackets, KeyModifiers.Control | KeyModifiers.Alt);
         entries.Add(next);
+        entries.Add(new Separator());
+        entries.Add(WorkspacesMenu());
         return entries;
     }
 
@@ -3535,6 +3720,7 @@ public sealed class MainWindow : Window
 
     private void UpdateStatus()
     {
+        UpdateSnippetBarState();
         var tab = _active;
         bool has = tab != null;
         bool live = has && tab!.State != TabState.Closed;
@@ -3548,7 +3734,7 @@ public sealed class MainWindow : Window
         }
         var parts = new List<string> { tab.View.Columns + "x" + tab.View.Rows, tab.Profile.Type };
         string encoding = Profile.Str(tab.Profile.Section("terminal"), "encoding");
-        parts.Add(encoding.Length > 0 ? encoding : "UTF-8");
+        parts.Add(Kit.Shown(encoding.Length > 0 ? encoding : "Utf8"));
         if (tab.IsLogging) parts.Add("logging");
         parts.Add(tab.State switch { TabState.Connected => "connected", TabState.Closed => "disconnected", _ => "connecting" });
         _statusRight.Text = string.Join("   |   ", parts);
@@ -3592,6 +3778,7 @@ public sealed class MainWindow : Window
             {
                 _diskTicks = 0;
                 _store.ReloadIfChanged();
+                ReloadSnippetBarIfChanged();
             }
             ShowStoreChanges();
         }
@@ -3618,9 +3805,62 @@ public sealed class MainWindow : Window
                 var added = ports.Except(_detectedPorts).ToList();
                 _detectedPorts = ports;
                 RefreshTree();
-                if (added.Count > 0) SetStatusMessage("Serial port plugged in: " + string.Join(", ", added.Select(SessionTreeModel.PortLabel)) + ". It is in the session list.");
+                if (added.Count > 0) SetStatusMessage("Serial port plugged in: " + string.Join(", ", added.Select(SessionTreeModel.PortLabel)) + ". It is in the connection list.");
             }
         }
+    }
+
+    private MenuItem DetectSpeedItem(TerminalTab tab)
+    {
+        var item = new MenuItem { Header = "Detect speed", IsEnabled = tab.CanDetectSpeed };
+        item.Click += (_, _) => _ = DetectSpeed(tab);
+        ToolTip.SetTip(item, "For garbled text: sends Enter at each common speed and keeps the one that answers in readable text. If none does, the speed stays as it is. Not while the device waits for a yes: Enter accepts it.");
+        return item;
+    }
+
+    /// <summary>Try the common speeds on a serial tab, say how it ended, and offer to save a speed that differs
+    /// from the saved connection's (Start-PSTermBaudDetection).</summary>
+    private async Task DetectSpeed(TerminalTab tab)
+    {
+        PSTerm.Automation.BaudDetectionJob job;
+        try { job = tab.StartSpeedDetection(); }
+        catch (Exception ex) { SetStatusMessage(ex.Message, 1); return; }
+        string port = Profile.Str(tab.Profile.Section("serial"), "portName");
+        await new BaudDetectWindow(job, port).ShowDialog(this);
+        var result = job.Result;
+        if (result == null) return;
+
+        if (!result.Found)
+        {
+            if (result.Cancelled) SetStatusMessage("Speed detection canceled; " + port + " is back at " + result.OldRate + " baud.");
+            else if (result.Error.Length > 0) SetStatusMessage("Speed detection stopped: " + result.Error + " " + port + " stays at " + result.OldRate + " baud.", 1);
+            else
+            {
+                SetStatusMessage("No speed gave a readable answer; " + port + " is back at " + result.OldRate + " baud.", 1);
+                await Ask.Show(this, "Detect speed", "No speed gave a readable answer, so " + port + " is back at " + result.OldRate + " baud.\n\nCheck that the device is on, that the cable is in its console port, and that the data bits, parity and stop bits fit.", null, "OK");
+            }
+            return;
+        }
+
+        int rate = result.Rate;
+        tab.KeepSpeed(rate);
+        string found = port + " answers at " + rate + " baud. Press Enter for a fresh prompt.";
+        SetStatusMessage(found);
+
+        var stored = tab.Temporary ? null : _store.Profiles.FirstOrDefault(p => p.Id == tab.Profile.Id);
+        if (stored == null) return;
+        int saved = Profile.Int(stored.Section("serial"), "baudRate", 9600);
+        if (saved == rate) return;
+        int answer = await Ask.Show(this, "Detect speed", port + " answers at " + rate + " baud. The saved connection '" + stored.Name + "' says " + saved + ".\n\nSave " + rate + " baud to it?", null, "Not now", "Save");
+        if (answer != 1) return;
+        stored.Section("serial")["baudRate"] = rate;
+        tab.Profile.Section("serial")["baudRate"] = rate;
+        // The connection has it now: an edit of it applies again.
+        tab.KeepSpeed(0);
+        if (SaveStoreQuiet() is { } problem) { SetStatusMessage("The speed could not be saved: " + problem, 1); return; }
+        UpdateTab(tab);
+        RefreshTree();
+        SetStatusMessage(found + " Saved to '" + stored.Name + "'.");
     }
 
     private void SendBreak()
@@ -3680,7 +3920,7 @@ public sealed class MainWindow : Window
         _settings.Save();
         ChromeTheme.Use(_settings.ChromeTheme());
         // Open terminals keep their colours, so a session never changes underneath the operator mid-task.
-        SetStatusMessage("Theme: " + _settings.Theme + ". Open tabs keep their own colours.");
+        SetStatusMessage("Theme: " + _settings.Theme + ". Open tabs keep their own colors.");
     }
 
     private void ToggleHighlight()
@@ -3748,7 +3988,7 @@ public sealed class MainWindow : Window
         string shown = fingerprint.Length > 0
             ? "Fingerprint: " + fingerprint + "\n\nCompare it with the one from the device (show ssh / crypto key) if you can."
             : "ssh did not show a fingerprint. Only trust it if you are sure this is the device.";
-        int answer = await Ask.Show(this, "Unknown host key", "The server's host key is not known yet. Trust it and continue connecting?", shown, "No", "Yes, trust it");
+        int answer = await Ask.ShowWithDefault(this, "Unknown host key", "The server's host key is not known yet. Trust it and continue connecting?", shown, 0, "Cancel", "Trust and connect");
         return answer == 1;
     }
 
@@ -3772,16 +4012,16 @@ public sealed class MainWindow : Window
         if (!fix.Fixable)
         {
             await Ask.Show(this, "No common " + thing, "The device at " + info.Address + " offers only: " + string.Join(", ", info.Offer) + ".",
-                "The installed ssh" + versionText + " has none of them, and no setting can bring them back. Update the device, or use an ssh client that still has them.", "OK");
+                "The installed ssh" + versionText + " has none of them, and PSTerm cannot turn them back on. Update the device, or use an ssh client that still has them.", "OK");
             return false;
         }
         string detail = "Allow: " + string.Join(", ", fix.Allowed)
-            + (fix.Weak.Count > 0 ? "\n\nWeak (old, breakable): " + string.Join(", ", fix.Weak) + ".\nAllow this only for a device you cannot update, on a network you control." : "")
+            + (fix.Weak.Count > 0 ? "\n\nWeak (old and breakable): " + string.Join(", ", fix.Weak) + ".\nAllow this only for a device you cannot update, on a network you control." : "")
             + (fix.Missing.Count > 0 ? "\n\nThis ssh no longer has: " + string.Join(", ", fix.Missing) + "." : "")
             + "\n\nThis adds  " + fix.Option + "  to the connection's SSH options and changes nothing else.";
-        int answer = await Ask.Show(this, "No common " + thing,
-            "ssh could not agree a " + thing + " with " + info.Address + ": the device offers only " + string.Join(", ", info.Offer) + ". Allow what it offers for this connection and try again?",
-            detail, "Cancel", "Allow and connect");
+        int answer = await Ask.ShowWithDefault(this, "No common " + thing,
+            "ssh and " + info.Address + " have no " + thing + " in common: the device offers only " + string.Join(", ", info.Offer) + ". Allow what it offers for this connection and try again?",
+            detail, 0, "Cancel", "Allow and connect");
         if (answer != 1) return false;
         if (SshHelp.AddOption(tab.Profile.Section("ssh"), fix.Option))
         {
@@ -3797,7 +4037,10 @@ public sealed class MainWindow : Window
     {
         var target = FolderSettings.ConnectProfile(_store, tab.Profile);
         var ssh = target.Section("ssh");
-        string pattern = info.Pattern.Length > 0 ? info.Pattern : SshHelp.KnownHostsPattern(Profile.Str(ssh, "host"), Profile.Int(ssh, "port", 22));
+        // A connection with its own host key is known under its alias, which means nothing to read.
+        string alias = PSTerm.Backends.SshArguments.HostKeyAliasIn(SessionFactory.SshOptions(target, null).ExtraOptions);
+        string pattern = info.Pattern.Length > 0 ? info.Pattern : alias.Length > 0 ? alias : SshHelp.KnownHostsPattern(Profile.Str(ssh, "host"), Profile.Int(ssh, "port", 22));
+        string shown = alias.Length > 0 && pattern == alias ? "the connection '" + tab.Profile.Name + "'" : pattern;
         string file = SshHelp.KnownHostsFileFor(Profile.StrList(ssh, "extraOptions"));
         bool sameFile = true;
         if (info.File.Length > 0)
@@ -3808,17 +4051,17 @@ public sealed class MainWindow : Window
         SelectTab(tab);
         if (!sameFile || !SshHelp.IsKnownHostsPattern(pattern))
         {
-            await Ask.Show(this, "Host key changed", "The host key of " + pattern + " is not the one remembered, and ssh stopped.",
+            await Ask.Show(this, "Host key changed", "The host key of " + shown + " is not the one remembered, and ssh stopped.",
                 "The old key is in " + (info.File.Length > 0 ? info.File + " (line " + info.Line + ")" : "a known_hosts file") + ", which is not the list PSTerm uses (" + file + "), so PSTerm will not change it. If you know the device was replaced, remove that line yourself.", "OK");
             return false;
         }
         var old = await Task.Run(() => SshHelp.KnownKeys(pattern, file));
         string oldText = old.Count > 0 ? string.Join("\n", old.Select(k => "  " + k.KeyType + "  " + k.Fingerprint)) : "  (could not be read)";
         string newText = info.NewFingerprint.Length > 0 ? "  " + info.KeyType + "  " + info.NewFingerprint : "  (ssh did not show it)";
-        int answer = await Ask.Show(this, "Host key changed",
-            "The key of " + pattern + " is not the one PSTerm remembered. This is normal after the device was replaced, reset or given a new key. It is also what an attacker in the middle looks like: compare the new fingerprint with the device itself (on a switch: show ssh, or crypto key) before you go on.\n\nForget the old key and connect again? You are then asked about the new key as for a new device. The old list is kept as " + Path.GetFileName(file) + ".old.",
+        int answer = await Ask.ShowWithDefault(this, "Host key changed",
+            "The key of " + shown + " is not the one PSTerm remembered. This is normal after the device was replaced, reset or given a new key. It is also what an attacker in the middle looks like: compare the new fingerprint with the device itself (on a switch: show ssh, or crypto key) before you go on.\n\nForget the old key and connect again? You are then asked about the new key as for a new device. The old list is kept as " + Path.GetFileName(file) + ".old.",
             "Remembered:\n" + oldText + "\n\nOffered now:\n" + newText,
-            "Cancel", "Forget the old key");
+            0, "Cancel", "Forget the old key");
         if (answer != 1) return false;
         var (removed, text) = await Task.Run(() => SshHelp.ForgetKey(pattern, file));
         if (!removed)
@@ -3826,7 +4069,7 @@ public sealed class MainWindow : Window
             await Ask.Show(this, "Host key changed", "The old key could not be removed.", text, "OK");
             return false;
         }
-        SetStatusMessage("Forgot the old host key of " + pattern + ".");
+        SetStatusMessage("Forgot the old host key of " + shown + ".");
         return true;
     }
 
@@ -3880,6 +4123,7 @@ public sealed class MainWindow : Window
         tab.View.RightClick = _settings.RightClick;
         tab.View.CopyOnSelect = _settings.CopyOnSelect;
         tab.View.KeepReadable = _settings.KeepReadable;
+        tab.View.AnnounceOutput = _settings.AnnounceOutput;
         tab.View.ContextMenu = _settings.RightClick == "Menu" ? BuildTerminalMenu(tab) : null;
     }
 
@@ -3923,30 +4167,33 @@ public sealed class MainWindow : Window
         var list = new List<PaletteCommand>
         {
             new("New connection...", K("newconnection", "Create a saved connection"), () => _ = NewConnection(SelectedFolder())),
-            new("New folder...", "Group connections", () => _ = NewFolder("")),
+            new("New folder...", "Keep connections together in a folder", () => _ = NewFolder("")),
             new("New local shell", K("localshell"), OpenLocalShell),
-            new("Go to the connect bar", K("quickconnect"), FocusQuickConnect),
-            new("Credentials...", "Saved logins and enable passwords", ShowCredentialManager),
+            new("Go to the Connect to box", K("quickconnect"), FocusQuickConnect),
+            new("Credentials", "Saved credentials and enable passwords", ShowCredentialManager),
             new("Master password...", "Share saved passwords between computers", () => _ = ShowMasterPassword()),
-            new("Snippets...", "Manage the saved command blocks", ShowSnippetManager),
-            new("Broadcast...", K("broadcast", "One line to several tabs"), ShowBroadcast),
-            new("Plugins...", K("plugins", "Read-only checks of many devices at once"), ShowPlugins),
+            new("Manage snippets", "Saved blocks of commands", ShowSnippetManager),
+            new("Scratchpad", "Write lines and send them one by one", ShowScratchpad, "notepad command window send lines"),
+            new("Broadcast to several tabs...", K("broadcast", "One line to several tabs"), ShowBroadcast),
+            new("Plugins", K("plugins", "Read-only checks of many devices at once"), ShowPlugins),
             new("Rollout...", K("rollout", "Change many devices from a template"), ShowRollout),
             new("Compare backups...", K("comparebackups", "Two saved configurations"), ShowBackupCompare),
+            new("TFTP server", "Send firmware to a device", ShowTftpServer),
             new("Import from CSV...", "A spreadsheet export", () => _ = ImportCsv()),
             new("Import PSTerm session file...", ".psterm", () => _ = ImportSessions()),
             new("Import PuTTY sessions...", "From a .reg file", () => _ = ImportPutty()),
             new("Import ssh_config hosts", "From ~/.ssh/config", () => _ = ImportSshConfig()),
             new("Import SecureCRT sessions...", "Keeps the folders", () => _ = ImportSecureCrt()),
             new("Import MobaXterm sessions...", "From an export file", () => _ = ImportMobaXterm()),
+            new("Import mRemoteNG connections...", "From confCons.xml", () => _ = ImportMRemoteNG()),
             new("Import from NetBox...", "Devices through the API", () => _ = ImportNetBox()),
             new("Import from LANCOM LMC...", "Projects through the API", () => _ = ImportLmc()),
             new("Scan network for SSH...", "Find devices in an address range", () => _ = ScanNetwork(SelectedFolder())),
-            new("Check for updates...", "Asks GitHub for the newest release", () => _ = CheckForUpdatesNow()),
+            new("Check for updates", "Asks GitHub for the newest release", () => _ = CheckForUpdatesNow()),
             new("Export all connections...", ".psterm", () => _ = ExportSessions("All", "")),
-            new("Toggle session list", K("sidebar", "Show or hide"), () => SetSidebar(!_sidebar.IsVisible)),
-            new("Collapse all folders", "In the session list", () => SetAllFolders(true)),
-            new("Expand all folders", "In the session list", () => SetAllFolders(false)),
+            new("Show or hide connection list", K("sidebar", "Show or hide"), () => SetSidebar(!_sidebar.IsVisible)),
+            new("Collapse all folders", "In the connection list", () => SetAllFolders(true)),
+            new("Expand all folders", "In the connection list", () => SetAllFolders(false)),
             new("Layout: one tab", K("layoutsingle", "One tab at a time"), () => SetPaneLayout("Single")),
             new("Layout: two side by side", K("layoutcolumns", "Split view"), () => SetPaneLayout("Columns")),
             new("Layout: two, one above the other", K("layoutrows", "Split view"), () => SetPaneLayout("Rows")),
@@ -3956,11 +4203,11 @@ public sealed class MainWindow : Window
             new("Layout: six", "Split view, three by two", () => SetPaneLayout("Grid6")),
             new("Layout: nine", "Split view, three by three", () => SetPaneLayout("Grid9")),
             new("Split pane to the right", K("splitright", "One more pane beside this one"), () => SplitActivePane(DockEdge.Right)),
-            new("Split pane downwards", K("splitdown", "One more pane under this one"), () => SplitActivePane(DockEdge.Bottom)),
+            new("Split pane down", K("splitdown", "One more pane under this one"), () => SplitActivePane(DockEdge.Bottom)),
             new("Close pane", K("closepane", "Take this pane out of the view"), () => ClosePaneAt(-1)),
             new("Settings...", K("settings", "Default user, DNS domain, reopening tabs"), () => _ = ShowSettings()),
-            new("Terminal settings...", "Colours, paste, mouse, highlighting", () => _ = ShowSettings("Terminal")),
-            new("Window colours...", "Theme and its colours", () => _ = ShowSettings("Window")),
+            new("Terminal settings...", "Colors, paste, mouse, highlighting", () => _ = ShowSettings("Terminal")),
+            new("Window colors...", "Theme and its colors", () => _ = ShowSettings("Window")),
             new("Keys...", "Keys for commands and snippets", () => _ = ShowSettings("Keys")),
             new("Close tab", K("closetab"), () => _ = CloseTab(_active)),
             new("Reconnect tab", K("reconnect"), () => _active?.Reconnect()),
@@ -3974,12 +4221,14 @@ public sealed class MainWindow : Window
             new("Stop the running snippet", "One that waits for the device", () => { if (_active != null) StopSnippet(_active, "Stopped."); }),
             new("Send break", K("break", "Serial only"), SendBreak),
         };
+        if (_active is { CanDetectSpeed: true } serialTab)
+            list.Add(new("Detect speed", "Serial: for garbled text", () => _ = DetectSpeed(serialTab)));
         foreach (var kind in Transfers.Kinds)
         {
             var k = kind;
             list.Add(new(k.Label, "Serial or Telnet", () => _ = StartTransfer(k)));
         }
-        list.Add(new("Toggle theme", "Dark and light", ToggleTheme));
+        list.Add(new("Switch between dark and light", "Theme", ToggleTheme));
         list.Add(new("Show the logs folder", "Session logs", ShowLogs));
         list.Add(new("Open the PSTerm folder", "Logs, plugins and device types", () => Platform.OpenFolder(DataPaths.Root)));
         list.Add(new("Open the profile folder", "Connections, settings and snippets", () => Platform.OpenFolder(DataPaths.ProfileFolder)));
@@ -3989,6 +4238,8 @@ public sealed class MainWindow : Window
             list.Add(new("Profile: " + (en.Folder.Length > 0 ? en.Name : "Default"), "Switch to " + DataPaths.Resolve(en.Folder), () => _ = SetNewProfileFolder(en.Folder, en.Name, quiet: true)));
         }
         list.Add(new("Add a profile folder...", "Another set of connections, settings and snippets", () => _ = AddProfileFolder()));
+        list.Add(new("Snippet buttons: show or hide", "The bar under the terminals", () => ChangeSnippetBar("", null, !_settings.SnippetBarVisible)));
+        AddWorkspaceCommands(list);
         foreach (var snippet in Snippets.Load())
         {
             var sn = snippet;
@@ -3997,7 +4248,7 @@ public sealed class MainWindow : Window
         foreach (var profile in _store.Profiles)
         {
             var p = profile;
-            list.Add(new("Connect: " + p.Name, p.Summary, () => Open(p)));
+            list.Add(new("Connect: " + p.Name, p.Summary, () => Open(p), Profile.Str(p.Node, "notes")));
         }
         return list;
     }
@@ -4061,19 +4312,16 @@ public sealed class MainWindow : Window
         }
         // The groups stand again: name, colour and fold. A connection that is gone leaves its group.
         var taken = new HashSet<TerminalTab>();
-        var restored = new List<(TabGroup Group, bool Collapsed)>();
+        var groups = new List<(List<StripItem>, string, string, bool)>();
         foreach (var saved in _settings.LastGroups)
         {
             var items = new List<StripItem>();
             foreach (var id in saved.Ids)
                 if (made.TryGetValue(id, out var tab) && taken.Add(tab) && _items.TryGetValue(tab, out var item)) items.Add(item);
-            if (items.Count == 0) continue;
-            Color? colour = Color.TryParse(saved.Colour, out var c) ? c : null;
-            if (_strip.CreateGroup(items, saved.Title ?? "", colour) is { } group) restored.Add((group, saved.Collapsed));
+            groups.Add((items, saved.Title ?? "", saved.Colour, saved.Collapsed));
         }
-        SyncTabOrder();
-        foreach (var (group, collapsed) in restored) _strip.SetCollapsed(group, collapsed);
-        if (opened > 0) SetStatusMessage("Opened again the " + (opened == 1 ? "session" : opened + " sessions") + " that were open when PSTerm closed.");
+        RestoreGroups(groups);
+        if (opened > 0) SetStatusMessage("Reopened " + CountText(opened, "session") + " from last time.");
     }
 
     private void ToggleOptionMeta()
@@ -4097,10 +4345,13 @@ public sealed class MainWindow : Window
     {
         if (_closeConfirmed) return;
         int live = _tabs.Count(t => t.State == TabState.Connected && t.Profile.Type != "Shell");
-        if (live > 0)
+        int sending = _tftpWindow?.ActiveTransfers ?? 0;
+        if (live > 0 || sending > 0)
         {
             e.Cancel = true;
-            int answer = await Ask.Show(this, "Quit PSTerm", live == 1 ? "Close the open connection?" : "Close " + live + " open connections?", null, "Cancel", "Close");
+            string question = live == 0 ? "" : live == 1 ? "Close the open connection?" : "Close " + live + " open connections?";
+            if (sending > 0) question = ("The TFTP server is sending " + CountText(sending, "file") + ". " + (question.Length > 0 ? question : "Quit anyway?")).Trim();
+            int answer = await Ask.Show(this, "Quit PSTerm", question, null, "Cancel", "Quit");
             if (answer != 1) return;
             _closeConfirmed = true;
         }

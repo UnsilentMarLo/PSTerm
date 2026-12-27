@@ -241,8 +241,8 @@ function Get-PSTermBulkChoices {
     ,@('autoReconnect', 'Reconnect by itself when the connection drops', 'SSH,Telnet')
     ,@('devicePreset', 'Device type', 'SSH,Telnet,Serial')
     ,@('dnsDomain', 'DNS domain', 'SSH,Telnet')
-    ,@('mark', 'Tab colour', 'SSH,Telnet,Serial,Shell')
-    ,@('scheme', 'Terminal colour scheme', 'SSH,Telnet,Serial,Shell')
+    ,@('mark', 'Tab color', 'SSH,Telnet,Serial,Shell')
+    ,@('scheme', 'Terminal color scheme', 'SSH,Telnet,Serial,Shell')
     ,@('logging', 'Session log', 'SSH,Telnet,Serial,Shell')
 }
 

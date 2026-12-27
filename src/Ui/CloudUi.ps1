@@ -119,7 +119,7 @@ function Invoke-PSTermImportLmc {
         $keyBox = $keyPanel.Tag
         $groupBox = Add-PSTermField $grid 'Subfolders by' (New-PSTermComboField -Items @($groups.Keys) -Value (@($groups.Keys | Where-Object { $groups[$_] -eq $values.Group })[0])) $theme -Tip 'Below the project''s folder: a folder per site, per kind of device (routers, switches, access points), or both.' -Tips $tips
         $folderBox = Add-PSTermField $grid 'Into folder' (New-PSTermComboField -Items (Get-PSTermAllFolderPaths -Store $State.Store) -Value $values.Folder -Editable) $theme -Tip 'The folder the projects go into. A new name creates it.' -Tips $tips
-        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember the key (encrypted)' $remember) $theme -Tip 'Keeps it in the same encrypted store as passwords, so the next import needs only a click. Untick to forget it.' -Tips $tips
+        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember the key (encrypted)' $remember) $theme -Tip 'Keeps it in the same encrypted store as passwords, so the next import needs only a click. Uncheck to forget it.' -Tips $tips
 
         $hint = New-Object System.Windows.Forms.Label
         $hint.Dock = 'Fill'
@@ -150,7 +150,7 @@ function Invoke-PSTermImportLmc {
         if ($chosen.Count -eq 0) { return }
 
         try {
-            $read = Invoke-PSTermCloudFetch -State $State -Title $title -Message "Reading the devices of $($chosen.Count) project(s)..." -Function 'Get-PSTermLmcInventory' -Arguments ($common + @{ Projects = $chosen })
+            $read = Invoke-PSTermCloudFetch -State $State -Title $title -Message "Reading the devices of $(Format-PSTermCount $chosen.Count 'project')..." -Function 'Get-PSTermLmcInventory' -Arguments ($common + @{ Projects = $chosen })
         }
         catch { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Level Danger -Message $_.Exception.Message); continue }
         if ($read.Cancelled) { return }
@@ -177,7 +177,7 @@ function Invoke-PSTermImportLmc {
         Save-PSTermProfiles -Root $State.Root -Store $State.Store
         Update-PSTermTree -State $State
 
-        $lines = @("LMC listed $devices device(s) in $(@($read.Result).Count - $problems.Count) project(s).", '',
+        $lines = @("LMC listed $(Format-PSTermCount $devices 'device') in $(Format-PSTermCount (@($read.Result).Count - $problems.Count) 'project').", '',
             "New connections: $($total.Added)", "Brought up to date: $($total.Updated)", "Unchanged: $($total.Unchanged)")
         if ($total.NoAddress) { $lines += "Left out, no address reported: $($total.NoAddress)" }
         if ($total.Missing) { $lines += "No longer listed (kept, marked in the tooltip): $($total.Missing)" }

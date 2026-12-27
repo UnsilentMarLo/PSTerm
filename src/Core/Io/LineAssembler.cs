@@ -77,9 +77,13 @@ namespace PSTerm.Io
             get
             {
                 string p = Pending.TrimEnd();
+                // IOS and FortiOS, AOS-CX, Huawei, Junos (with or without a percentage) and RouterOS.
                 return p.EndsWith("--More--", StringComparison.Ordinal) ||
-                       p.EndsWith("-- More --", StringComparison.Ordinal) ||
-                       p.EndsWith("--(more)--", StringComparison.OrdinalIgnoreCase);
+                       p.EndsWith("-- More --", StringComparison.OrdinalIgnoreCase) ||
+                       p.EndsWith("---- More ----", StringComparison.Ordinal) ||
+                       p.EndsWith("--(more)--", StringComparison.OrdinalIgnoreCase) ||
+                       (p.EndsWith(")---", StringComparison.Ordinal) && p.IndexOf("---(more", StringComparison.Ordinal) >= 0) ||
+                       (p.EndsWith("]", StringComparison.Ordinal) && p.IndexOf("-- [Q quit|", StringComparison.Ordinal) >= 0);
             }
         }
 

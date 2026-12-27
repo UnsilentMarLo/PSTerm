@@ -19,6 +19,8 @@ public class FakeIosDevice : ITerminalBackend
     // ssh asking for the passphrase of the key file before the device says anything.
     public string KeyPassphrase = "";
     public string LoginPassword = "loginpw";
+    // Asked after the right login password, as a RADIUS server with a second factor does.
+    public string SecondFactorQuestion = "";
     public int PageLength = 24;
     public bool Dirty = false;           // unsaved changes
     public bool ReloadArmed = false;
@@ -135,6 +137,7 @@ public class FakeIosDevice : ITerminalBackend
                 if (text == LoginPassword)
                 {
                     _stage = "";
+                    if (SecondFactorQuestion.Length > 0) { o.Append("\r\n" + SecondFactorQuestion); return; }
                     if (AuthDelayMs > 0) { int wait = AuthDelayMs; ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(wait); Emit(Prompt); }); }
                     else o.Append(Prompt);
                 }

@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
 using Avalonia;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
@@ -83,7 +84,7 @@ public sealed class TerminalView : Control, ITerminalSink
     /// program starts with the right window size.</summary>
     public event Action? Ready;
     /// <summary>On the UI thread, a paste of several lines without bracketed paste. Answer false to cancel.</summary>
-    public Func<string, int, System.Threading.Tasks.Task<bool>>? ConfirmPaste;
+    public Func<string, int, bool, System.Threading.Tasks.Task<bool>>? ConfirmPaste;
     public event Action? BellRang;
 
     /// <summary>Ctrl+C also sends Cisco's abort key (Ctrl+Shift+6) while a command is still printing.</summary>
@@ -201,6 +202,12 @@ public sealed class TerminalView : Control, ITerminalSink
     public long OutputCount => Interlocked.Read(ref _outputCount);
 
     /// <summary>Show text of PSTerm's own in the terminal (a status line), not sent anywhere.</summary>
+    /// <summary>Before a new connection on the same screen: what the last far end asked for is over.</summary>
+    public void ResetRemoteModes()
+    {
+        lock (_sync) _term.ResetRemoteModes();
+    }
+
     public void WriteLocal(string text)
     {
         lock (_sync) _term.Write(text);
@@ -1053,10 +1060,124 @@ public sealed class TerminalView : Control, ITerminalSink
         catch (Exception) { return ""; }
     }
 
+    // ---- new output for screen readers (TerminalControl.TakeNewOutput on Windows) ----
+    // Off by default. While off there is no timer and nothing is looked at.
+
+    /// <summary>Whether this system can be told to speak. Avalonia passes a live region on to macOS
+    /// (VoiceOver) only; its Linux accessibility has no announcements.</summary>
+    internal static bool CanAnnounce = OperatingSystem.IsMacOS();
+
+    private bool _announceOutput;
+    private DispatcherTimer? _announceTimer;   // runs only while this terminal has the keyboard
+    private long _announceFrom;                // first line (buffer row + lines dropped) not announced yet
+    private string _announcedLine = "";        // what the cursor line said when it was last announced
+    private long _announcedOutput;
+    private long _typedAt = -60000;
+
+    /// <summary>Tell the screen reader about new output, at most once a second, while this terminal has the
+    /// keyboard. Password prompts are never announced.</summary>
+    public bool AnnounceOutput
+    {
+        get => _announceOutput;
+        set { _announceOutput = value && CanAnnounce; WatchOutput(_announceOutput && _focused); }
+    }
+
+    private void WatchOutput(bool watch)
+    {
+        if (watch == (_announceTimer != null)) return;
+        if (!watch) { _announceTimer!.Stop(); _announceTimer = null; return; }
+        SkipAnnouncement();
+        _announceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _announceTimer.Tick += (_, _) => AnnounceTick();
+        _announceTimer.Start();
+    }
+
+    private void AnnounceTick()
+    {
+        if (OutputCount == _announcedOutput) return;
+        // Output nobody is looking at is not read out later.
+        if (TopLevel.GetTopLevel(this) is Window { IsActive: false }) { SkipAnnouncement(); return; }
+        string text = TakeNewOutput();
+        if (text.Length > 0 && ControlAutomationPeer.CreatePeerForElement(this) is PSTerm.Desktop.Chrome.TerminalPeer peer) peer.Announce(text);
+    }
+
+    private void SkipAnnouncement()
+    {
+        _announcedOutput = OutputCount;
+        lock (_sync)
+        {
+            var screen = _term.Screen;
+            _announceFrom = screen.ScrolledLines + _term.CursorY;
+            _announcedLine = WholeLine(screen, screen.HistoryCount + _term.CursorY);
+        }
+    }
+
+    // The row and the rows it wrapped from. Call with the lock held.
+    private static string WholeLine(ScreenBuffer screen, int row)
+    {
+        string text = screen.GetLineText(row);
+        for (int above = row - 1; above >= 0 && above >= row - 8 && screen.GetAbsolute(above).Wrapped; above--)
+            text = screen.GetLineText(above) + text;
+        return text.TrimEnd();
+    }
+
+    /// <summary>
+    /// The output that arrived since the last call, as it is to be announced: whole lines, and the line at the
+    /// cursor once nothing has been typed for a moment (a screen reader speaks typed keys itself). At most the
+    /// last twenty lines. Nothing from a full-screen program.
+    /// </summary>
+    public string TakeNewOutput()
+    {
+        _announcedOutput = OutputCount;
+        lock (_sync)
+        {
+            if (_term.IsAlternateScreen) return "";
+            var screen = _term.Screen;
+            long evicted = screen.ScrolledLines - screen.HistoryCount;
+            long cursor = screen.ScrolledLines + _term.CursorY;
+            // The screen was cleared or reset: start again from here.
+            if (cursor < _announceFrom) { _announceFrom = cursor; _announcedLine = ""; }
+            long from = Math.Max(Math.Max(_announceFrom, evicted), cursor - 20);
+
+            var lines = new System.Collections.Generic.List<string>();
+            for (long key = from; key < cursor; key++)
+            {
+                int row = (int)(key - evicted);
+                if (row >= screen.TotalLines) break;
+                if (screen.GetAbsolute(row).Wrapped) continue;   // read with the row it goes on in
+                string line = WholeLine(screen, row);
+                if (line.Length == 0 || PSTerm.Io.SessionLogger.IsPasswordPrompt(line)) continue;
+                // A prompt already read out is not read again because Return was pressed on it.
+                if (key == _announceFrom && line == _announcedLine) continue;
+                lines.Add(line);
+            }
+
+            string last = WholeLine(screen, screen.HistoryCount + _term.CursorY);
+            if (Environment.TickCount64 - _typedAt >= 1500)
+            {
+                // A prompt like the one before is new when it is on a new line.
+                if ((cursor != _announceFrom || last != _announcedLine) && last.Length > 0 && !PSTerm.Io.SessionLogger.IsPasswordPrompt(last)) lines.Add(last);
+                _announcedLine = last;
+            }
+            else if (cursor != _announceFrom) _announcedLine = "";
+            _announceFrom = cursor;
+
+            string text = string.Join("\n", lines);
+            return text.Length > 1500 ? text.Substring(text.Length - 1500) : text;
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        WatchOutput(false);
+    }
+
     protected override void OnGotFocus(FocusChangedEventArgs e)
     {
         base.OnGotFocus(e);
         _focused = true;
+        WatchOutput(_announceOutput);
         bool report;
         lock (_sync) report = _term.FocusReporting;
         if (report) Input?.Invoke("\x1b[I");
@@ -1067,6 +1188,7 @@ public sealed class TerminalView : Control, ITerminalSink
     {
         base.OnLostFocus(e);
         _focused = false;
+        WatchOutput(false);
         bool report;
         lock (_sync) report = _term.FocusReporting;
         if (report) Input?.Invoke("\x1b[O");
@@ -1086,6 +1208,7 @@ public sealed class TerminalView : Control, ITerminalSink
 
     private void SendTyped(string seq)
     {
+        _typedAt = Environment.TickCount64;
         ScrollToBottom();
         ClearSelection();
         Input?.Invoke(seq);
@@ -1273,13 +1396,9 @@ public sealed class TerminalView : Control, ITerminalSink
         bool bracketed;
         lock (_sync) bracketed = _term.BracketedPaste;
 
-        // A pasted line break is an Enter. Without bracketed paste every line runs at once,
-        // so the operator gets to say no.
-        if (!bracketed)
-        {
-            int lines = PSTerm.Vt.PasteText.CountLines(text);
-            if (lines > 1 && ConfirmPaste != null && !await ConfirmPaste(text, lines)) return;
-        }
+        // A pasted line break is an Enter. The question is offered under bracketed paste too: the far
+        // end turns that mode on, and must not switch off the warning about "reload" by doing so.
+        if (ConfirmPaste != null && !await ConfirmPaste(text, PSTerm.Vt.PasteText.CountLines(text), bracketed)) return;
 
         if (!bracketed && Pasted != null)
         {
@@ -1289,5 +1408,31 @@ public sealed class TerminalView : Control, ITerminalSink
             return;
         }
         SendTyped(bracketed ? "\x1b[200~" + text + "\x1b[201~" : text);
+    }
+
+    /// <summary>
+    /// Send lines written elsewhere (the scratchpad) as a paste of whole lines: the same clean-up, question and
+    /// pacing, and an Enter after the last one. False when there is nothing to send or the question is refused.
+    /// </summary>
+    public async System.Threading.Tasks.Task<bool> SendLines(string raw)
+    {
+        string text = PSTerm.Vt.PasteText.Prepare(raw).TrimEnd('\r');
+        if (text.Length == 0) return false;
+
+        bool bracketed;
+        lock (_sync) bracketed = _term.BracketedPaste;
+
+        // Every line runs, under bracketed paste too: the last Enter follows the closing marker.
+        string asked = text + "\r";
+        if (ConfirmPaste != null && !await ConfirmPaste(asked, PSTerm.Vt.PasteText.CountLines(asked), false)) return false;
+
+        if (!bracketed && Pasted != null)
+        {
+            ScrollToBottom();
+            ClearSelection();
+            Pasted(asked);
+        }
+        else SendTyped(bracketed ? "\x1b[200~" + text + "\x1b[201~\r" : asked);
+        return true;
     }
 }

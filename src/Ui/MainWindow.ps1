@@ -24,6 +24,12 @@ $script:PSTermMarkColours = [ordered]@{
     Grey   = [System.Drawing.Color]::FromArgb(142, 150, 164)
 }
 
+function Get-PSTermMarkLabel {
+    <# A mark's colour as it is shown. The name that is saved stays as it was. #>
+    param([string]$Name)
+    if ($Name -eq 'Grey') { 'Gray' } else { $Name }
+}
+
 function New-PSTermMainWindow {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root)
@@ -78,6 +84,9 @@ function New-PSTermMainWindow {
         SearchPause = $null
         StatusTab = $null
         StartPage = $null
+        # The bar of snippet buttons under the panes, and snippets.json as its buttons were read.
+        SnippetBar = $null
+        SnippetStamp = ''
         # Connections waiting for a reverse-DNS answer.
         Lookups     = (New-Object System.Collections.Generic.List[psobject])
         MainTimer   = $null
@@ -216,11 +225,11 @@ function New-PSTermMainWindow {
     $topBar.Controls.Add($topLayout)
 
     # A button that shows only a glyph, and boxes that explain themselves with a placeholder, have no name a screen reader could read.
-    $sidebarButton.AccessibleName = 'Hide the session list'
-    $sidebarExpand.AccessibleName = 'Show the session list'
+    $sidebarButton.AccessibleName = 'Hide the connection list'
+    $sidebarExpand.AccessibleName = 'Show the connection list'
     $quickBox.AccessibleName = 'Connect to: a host, user@host, telnet host or a serial port'
-    $tips.SetTip($sidebarButton, 'Hide the session list (Ctrl+B).')
-    $tips.SetTip($sidebarExpand, 'Show the session list (Ctrl+B).')
+    $tips.SetTip($sidebarButton, 'Hide the connection list (Ctrl+B).')
+    $tips.SetTip($sidebarExpand, 'Show the connection list (Ctrl+B).')
     $tips.SetTip($quickBox, 'Type where to connect and press Enter: user@host, host:2222, telnet host, COM3:115200, a saved connection name, or cmd.')
     $tips.SetTip($updateButton, 'A newer PSTerm has been released: see what is new and install it.')
     $tips.SetTip($connectButton, 'Connect to what is typed in the box (Enter).')
@@ -244,24 +253,24 @@ function New-PSTermMainWindow {
     [void]$ribbon.Add('Edit',       'selectall', 'Select all', ([string][char]0xE8B3), 'A', 'Select everything in the terminal, scrollback included.')
     [void]$ribbon.Add('Terminal',   'find',      'Find',      ([string][char]0xE721), 'F', 'Search the scrollback (Ctrl+Shift+F).')
     [void]$ribbon.Add('Terminal',   'clear',     'Clear',     ([string][char]0xE75C), 'C', 'Clear the scrollback (Ctrl+Shift+L).')
-    [void]$ribbon.Add('Terminal',   'reset',     'Reset',     ([string][char]0xE895), 'R', 'Reset the terminal: clear the screen, the scrollback and any stuck modes or colours.')
+    [void]$ribbon.Add('Terminal',   'reset',     'Reset',     ([string][char]0xE895), 'R', 'Reset the terminal: clear the screen, the scrollback and any stuck modes or colors.')
     $transferItem = $ribbon.Add('Terminal', 'transfer', 'Transfer', ([string][char]0xE8AB), 'U', 'Send or receive a file with XMODEM or YMODEM over a serial or Telnet connection, or copy a software image to a Cisco device with SCP.')
     $transferItem.DropDown = $true
     [void]$ribbon.Add('Terminal',   'break',     'Break',     ([string][char]0xE7BA), 'B', 'Send a serial break (serial connections only). Used to interrupt a boot or reach a ROM monitor.')
     $credItem = $ribbon.Add('Automation', 'creds', 'Credentials', ([string][char]0xE192), 'K', 'Saved credentials: send a user name or password to the terminal (an enable password, say), or manage them.')
     $credItem.DropDown = $true
-    [void]$ribbon.Add('Automation', 'broadcast', 'Broadcast', ([string][char]0xE724), 'M', 'Send one line to several tabs at once - for a stack or a rack of consoles. You tick the tabs; nothing is sent to the others.')
+    [void]$ribbon.Add('Automation', 'broadcast', 'Broadcast', ([string][char]0xE724), 'M', 'Send one line to several tabs at once - for a stack or a rack of consoles. You check the tabs that receive it; nothing is sent to the others.')
     $snippetItem = $ribbon.Add('Automation', 'snippets', 'Snippets', ([string][char]0xE943), 'N', 'Snippets: send a saved block of commands, with {{variables}} you are asked for, to the current connection.')
     $snippetItem.DropDown = $true
     # The puzzle piece exists only in the Fluent icon font (Windows 11); Windows 10's font has the pulse.
     $pluginGlyph = if ([PSTerm.Render.IconFont]::Family -match 'Fluent') { [string][char]0xEA86 } else { [string][char]0xE9D9 }
     [void]$ribbon.Add('Automation', 'plugins', 'Plugins', $pluginGlyph, 'P', 'Plugins: read-only checks of many devices at once - health, interfaces, optics, inventory, topology.')
     [void]$ribbon.Add('Automation', 'rollout', 'Rollout', ([string][char]0xE768), 'O', 'Rollout: change many devices from one template and a table of values - plan, dry run, then apply with canary devices, rollback timers and an audit log.')
-    $importItem = $ribbon.Add('Sessions', 'import', 'Import', ([string][char]0xE896), 'I', 'Import connections from a CSV file, a PSTerm session file, PuTTY or ssh_config.')
+    $importItem = $ribbon.Add('Connection list', 'import', 'Import', ([string][char]0xE896), 'I', 'Import connections from a CSV file, a PSTerm session file, PuTTY or ssh_config.')
     $importItem.DropDown = $true
-    $exportItem = $ribbon.Add('Sessions', 'export', 'Export', ([string][char]0xE898), 'E', 'Export connections to a PSTerm session file to back them up or share them. Passwords are never included.')
+    $exportItem = $ribbon.Add('Connection list', 'export', 'Export', ([string][char]0xE898), 'E', 'Export connections to a PSTerm session file to back them up or share them. Passwords are never included.')
     $exportItem.DropDown = $true
-    $sideItem = $ribbon.Add('View', 'sidebar', 'Sessions', ([string][char]0xE700), 'S', 'Show or hide the session list (Ctrl+B).')
+    $sideItem = $ribbon.Add('View', 'sidebar', 'Connections', ([string][char]0xE700), 'S', 'Show or hide connection list (Ctrl+B).')
     $sideItem.Toggle = $true
     $sideItem.Checked = [bool]$settings.sidebarVisible
     $layoutItem = $ribbon.Add('View', 'layout', 'Layout', ([string][char]0xE8A9), 'L', 'Show several tabs at once, side by side, one above the other or in a grid, and arrange them. A click on a tab puts it in the pane marked as active.')
@@ -295,8 +304,8 @@ function New-PSTermMainWindow {
     $searchFrame.Font = New-PSTermFont
     $searchBox = $searchFrame.Input
     $state.SearchBox = $searchBox
-    Set-PSTermPlaceholder -TextBox $searchBox -Theme $state.Theme -Text 'Search sessions'
-    $searchBox.AccessibleName = 'Search sessions'
+    Set-PSTermPlaceholder -TextBox $searchBox -Theme $state.Theme -Text 'Search connections'
+    $searchBox.AccessibleName = 'Search connections'
     $searchHost.Controls.Add($searchFrame)
     # Added after the search box, so it claims the right-hand end of the row first.
     $searchGap = New-Object PSTerm.Render.ThemedPanel
@@ -306,15 +315,15 @@ function New-PSTermMainWindow {
     $selectButton = & $newChevron
     $selectButton.Dock = 'Right'
     $selectButton.Width = $rowHeight
-    $selectButton.Text = $(if ($iconFamily) { ([string][char]0xE762) } else { 'Sel' })
-    $selectButton.AccessibleName = 'Pick several connections with tick boxes'
+    $selectButton.Text = $(if ($iconFamily) { ([string][char]0xE762) } else { 'Select' })
+    $selectButton.AccessibleName = 'Select several connections with checkboxes'
     $state.SelectButton = $selectButton
     $selectGap = New-Object PSTerm.Render.ThemedPanel
     $selectGap.Dock = 'Right'; $selectGap.Width = [int](4 * $scale)
     $searchHost.Controls.Add($selectButton)
     $searchHost.Controls.Add($selectGap)
     $searchHost.Controls.Add($sidebarButton)
-    $tips.SetTip($selectButton, 'Show tick boxes in the list to pick several connections: then open, change, move or delete them together. A box on a folder or a separator picks everything under it. Ctrl+click and Shift+click work without the boxes.')
+    $tips.SetTip($selectButton, 'Show checkboxes in the list to select several connections: then open, change, move or delete them together. A box on a folder or a separator selects everything under it. Ctrl+click and Shift+click work without the boxes.')
     $tips.SetTip($searchBox, 'Filter the list by name, address or folder (Ctrl+Shift+S). Enter opens the first hit, Down goes into the list, Esc clears.')
 
     # ThemedTreeView: TreeView paints its selection bar, expander glyphs and
@@ -365,9 +374,9 @@ function New-PSTermMainWindow {
 
     $tips.SetTip($newButton, 'New connection. If a folder is selected it is created inside it, with that folder''s default settings.')
     $tips.SetTip($folderButton, 'New folder (inside the selected folder, if there is one).')
-    $tips.SetTip($editButton, 'Edit the selected connection, or the selected folder''s default settings. With several picked: change settings on all of them at once.')
-    $tips.SetTip($pinButton, 'Pin the selected connection to the top of the list, or unpin it. With several picked: all of them.')
-    $tips.SetTip($deleteButton, 'Delete the selected connection or folder. With several picked: all of them, after one question.')
+    $tips.SetTip($editButton, 'Edit the selected connection, or the selected folder''s default settings. With several selected: change settings on all of them at once.')
+    $tips.SetTip($pinButton, 'Pin the selected connection to the top of the list, or unpin it. With several selected: all of them.')
+    $tips.SetTip($deleteButton, 'Delete the selected connection or folder. With several selected: all of them, after one question.')
 
     # Order matters for docking: Fill is added first so Top and Bottom take their
     # space from the edges rather than overlapping it.
@@ -414,6 +423,9 @@ function New-PSTermMainWindow {
     $paneHost.LayoutSpec = [string]$settings.paneLayout
 
     $tabHost.Controls.Add($tabRow)
+    # Before the panes, which fill what the rows above and below leave.
+    $state.SnippetBar = New-PSTermSnippetBar -State $state
+    $tabHost.Controls.Add($state.SnippetBar)
     $tabHost.Controls.Add($paneHost)
     $paneHost.BringToFront()
     $state.StartPage = New-PSTermStartPage -State $state -Scale $scale
@@ -740,13 +752,24 @@ function New-PSTermMainWindow {
 
     $form.Add_Shown({
         [PSTerm.Render.FontProbe]::Warm()
-        Set-PSTermTitleBarTheme -Form $state.Form -Dark ($state.Theme.Mode -eq 'Dark')
+        Set-PSTermTitleBarTheme -Form $state.Form -Dark ($state.Theme.Mode -eq 'Dark' -and -not $state.Theme.HighContrast)
         Update-PSTermTree -State $state
         Update-PSTermStatus -State $state
         $state.QuickBox.Focus() | Out-Null
         Start-PSTermBackgroundWork -State $state
-        Set-PSTermStatusMessage -State $state -Message 'Ctrl+Shift+P for the command palette. Type a destination above and press Enter.'
+        Set-PSTermStatusMessage -State $state -Message 'Ctrl+Shift+P for the command palette. Type a destination in the Connect to box and press Enter.'
     }.GetNewClosure())
+
+    # Windows changed to or from a contrast theme, or to another one, while PSTerm is open.
+    $form.Add_SystemColorsChanged({
+        if (-not ((Test-PSTermHighContrast) -or $state.Theme.HighContrast)) { return }
+        $now = Import-PSTermSettings -Root $state.Root
+        $state.Theme = New-PSTermChromeTheme -Mode $now.theme -Settings $now
+        Apply-PSTermTheme -State $state
+    }.GetNewClosure())
+
+    # Before the window is shown, so the first terminals are made at the size they keep.
+    Update-PSTermSnippetBar -State $state -Settings $settings
 
     # The caller needs the state to open a session from the command line.
     $form.Tag = $state
@@ -822,6 +845,7 @@ function Apply-PSTermTheme {
     $State.Ribbon.ApplyTheme($controlTheme)
     $State.Split.DragColor = $theme.Accent
     $State.Tips.Apply($controlTheme)
+    if ($State.SnippetBar) { $State.SnippetBar.ApplyTheme($controlTheme) }
     Set-PSTermTabStripTheme -Strip $State.TabStrip -Theme $theme
     Set-PSTermAppChrome -Theme $theme -Root $State.Root
     $State.Form.Invalidate($true)
@@ -935,7 +959,7 @@ function Invoke-PSTermRibbonAction {
 function Get-PSTermImportEntries {
     <# The ways to bring connections in: label, what to do (with $State in scope) and tooltip. #>
     @(
-        @('Scan the network for SSH...', { Show-PSTermNetworkScan -State $State }, 'Find SSH servers in an address range and add the ones you pick.'),
+        @('Scan network for SSH...', { Show-PSTermNetworkScan -State $State }, 'Find SSH servers in an address range and add the ones you select.'),
         @('From CSV file...', { Invoke-PSTermImportCsv -State $State }, 'Create connections from a spreadsheet export, for example a NetBox IP address list.'),
         @('From PSTerm session file...', { Invoke-PSTermImportSessions -State $State }, 'Load a .psterm file exported from PSTerm.'),
         @('From PuTTY sessions', { Invoke-PSTermImportPutty -State $State }, 'Read the sessions saved by PuTTY on this PC.'),
@@ -943,6 +967,7 @@ function Get-PSTermImportEntries {
         @('From ssh_config hosts', { Invoke-PSTermImportSshConfig -State $State }, 'Read the hosts in ~/.ssh/config.'),
         @('From SecureCRT sessions...', { Invoke-PSTermImportSecureCrt -State $State }, 'Read SecureCRT''s Sessions folder and keep its folders. Passwords are not imported.'),
         @('From MobaXterm export...', { Invoke-PSTermImportMobaXterm -State $State }, 'Read a .mxtsessions file exported from MobaXterm (SSH sessions). Passwords are not imported.'),
+        @('From mRemoteNG file...', { Invoke-PSTermImportMRemoteNG -State $State }, 'Read mRemoteNG''s confCons.xml and keep its folders (SSH and Telnet connections). Passwords are not imported.'),
         @('From NetBox...', { Invoke-PSTermImportNetBox -State $State }, 'Read the devices of a NetBox server through its API, with a folder per site or role.'),
         @('From LANCOM LMC...', { Invoke-PSTermImportLmc -State $State }, 'Read the devices of LANCOM Management Cloud projects, with a folder per project and site. Run it again to bring them up to date.')
     )
@@ -1043,6 +1068,17 @@ function Update-PSTermFromDisk {
         }
     }
     catch { $State.DiskStamp = '' }
+    # Snippets changed elsewhere: their buttons follow.
+    try {
+        if ($State.SnippetBar -and $State.SnippetBar.Visible) {
+            $file = New-Object System.IO.FileInfo((Get-PSTermSnippetPath -Root $State.Root))
+            if ($file.Exists) {
+                $stamp = "$($file.FullName)|$($file.LastWriteTimeUtc.Ticks)|$($file.Length)"
+                if ($stamp -ne $State.SnippetStamp) { $State.SnippetStamp = $stamp; Update-PSTermSnippetBar -State $State }
+            }
+        }
+    }
+    catch { $State.SnippetStamp = '' }
     # A share that answers slowly, or not at all, is asked less often.
     $State.NextDiskCheck = [DateTime]::UtcNow.AddSeconds($(if ($watch.ElapsedMilliseconds -gt 500) { 60 } else { 3 }))
 }
@@ -1091,6 +1127,7 @@ function Update-PSTermStatus {
 
     Update-PSTermStartPage -State $State
     Update-PSTermFindBar -State $State
+    Update-PSTermSnippetBarState -State $State
 
     # The toolbar enables what the current tab can do.
     if ($ribbon) {
@@ -1105,7 +1142,7 @@ function Update-PSTermStatus {
         $ribbon.SetEnabled('creds', $true)
         $ribbon.SetEnabled('snippets', $true)
         $ribbon.SetEnabled('broadcast', $true)
-        $ribbon.SetEnabled('transfer', $has)
+        $ribbon.SetEnabled('transfer', $true)
     }
 
     if (-not $tab) {
@@ -1119,7 +1156,7 @@ function Update-PSTermStatus {
     $parts = New-Object System.Collections.Generic.List[string]
     $parts.Add("$($terminal.Cols)x$($terminal.Rows)")
     $parts.Add([string]$tab.Profile.type)
-    $parts.Add([string]$tab.Profile.terminal.encoding)
+    $parts.Add((Get-PSTermValueLabel $tab.Profile.terminal.encoding))
     if ($tab.Logger) { $parts.Add('logging') }
     if ($tab.Watch) { $parts.Add($(if ($tab.Watch.Kind -eq 'quiet') { 'waiting for quiet' } else { 'waiting for text' })) }
     $serial = Get-PSTermSerialBackend -Tab $tab
@@ -1166,6 +1203,8 @@ function Invoke-PSTermShortcut {
     if ($EventArgs.Control -and $EventArgs.Shift -and -not $EventArgs.Alt -and
         $EventArgs.KeyCode -ge [System.Windows.Forms.Keys]::D1 -and $EventArgs.KeyCode -le [System.Windows.Forms.Keys]::D9) {
         $index = [int]$EventArgs.KeyCode - [int][System.Windows.Forms.Keys]::D1
+        # Ctrl+Shift+6 is the stop key of Cisco devices: in a terminal it goes to the device, not to tab 6.
+        if ($index -eq 5 -and (Get-PSTermFocusedControl -State $State) -is [PSTerm.Render.TerminalControl]) { return }
         if ($index -lt $State.TabStrip.Count) {
             $EventArgs.SuppressKeyPress = $true
             $State.TabStrip.SelectedIndex = $index

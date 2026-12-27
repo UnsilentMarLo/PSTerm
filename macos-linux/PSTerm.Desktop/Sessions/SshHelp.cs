@@ -319,7 +319,9 @@ public static class SshHelp
         string? ssh = SessionFactory.FindProgram("ssh");
         string? keygen = Keygen;
         if (ssh == null || keygen == null) return (false, keys, "ssh or ssh-keygen was not found.");
-        string pattern = KnownHostsPattern(options.Host, options.Port);
+        // With HostKeyAlias ssh keeps the key under that name, without a port.
+        string pattern = SshArguments.HostKeyAliasIn(options.ExtraOptions);
+        if (pattern.Length == 0) pattern = KnownHostsPattern(options.Host, options.Port);
         string known = KnownHostsFileFor(options.ExtraOptions);
         if (File.Exists(known) && IsKnownHostsPattern(pattern)
             && Run(keygen, new[] { "-F", pattern, "-f", known }, 8000, out string found) == 0 && found.Trim().Length > 0)
@@ -332,7 +334,7 @@ public static class SshHelp
             {
                 Host = options.Host, User = options.User, Port = options.Port, IdentityFile = options.IdentityFile, CertificateFile = options.CertificateFile,
                 IdentitiesOnly = options.IdentitiesOnly, RsaSha1 = options.RsaSha1, ProxyJump = options.ProxyJump,
-                AllowLegacyAlgorithms = options.AllowLegacyAlgorithms,
+                AllowLegacyAlgorithms = options.AllowLegacyAlgorithms, SshProgram = ssh,
             };
             // Known-hosts settings of the connection's own would undo the probe's.
             probe.ExtraOptions.AddRange(options.ExtraOptions.Where(o => !Regex.IsMatch(o.TrimStart(), "^(StrictHostKeyChecking|UserKnownHostsFile|GlobalKnownHostsFile)", RegexOptions.IgnoreCase)));

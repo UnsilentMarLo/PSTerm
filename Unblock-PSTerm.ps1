@@ -37,8 +37,8 @@ foreach ($file in $marked) {
 }
 
 if ($failed.Count) {
-    Write-Host "$($failed.Count) file(s) could not be unblocked:" -ForegroundColor Yellow
+    Write-Host "$($failed.Count) file$(if ($failed.Count -ne 1) { 's' }) could not be unblocked:" -ForegroundColor Yellow
     $failed | ForEach-Object { Write-Host "  $_" }
     exit 1
 }
-Write-Host "$($marked.Count) of $($files.Count) files in '$folder' carried the mark; none do now." -ForegroundColor Green
+Write-Host "Unblocked $($marked.Count) of $($files.Count) files in '$folder'. None are blocked now." -ForegroundColor Green

@@ -104,8 +104,10 @@ public static class SessionFactory
         var o = SshOptions(profile, user);
 
         // The same checks and arguments as on Windows (src/Core/Backends/SshArguments.cs).
+        string? found = FindProgram("ssh");
+        o.SshProgram = found;
         List<string> args = SshArguments.Build(o);
-        string ssh = FindProgram("ssh") ?? throw new FileNotFoundException("The OpenSSH client (ssh) was not found.");
+        string ssh = found ?? throw new FileNotFoundException("The OpenSSH client (ssh) was not found.");
         var argv = new List<string> { "ssh" };
         argv.AddRange(args);
         if (!string.IsNullOrWhiteSpace(o.RemoteCommand)) argv.Add(o.RemoteCommand);
@@ -143,6 +145,8 @@ public static class SessionFactory
         // Trust a host key seen for the first time without asking. "accept-new" still refuses a key
         // that has CHANGED, which is the case that matters.
         if (Profile.Bool(s, "autoAcceptHostKey", false)) o.ExtraOptions.Add("StrictHostKeyChecking=accept-new");
+        // The key is remembered under this connection instead of under the address, for reused addresses.
+        if (Profile.Bool(s, "ownHostKey", false)) SshArguments.UseOwnHostKey(o, profile.Id);
         return o;
     }
 
@@ -197,7 +201,7 @@ public static class SessionFactory
         if (string.IsNullOrEmpty(settings.PortName)) throw new ArgumentException("Choose a serial port.");
         // A port name from a PC ("COM3") is not a device here.
         if (!settings.PortName.StartsWith("/", StringComparison.Ordinal))
-            throw new ArgumentException("'" + settings.PortName + "' is a Windows port name. Choose this Mac's port (/dev/cu.usbserial-...) in the connection.");
+            throw new ArgumentException("'" + settings.PortName + "' is a Windows port name. Edit the connection and choose a port on this computer (such as /dev/cu.usbserial-... or /dev/ttyUSB0).");
         // RTS cannot be set by hand while hardware flow control drives it.
         if (settings.Handshake == Handshake.RequestToSend || settings.Handshake == Handshake.RequestToSendXOnXOff) settings.RtsEnable = false;
         return new SerialBackend(settings);
@@ -274,6 +278,7 @@ public static class SessionFactory
         {
             ["name"] = profile.Name,
             ["session"] = profile.Name,
+            ["folder"] = profile.Folder,
             ["host"] = profile.Type switch
             {
                 "Telnet" => Profile.Str(profile.Section("telnet"), "host"),

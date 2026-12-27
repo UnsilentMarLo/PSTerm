@@ -20,6 +20,7 @@ foreach ($f in 'Settings', 'Secrets', 'Profiles', 'Store', 'Importers', 'Connect
 
 $core = [PSTerm.Vt.TerminalEmulator].Assembly.Location
 Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeIosDevice.cs')
+Add-Type -ReferencedAssemblies (@(Get-PSTermReferences) + $core) -Path (Join-Path $PSScriptRoot 'Fixtures\FakeVendorDevice.cs')
 $fx = Join-Path $PSScriptRoot 'Fixtures\ios'
 
 $script:Passed = 0; $script:Failed = 0
@@ -118,7 +119,7 @@ try {
     Test-Case 'a device without transceiver data gives no rows' {
         Assert-Equal 0 @(ConvertFrom-PSTermIosTransceiver @('Diagnostic Monitoring is not implemented.')).Count
     }
-    Test-Case 'CDP and LLDP neighbours' {
+    Test-Case 'CDP and LLDP neighbors' {
         $c = @(ConvertFrom-PSTermIosCdp (Lines 'lab-core-show-cdp-detail.txt'))
         Assert-Equal 1 $c.Count; Assert-Equal 'lab-edge.lab.local' $c[0].RemoteDevice; Assert-Equal 'GigabitEthernet0/10' $c[0].LocalPort
         Assert-Equal 'GigabitEthernet1/0/1' $c[0].RemotePort; Assert-Equal '192.168.77.2' $c[0].RemoteIp; Assert-Equal 'CMICR-4PS' $c[0].Platform
@@ -177,7 +178,7 @@ try {
         $bytes = [System.IO.File]::ReadAllBytes($path)
         Assert-True ($bytes.Length -gt 2000 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47) 'not a PNG'
     }
-    Test-Case 'a hub with 300 neighbours is wrapped into rows instead of one enormous one' {
+    Test-Case 'a hub with 300 neighbors is wrapped into rows instead of one enormous one' {
         $many = @(1..300 | ForEach-Object { [pscustomobject]@{ Device = 'hub'; Protocol = 'CDP'; LocalPort = "Gi1/0/$_"; RemoteDevice = "sw$_"; RemotePort = 'Gi0/1' } })
         $layout = Get-PSTermTopologyLayout -Topology (Get-PSTermTopology $many)
         Assert-True ($layout.Width -lt 5000) "the picture is $($layout.Width) px wide"
@@ -241,7 +242,7 @@ try {
         try { [void](Start-PSTermPluginRun -Plugin $p -Target (New-Targets 'x') -Store $store -Root $sandbox -SessionFactory (New-FactoryText)) } catch { $failed = ($_.Exception.Message -match 'approved') }
         Assert-True $failed 'ran without approval'
         Approve-PSTermPlugin -Plugin $p -Root $sandbox
-        Assert-True (Test-PSTermPluginApproved -Plugin $p -Root $sandbox) 'not approved afterwards'
+        Assert-True (Test-PSTermPluginApproved -Plugin $p -Root $sandbox) 'not approved afterward'
         $changed = New-UserPlugin 'approve-me' 'param($Session) [pscustomobject]@{ Hello = 2 }'
         Assert-True (-not (Test-PSTermPluginApproved -Plugin $changed -Root $sandbox)) 'a changed plugin stayed approved'
     }
@@ -331,7 +332,7 @@ $t = $t -replace '(?s)(GigabitEthernet0/1 is up.*?)0 input errors, 0 CRC', '${1}
         $only = Invoke-PSTermPlugin -Plugin (Get-Builtin 'transceiver-levels') -Target $both[0] -Store $store -Root $sandbox -Parameter @{ OnlyProblems = $true } -SessionFactory (New-FactoryText)
         Assert-Equal 1 @($only.Rows).Count
     }
-    Test-Case 'neighbours: CDP and LLDP rows, and a topology from several devices' {
+    Test-Case 'neighbors: CDP and LLDP rows, and a topology from several devices' {
         $r = Invoke-PSTermPlugin -Plugin (Get-Builtin 'cdp-topology') -Target $both -Store $store -Root $sandbox -SessionFactory (New-FactoryText)
         Assert-Equal 4 @($r.Rows).Count "rows: $($r.Rows | Out-String)"
         $t = Get-PSTermTopology @($r.Rows)
@@ -647,13 +648,13 @@ try { $Session.SendRaw("configure terminal`r"); $out += 'raw allowed' } catch { 
         Assert-True ($sw.Elapsed.TotalSeconds -gt 5.5) "took only $($sw.Elapsed.TotalSeconds) s: they overlapped"
         Assert-Equal 4 @($r.Rows).Count
     }
-    Test-Case 'a run can be cancelled' {
+    Test-Case 'a run can be canceled' {
         $p = Get-PSTermPlugin -Root $sandbox -Id 'waits'
         $run = Start-PSTermPluginRun -Plugin $p -Target (New-Targets 'c1', 'c2', 'c3') -Store $store -Root $sandbox -SessionFactory (New-FactoryText) -ThrottleLimit 1
         Start-Sleep -Milliseconds 700
         Stop-PSTermPluginRun -Run $run
         Assert-True $run.Done 'not finished'
-        Assert-True (@($run.Hosts | Where-Object { $_.Status -eq 'Cancelled' }).Count -ge 2) "hosts: $($run.Hosts | Out-String)"
+        Assert-True (@($run.Hosts | Where-Object { $_.Status -eq 'Canceled' }).Count -ge 2) "hosts: $($run.Hosts | Out-String)"
     }
     Test-Case 'Stop returns at once even when a device is stuck, and the pool is released in the background' {
         $p = New-UserPlugin 'stuck' 'param($Session) Start-Sleep -Seconds 40; [pscustomobject]@{ Never = 1 }' @{ timeoutSec = 120 }
@@ -665,7 +666,7 @@ try { $Session.SendRaw("configure terminal`r"); $out += 'raw allowed' } catch { 
         $took = $sw.Elapsed.TotalSeconds
         Assert-True $run.Done 'not finished'
         Assert-True ($took -lt 3) "Stop took $took s"
-        Assert-Equal 3 @($run.Hosts | Where-Object { $_.Status -eq 'Cancelled' }).Count
+        Assert-Equal 3 @($run.Hosts | Where-Object { $_.Status -eq 'Canceled' }).Count
     }
     Test-Case 'a timeout also returns at once' {
         $p = New-UserPlugin 'stuck2' 'param($Session) Start-Sleep -Seconds 40' @{ timeoutSec = 2 }
@@ -698,7 +699,16 @@ try { $Session.SendRaw("configure terminal`r"); $out += 'raw allowed' } catch { 
         Assert-True ($text.Contains('"a,b","say ""hi""","3"')) 'quoting'
         Assert-True ($text.Contains('"c","","4.5"')) 'null and invariant numbers'
     }
+    Test-Case 'the CSV keeps device text that looks like a formula as text, and leaves numbers alone' {
+        $path = Join-Path $sandbox 'formula.csv'
+        Export-PSTermPluginRows -Row @([pscustomobject]@{ A = '=HYPERLINK("x")'; B = '@SUM(1)'; C = "+cmd|'/c calc'!A0"; D = -3.5; E = '-12.1 dBm'; F = '-'; G = '-2+3+cmd|x!A0' }) -Path $path
+        $line = [System.IO.File]::ReadAllLines($path)[1]
+        $expected = @('''=HYPERLINK(""x"")', "'@SUM(1)","'+cmd|'/c calc'!A0", '-3.5', '-12.1 dBm', '-', "'-2+3+cmd|x!A0")
+        Assert-Equal (($expected | ForEach-Object { '"' + $_ + '"' }) -join ',') $line
+    }
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'PresetTests.ps1')
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'ChangeReportTests.ps1')
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'SiteReportTests.ps1')
 }
 finally { Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue }
 

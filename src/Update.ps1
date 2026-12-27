@@ -75,7 +75,7 @@ function Read-PSTermWeb {
                     $target.Write($buffer, 0, $read)
                     if ($Progress) {
                         $Progress.Done = $total
-                        if ($Progress.Cancel) { throw 'Cancelled.' }
+                        if ($Progress.Cancel) { throw 'Canceled.' }
                     }
                 }
                 if (-not $Path) { return , $target.ToArray() }
@@ -137,7 +137,7 @@ function Expand-PSTermZip {
         foreach ($entry in $archive.Entries) {
             if ($Progress) {
                 $Progress.Done++
-                if ($Progress.Cancel) { throw 'Cancelled.' }
+                if ($Progress.Cancel) { throw 'Canceled.' }
             }
             $name = $entry.FullName.Replace('/', '\')
             if ($name.EndsWith('\')) { continue }
@@ -249,7 +249,7 @@ function Install-PSTermUpdate {
     if ($Progress) {
         $Progress.Step = 'Install'
         # A cancel pressed before this point is still honoured; nothing has been changed yet.
-        if ($Progress.Cancel) { throw 'Cancelled.' }
+        if ($Progress.Cancel) { throw 'Canceled.' }
         $Progress.Done = 0L; $Progress.Total = [long]$files.Count
     }
     try {

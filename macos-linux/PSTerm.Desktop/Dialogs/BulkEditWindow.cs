@@ -43,11 +43,11 @@ public sealed class BulkEditWindow : Window
         _profiles = profiles.ToList();
         int n = _profiles.Count;
         string noun = n + " connection" + (n != 1 ? "s" : "");
-        Kit.Style(this, "Change " + noun, 640, Math.Min(165 + 39 * BulkChanges.Choices.Count, 760));
+        Kit.Style(this, "Change " + noun, 720, Math.Min(165 + 39 * BulkChanges.Choices.Count, 760));
 
         var intro = new TextBlock
         {
-            Text = "Tick what to change. Only the ticked settings are written to the " + noun + "; every other setting stays as it is. A setting that does not fit a connection (a port on a serial line) leaves that one alone.",
+            Text = "Check what to change. Only the checked settings are written to the " + noun + "; every other setting stays as it is. A setting that does not fit a connection (a port on a serial line) leaves that one alone.",
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 10),
         };
@@ -58,7 +58,7 @@ public sealed class BulkEditWindow : Window
         var cancel = Kit.Button("Cancel", null, 96);
         cancel.IsCancel = true;
         cancel.Click += (_, _) => Close();
-        var change = Kit.Button("Change", "Write the ticked settings to the connections.", 110);
+        var change = Kit.Button("Change", "Write the checked settings to the connections.", 110);
         change.IsDefault = true;
         change.Click += async (_, _) => await Accept();
         var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
@@ -124,7 +124,8 @@ public sealed class BulkEditWindow : Window
                 }
                 break;
             case "mark":
-                items = new List<string> { "(none)" }.Concat(ChromeTheme.MarkColours.Select(m => m.Name)).ToList();
+                items = new List<string> { "(none)" }.Concat(ChromeTheme.MarkColours.Select(m => ChromeTheme.ColourLabel(m.Name))).ToList();
+                foreach (var m in ChromeTheme.MarkColours) row.Map[ChromeTheme.ColourLabel(m.Name)] = m.Name;
                 row.Map["(none)"] = "";
                 break;
             case "scheme":
@@ -161,8 +162,9 @@ public sealed class BulkEditWindow : Window
             // Ticking a setting that the connections do not share asks for a value: the first one is there.
             if (row.Tick.IsChecked == true && row.Field is ComboBox { SelectedIndex: < 0 } pick && items!.Count > 0) pick.SelectedIndex = 0;
         };
-        ToolTip.SetTip(row.Field, "Sets '" + choice.Caption + "' on every connection it fits." + differ);
-        ToolTip.SetTip(row.Tick, "Tick to change '" + choice.Caption + "' on all of them." + differ);
+        if (row.Field is ComboBox drop) Kit.Trim(drop, "Sets '" + choice.Caption + "' on every connection it fits." + differ);
+        else ToolTip.SetTip(row.Field, "Sets '" + choice.Caption + "' on every connection it fits." + differ);
+        ToolTip.SetTip(row.Tick, "Check to change '" + choice.Caption + "' on all of them." + differ);
         AutomationProperties.SetName(row.Field, choice.Caption);
 
         int at = grid.RowDefinitions.Count;

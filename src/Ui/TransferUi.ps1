@@ -28,7 +28,7 @@ function Test-PSTermTransferPossible {
     if ($type -eq 'Shell') { return 'A local shell is not a device to send files to.' }
     # With software flow control the serial driver takes the bytes 0x11 and 0x13 out of the data as stop and go signals,
     # so a binary file arrives damaged (or the line stops for good).
-    if ($type -eq 'Serial' -and [string]$Tab.Profile.serial.handshake -match 'XOn') { return 'This serial connection uses software flow control (XON/XOFF): the driver would swallow bytes of the file. Set Flow control to None or RequestToSend in the connection and connect again.' }
+    if ($type -eq 'Serial' -and [string]$Tab.Profile.serial.handshake -match 'XOn') { return 'This serial connection uses software flow control (XON/XOFF): the driver would swallow bytes of the file. Set Flow control to None or RTS/CTS in the connection and connect again.' }
     if ($Tab.Session.TransferActive) { return 'A file transfer is already running on this connection.' }
     ''
 }
@@ -58,6 +58,9 @@ function Show-PSTermTransferMenu {
     $copy.Enabled = ($cannot -eq '')
     $copy.ToolTipText = $(if ($cannot) { $cannot } else { 'For Cisco IOS and IOS XE: checks the free space, copies the file and compares its MD5. PSTerm opens a connection of its own for it.' })
     $copy.Add_Click({ Start-PSTermDeviceCopy -State $State }.GetNewClosure())
+    $tftp = $menu.Items.Add('TFTP server')
+    $tftp.ToolTipText = 'Let a device fetch a file from this PC, for a firmware upgrade or ROMMON recovery. Read-only, one folder.'
+    $tftp.Add_Click({ [void](Show-PSTermTftpServer -State $State) }.GetNewClosure())
     $menu.Show([System.Windows.Forms.Control]$State.Form, $Location)
 }
 
@@ -138,7 +141,7 @@ function Start-PSTermDeviceCopyJob {
     [void]$ps.AddScript({
         param($Profile, $Login, $Driver, $Path, $Destination, $Status)
         try { $Status.Result = Copy-PSTermDeviceFile -Profile $Profile -Login $Login -Driver $Driver -Path $Path -Destination $Destination -Status $Status }
-        catch { $Status.Error = $(if ($Status.Cancel) { 'Cancelled.' } else { $_.Exception.Message }) }
+        catch { $Status.Error = $(if ($Status.Cancel) { 'Canceled.' } else { $_.Exception.Message }) }
         finally { $Status.Done = $true }
     }.ToString())
     foreach ($argument in $Profile, $Login, $Driver, $Path, $Destination, $status) { [void]$ps.AddArgument($argument) }
@@ -191,7 +194,7 @@ function Show-PSTermDeviceCopyProgress {
     $timer.Interval = 200
     $timer.Add_Tick({
         if ($status.Done) { $timer.Stop(); $form.DialogResult = 'OK'; $form.Close(); return }
-        $line.Text = $(if ($status.Cancel) { 'Cancelling...' } else { "$($status.Step)$(if ($status.Percent -ge 0) { ": $($status.Percent)%" })" })
+        $line.Text = $(if ($status.Cancel) { 'Canceling...' } else { "$($status.Step)$(if ($status.Percent -ge 0) { ": $($status.Percent)%" })" })
         if ($status.Percent -ge 0) { $track.Visible = $true; $fill.Width = [int]($track.ClientSize.Width * $status.Percent / 100.0) }
         else { $track.Visible = $false }
     }.GetNewClosure())
@@ -335,8 +338,8 @@ function Show-PSTermTransferProgress {
             return
         }
         $text = $(if ($p.Message) { $p.Message } else { "$(Format-PSTermBytes $p.Bytes)$(if ($p.Total -ge 0) { ' of ' + (Format-PSTermBytes $p.Total) })" })
-        if ($p.Retries -gt 0) { $text += "   ($($p.Retries) block(s) repeated)" }
-        if ($ctx.Cancelling) { $text = 'Cancelling...' }
+        if ($p.Retries -gt 0) { $text += "   ($(Format-PSTermCount $p.Retries 'block') repeated)" }
+        if ($ctx.Cancelling) { $text = 'Canceling...' }
         $line.Text = $text
         # A bar only when the length is known (YMODEM sends it, XMODEM does not).
         if ($p.Total -gt 0) { $track.Visible = $true; $fill.Width = [int]($track.ClientSize.Width * [Math]::Min(1.0, $p.Bytes / [double]$p.Total)) }
@@ -356,7 +359,7 @@ function Show-PSTermTransferProgress {
     $r = $Job.Result
     if ($r -and $r.Success) {
         $names = @($r.Files) -join ', '
-        Set-PSTermStatusMessage -State $State -Message "Transfer finished: $(Format-PSTermBytes $r.Bytes)$(if ($names) { " ($names)" }), $($r.Retries) block(s) repeated."
+        Set-PSTermStatusMessage -State $State -Message "Transfer finished: $(Format-PSTermBytes $r.Bytes)$(if ($names) { " ($names)" }), $(Format-PSTermCount $r.Retries 'block') repeated."
         if ($Tab -and $Tab.Control) { try { $Tab.Control.Focus() | Out-Null } catch { } }
     }
     else {

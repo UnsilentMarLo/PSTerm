@@ -29,6 +29,8 @@ public sealed class PluginInfo
     public string Folder { get; }
     public bool Builtin { get; }
     public bool Topology { get; }
+    /// <summary>Whether it writes a report of a run (plugin.json "finish").</summary>
+    public bool Report { get; }
     public List<PluginParameter> Parameters { get; }
 
     internal PluginInfo(object raw)
@@ -41,6 +43,7 @@ public sealed class PluginInfo
         Folder = Str(raw, "Folder");
         Builtin = Bool(raw, "Builtin");
         Topology = Bool(raw, "Topology");
+        Report = Str(raw, "Finish").Length > 0;
         Parameters = Items(Get(raw, "Parameters"))
             .Where(p => !Bool(p, "Reserved"))
             .Select(p => new PluginParameter(Str(p, "Name"), Str(p, "Label"), Str(p, "Tip"), Str(p, "Kind"), Get(p, "Default"),
@@ -115,7 +118,10 @@ public sealed class ResultTable
     /// </summary>
     public void SaveCsv(string path)
     {
-        static string Q(object? v) => "\"" + (v switch { null => "", double d => d.ToString(CultureInfo.InvariantCulture), _ => v.ToString() ?? "" }).Replace("\"", "\"\"") + "\"";
+        // As Export-PSTermPluginRows: text from a device that starts like a formula is kept text for Excel.
+        static string Safe(string s) => s.Length > 0 && ("=@\t\r".IndexOf(s[0]) >= 0
+            || ("+-".IndexOf(s[0]) >= 0 && !System.Text.RegularExpressions.Regex.IsMatch(s, @"^[+-]?[0-9][0-9.,]*( ?[A-Za-z%]{1,8})?$|^-+$"))) ? "'" + s : s;
+        static string Q(object? v) => "\"" + Safe(v switch { null => "", double d => d.ToString(CultureInfo.InvariantCulture), _ => v.ToString() ?? "" }).Replace("\"", "\"\"") + "\"";
         var lines = new List<string> { string.Join(",", Columns.Select(Q)) };
         lines.AddRange(Rows.Select(r => string.Join(",", r.Select(Q))));
         System.IO.File.WriteAllLines(path, lines, new System.Text.UTF8Encoding(true));
@@ -158,6 +164,9 @@ public sealed class PluginResults
     public TopologyPicture? Topology { get; init; }
     public string LogPath { get; init; } = "";
     public string LogError { get; init; } = "";
+    /// <summary>The report the plugin wrote for this run, or "".</summary>
+    public string ReportPath { get; init; } = "";
+    public string ReportError { get; init; } = "";
     /// <summary>Why the rows could not be made into a table, or "".</summary>
     public string Prepared { get; init; } = "";
 
@@ -174,11 +183,12 @@ public sealed class PluginResults
             if (Table.Rows.Count < RowCount && Prepared.Length == 0) text += " (the table shows the first " + Table.Rows.Count + "; the CSV and the log have all of them)";
             if (Prepared.Length > 0) text += ". The results could not be shown as a table: " + Prepared;
             if (LogError.Length > 0) text += ". The log could not be written: " + LogError;
+            if (ReportError.Length > 0) text += ". The report could not be written: " + ReportError;
             return text;
         }
     }
 
-    public bool Troubled => Failed > 0 || TimedOut > 0 || Prepared.Length > 0;
+    public bool Troubled => Failed > 0 || TimedOut > 0 || Prepared.Length > 0 || ReportError.Length > 0;
 }
 
 /// <summary>A plugin running on some devices (Start-PSTermPluginRun). Poll it until <see cref="Done"/>.</summary>
@@ -229,6 +239,7 @@ public sealed class PluginRun
                 Rows = @($Run.Rows); Hosts = @($Run.Hosts); Topology = $topology; Problem = $problem
                 LogPath = [string]$Run.LogPath; LogError = $(if ($Run.PSObject.Properties['LogError']) { [string]$Run.LogError } else { '' })
                 Seconds = ($Run.Finished - $Run.Started).TotalSeconds
+                ReportPath = [string]$Run.ReportPath; ReportError = [string]$Run.ReportError
             }", ("Run", _run));
         var o = r.FirstOrDefault();
         var rows = Items(Get(o, "Rows"));
@@ -247,11 +258,13 @@ public sealed class PluginRun
             Ok = Count("OK"),
             Failed = Count("Failed"),
             TimedOut = Count("TimedOut"),
-            Stopped = Count("Cancelled"),
+            Stopped = Count("Cancelled") + Count("Canceled"),
             Seconds = Number(o, "Seconds"),
             Topology = Picture(Get(o, "Topology")),
             LogPath = Str(o, "LogPath"),
             LogError = Str(o, "LogError"),
+            ReportPath = Str(o, "ReportPath"),
+            ReportError = Str(o, "ReportError"),
             Prepared = prepared,
         };
     }

@@ -36,6 +36,8 @@ public sealed class MasterPasswordWindow : Window
     {
         _mode = Vault.State;
         Kit.Style(this, Title_, 540, 260);
+        Height = double.NaN;
+        MinHeight = 0;
         CanResize = false;
         SizeToContent = SizeToContent.Height;
         string place = SecretStore.PlaceName;
@@ -80,12 +82,12 @@ public sealed class MasterPasswordWindow : Window
             lost.Click += async (_, _) =>
             {
                 if (!await Ask_("Remove the master password and every password saved under it?", "They cannot be brought back, for this computer and for every other one that uses this profile folder. Connections, folders and credentials stay; their passwords have to be typed in again.", "Remove")) return;
-                Run(() => { int n = Vault.Remove(); Done = "Master password removed, together with " + n + " saved password(s)."; }, null);
+                Run(() => { int n = Vault.Remove(); Done = "Master password removed, together with " + n + (n == 1 ? " saved password." : " saved passwords."); }, null);
             };
             extra.Children.Add(lost);
         }
 
-        var buttons = Kit.Row(_ok, cancel);
+        var buttons = Kit.Row(cancel, _ok);
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
         var bottom = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
         DockPanel.SetDock(buttons, Dock.Right);
@@ -155,7 +157,7 @@ public sealed class MasterPasswordWindow : Window
                 var result = await Task.Run(() => Vault.Enable(password));
                 Done = _mode == VaultState.None ? "Master password set." : "Master password changed.";
                 if (result.Unreadable > 0)
-                    Warning = result.Unreadable + " saved password(s) in this profile folder were saved by a Windows PC for itself and cannot be read here, so they are not covered yet.\n\nStart PSTerm on the PC that saved them and enter the master password there, or type them in again.";
+                    Warning = (result.Unreadable == 1 ? "1 saved password in this profile folder was saved by a Windows PC for itself and cannot be read here, so it is" : result.Unreadable + " saved passwords in this profile folder were saved by a Windows PC for itself and cannot be read here, so they are") + " not covered yet.\n\nStart PSTerm on the PC that saved them and enter the master password there, or type them in again.";
             }
             Close();
         }

@@ -210,7 +210,7 @@ public sealed class SessionTreePeer : ControlAutomationPeer, ISelectionProvider
     public SessionTreePeer(SessionTreeView owner) : base(owner) { _tree = owner; }
 
     protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Tree;
-    protected override string GetNameCore() => AutomationProperties.GetName(_tree) is { Length: > 0 } n ? n : "Sessions";
+    protected override string GetNameCore() => AutomationProperties.GetName(_tree) is { Length: > 0 } n ? n : "Connections";
     protected override IReadOnlyList<AutomationPeer>? GetChildrenCore() => PeersOf(_tree.Roots, this);
 
     internal IReadOnlyList<AutomationPeer> PeersOf(IEnumerable<SessionNode> nodes, AutomationPeer parent)
@@ -285,11 +285,25 @@ public sealed class TerminalPeer : ControlAutomationPeer, IValueProvider
 
     // A terminal is read as text: a reader asks for the value and gets what is on the screen now.
     protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Document;
-    protected override string GetNameCore() => AutomationProperties.GetName(_view) is { Length: > 0 } n ? n : "Terminal";
+    protected override string GetNameCore() => _announcing ?? (AutomationProperties.GetName(_view) is { Length: > 0 } n ? n : "Terminal");
     protected override string GetHelpTextCore() => "The text of the connection. Type to send keys to the device.";
     protected override bool IsKeyboardFocusableCore() => true;
 
     public bool IsReadOnly => true;
     public string Value => _view.ScreenText();
     public void SetValue(string? value) { }
+
+    private string? _announcing;
+
+    protected override AutomationLiveSetting GetLiveSettingCore() => _view.AnnounceOutput ? AutomationLiveSetting.Polite : AutomationLiveSetting.Off;
+
+    /// <summary>Have new output spoken. On macOS Avalonia announces the name of a live region when its name
+    /// changes, and reads the name while the change is raised: for that moment the name is the output.</summary>
+    internal void Announce(string text)
+    {
+        string name = GetName();
+        _announcing = text;
+        try { RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, name, text); }
+        finally { _announcing = null; }
+    }
 }

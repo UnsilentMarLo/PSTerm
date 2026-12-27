@@ -5,7 +5,7 @@
   "driver": "any",
   "timeoutSec": 120,
   "parameters": {
-    "Folder": { "label": "Backups in", "tip": "The folder Config backup saved its copies in (a sub-folder per device). Empty uses PSTerm Backups in your Documents folder." },
+    "Folder": { "label": "Backups in", "tip": "The folder Config backup saved its copies in (a subfolder per device). Empty uses PSTerm Backups in your Documents folder." },
     "MaskSecrets": { "label": "Mask passwords and keys", "tip": "Mask passwords, secrets and keys on both sides before comparing, as Config backup does when it saves, so a masked copy does not differ from the device on every secret. Turn it off only if the copies were saved unmasked." }
   }
 }

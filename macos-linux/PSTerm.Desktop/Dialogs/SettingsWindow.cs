@@ -108,6 +108,7 @@ public sealed class SettingsWindow : Window
     private readonly ComboBox _rightClick;
     private readonly CheckBox _copySelect = new() { Content = "Copy text as soon as it is selected" };
     private readonly CheckBox _keepReadable = new() { Content = "Keep text readable on the background" };
+    private readonly CheckBox _announce = new() { Content = "Announce new output to screen readers" };
     private readonly ComboBox _fontSize;
     private readonly ComboBox _columns;
     private readonly CheckBox _meta = new() { Content = "Use " + Platform.AltKeyName + " as Meta key" };
@@ -125,9 +126,9 @@ public sealed class SettingsWindow : Window
     private static readonly (string Part, string Label, string Tip)[] WindowParts =
     {
         ("Background", "Background", "Behind the panels. Empty: PSTerm's own."),
-        ("Surface", "Panels", "The session list, the ribbon and the dialogs. Fields and borders are shaded from this."),
-        ("Text", "Text", "The text of the window. Pick one that stands out against the panel colour."),
-        ("Accent", "Highlight", "The ribbon icons, selections, the active tab and other marks."),
+        ("Surface", "Panels", "The connection list, the toolbar and the dialogs. Fields and borders are shaded from this."),
+        ("Text", "Text", "The text of the window. Pick one that stands out against the panel color."),
+        ("Accent", "Highlight", "The toolbar icons, selections, the active tab and other marks."),
     };
     private readonly ContentControl _windowPreview = new();
     private bool _loading;
@@ -176,7 +177,7 @@ public sealed class SettingsWindow : Window
         _user.Text = settings.DefaultSshUser;
         Field(general, "Default SSH user", _user, "Used when neither the connection nor its folder names an SSH user. Empty: your ~/.ssh/config, else your user name on this computer.");
         _detect.IsChecked = settings.DetectSerialPorts;
-        Field(general, "", _detect, "Shows each serial adapter under Detected serial ports as soon as it is plugged in, so a console cable can be opened with a double click. Nothing is saved.");
+        Field(general, "", _detect, "Shows each serial adapter under Detected serial ports as soon as it is plugged in, so a console cable can be opened with a double-click. Nothing is saved.");
         _baud = Pick(new[] { "1200", "2400", "4800", "9600", "19200", "38400", "57600", "115200" }, settings.DetectedPortBaud.ToString(), editable: true);
         Field(general, "Detected port speed", _baud, "The baud rate used when a detected port is opened. Cisco consoles use 9600.");
         _dns.Text = settings.DnsDomain;
@@ -184,7 +185,7 @@ public sealed class SettingsWindow : Window
         _reopen.IsChecked = settings.ReopenSessions;
         Field(general, "", _reopen, "PSTerm remembers which saved connections were open when you quit, and connects them again at the next start. Passwords are not kept with them.");
         _updates.IsChecked = settings.CheckForUpdates;
-        Field(general, "", _updates, "Asks GitHub once a day, in the background, whether there is a newer PSTerm, and then shows an Update button beside Menu. Nothing but the request itself is sent. Check for updates... in Menu asks at any time.");
+        Field(general, "", _updates, "Asks GitHub once a day, in the background, whether there is a newer PSTerm, and then shows an Update button beside Menu. Nothing but the request itself is sent. Check for updates in Menu asks at any time.");
         Heading(general, "Your files");
         _profileFolder.Text = DataPaths.ProfileFolderText;
         var browse = new Button { Content = "Browse...", Classes = { "chrome" }, Margin = new Thickness(6, 0, 0, 0) };
@@ -224,7 +225,7 @@ public sealed class SettingsWindow : Window
         // ---- Terminal ----
         var terminal = new Form();
         _highlight.IsChecked = settings.HighlightKeywords;
-        Field(terminal, "", _highlight, "Paints words such as down, err-disabled, % Invalid input and non-zero error counters in colour as they are drawn, in connections and folders that do not decide. The text itself is not changed. Your own rules go in Profiles/highlights.json.");
+        Field(terminal, "", _highlight, "Paints words such as down, err-disabled, % Invalid input and non-zero error counters in color as they are drawn, in connections and folders that do not decide. The text itself is not changed. Your own rules go in Profiles/highlights.json.");
         _paste.IsChecked = settings.ConfirmMultiLinePaste;
         Field(terminal, "", _paste, "A pasted line break is an Enter, so every line runs at once. This gives you the chance to say no.");
         _pace = Pick(new[] { "Auto", "Off", "Serial", "All" }, settings.PacePaste);
@@ -233,21 +234,27 @@ public sealed class SettingsWindow : Window
         Field(terminal, "Paste in blocks of", _paceLines, "How many lines go out together before PSTerm waits for the device. Line by line is the safest and slowest. Only used when paced paste is on.");
         Heading(terminal, "Mouse and text");
         _rightClick = Pick(Clicks.Select(c => c.Text), Clicks.FirstOrDefault(c => c.Key == settings.RightClick).Text ?? Clicks[0].Text);
-        Field(terminal, "Right click", _rightClick, "Show a menu: Copy, Paste, Select all and more. Copy the selection, or paste: as in Windows Terminal. Copy the selection and paste it in: as in PuTTY. Paste: always paste. Ctrl+click is a right click on the Mac.");
+        Field(terminal, "Right-click", _rightClick, "Show a menu: Copy, Paste, Select all and more. Copy the selection, or paste: as in Windows Terminal. Copy the selection and paste it in: as in PuTTY. Paste: always paste. Ctrl+click is a right-click on the Mac.");
         _copySelect.IsChecked = settings.CopyOnSelect;
         Field(terminal, "", _copySelect, "Puts the selected text on the clipboard when you let go of the mouse button.");
         _keepReadable.IsChecked = settings.KeepReadable;
-        Field(terminal, "", _keepReadable, "A device can send text in a colour that is almost the background, black on a dark terminal for example, so lines seem to be missing until you select them. With this on, such text is lightened or darkened until it can be read. Colours that already read well are not touched.");
+        Field(terminal, "", _keepReadable, "A device can send text in a color that is almost the background, black on a dark terminal for example, so lines seem to be missing until you select them. With this on, such text is lightened or darkened until it can be read. Colors that already read well are not touched.");
+        // Only where it does something (Terminal/TerminalView.cs).
+        if (TerminalView.CanAnnounce)
+        {
+            _announce.IsChecked = settings.AnnounceOutput;
+            Field(terminal, "", _announce, "For VoiceOver: new output of the terminal you are typing in is read out, at most once a second. Password prompts are never announced.");
+        }
         _fontSize = Pick(new[] { "10", "11", "12", "13", "14", "15", "16", "18", "20", "24" }, settings.FontSize.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture), editable: true);
-        Field(terminal, "Text size", _fontSize, "The size of the terminal text. " + (Platform.IsMac ? "Cmd" : "Ctrl") + " with plus and minus changes it too.");
+        Field(terminal, "Font size", _fontSize, "The size of the terminal text. " + (Platform.IsMac ? "Cmd" : "Ctrl") + " with plus and minus changes it too.");
         _columns = Pick(new[] { "Fit the window", "80", "132", "160", "200", "250" }, settings.TerminalColumns == "Fit" ? "Fit the window" : settings.TerminalColumns, editable: true);
         Field(terminal, "Width (columns)", _columns, "How many columns devices are told the terminal has, for connections and folders that do not decide. Fit the window: as many as fit, changing with the window. A number keeps long lines (show running-config, wide tables) from wrapping; when it is wider than the window, Shift + wheel or a sideways swipe scrolls it.");
         _meta.IsChecked = settings.OptionIsMeta;
         Field(terminal, "", _meta, "Off: " + Platform.AltKeyName + " types characters such as @ [ ] { } | on German and French keyboards. On: it sends Escape and the key, as Emacs-style editing expects.");
-        Heading(terminal, "Colours (unless a folder or connection sets its own)");
+        Heading(terminal, "Colors (unless a folder or connection sets its own)");
         _scheme = Pick(new[] { "(default)" }.Concat(Looks.SchemeNames), settings.TerminalScheme.Length > 0 ? settings.TerminalScheme : "(default)");
-        Field(terminal, "Colour scheme", _scheme, "For connections that pick none, and whose folders pick none. (default): the interface's, dark or light.");
-        foreach (var (key, label, value) in new[] { ("Foreground", "Text colour", settings.TerminalForeground), ("Background", "Background colour", settings.TerminalBackground), ("Cursor", "Cursor colour", settings.TerminalCursor) })
+        Field(terminal, "Color scheme", _scheme, "For connections that pick none, and whose folders pick none. (default): the interface's, dark or light.");
+        foreach (var (key, label, value) in new[] { ("Foreground", "Text color", settings.TerminalForeground), ("Background", "Background color", settings.TerminalBackground), ("Cursor", "Cursor color", settings.TerminalCursor) })
             _colours[key] = ColourField(terminal, label, value, "#RRGGBB. Empty: the scheme's.", UpdateTerminalPreview);
         Field(terminal, "Preview", _terminalPreview);
         _scheme.SelectionChanged += (_, _) => UpdateTerminalPreview();
@@ -256,7 +263,7 @@ public sealed class SettingsWindow : Window
         // ---- Window ----
         var window = new Form();
         _theme = Pick(new[] { "Dark", "Light" }, settings.Theme == "Light" ? "Light" : "Dark");
-        Field(window, "Theme", _theme, "The theme PSTerm uses. Each has colours of its own, edited below.");
+        Field(window, "Theme", _theme, "The theme PSTerm uses. Each has colors of its own, edited below.");
         foreach (var (mode, from) in new[] { ("Dark", settings.UiDark), ("Light", settings.UiLight) })
             foreach (var (k, v) in from) _own[mode][k] = v;
         foreach (var (part, label, tip) in WindowParts)
@@ -270,7 +277,7 @@ public sealed class SettingsWindow : Window
             });
             _colours["ui" + key] = box;
         }
-        Field(window, "Preview", _windowPreview, "The main window with these colours.");
+        Field(window, "Preview", _windowPreview, "The main window with these colors.");
         _theme.SelectionChanged += (_, _) =>
         {
             _loading = true;
@@ -300,8 +307,8 @@ public sealed class SettingsWindow : Window
                 "Click here and press the keys that send '" + snippet.Name + "' to the current tab. It is sent at once, without the question; one with a command such as reload or erase is still asked about.");
             _snippetBoxes[snippet.Id] = box;
         }
-        var keysPage = PageOf(keys.Grid, Note("Click a box and press the keys; Delete or Backspace empties it. "
-            + (Platform.IsMac ? "Keys with Cmd, Ctrl+Option, Ctrl+Shift" : "Keys with Ctrl+Shift, Ctrl+Alt, Super") + ", or F1 to F12 work everywhere. Plain Ctrl+letter keys belong to the device and are sent to it."));
+        var keysPage = PageOf(Note("Click a box and press the keys; Delete or Backspace empties it. "
+            + (Platform.IsMac ? "Keys with Cmd, Ctrl+Option, Ctrl+Shift" : "Keys with Ctrl+Shift, Ctrl+Alt, Super") + ", or F1 to F12 work everywhere. Plain Ctrl+letter keys belong to the device and are sent to it."), keys.Grid);
 
         _pages.AddRange(new[] { generalPage, terminalPage, windowPage, keysPage });
 
@@ -357,10 +364,10 @@ public sealed class SettingsWindow : Window
         _pageHost.Content = _pages[index];
         for (int i = 0; i < _pageButtons.Count; i++) _pageButtons[i].IsChecked = i == index;
         _reset.IsVisible = index > 0;
-        _reset.Content = index == 3 ? "Reset keys" : "Reset colours";
+        _reset.Content = index == 3 ? "Reset keys" : "Reset colors";
         ToolTip.SetTip(_reset, index == 3
             ? "Put every command back on its own keys and take the keys off the snippets. Applied when you press Save."
-            : "Empty the colour boxes on this page, for PSTerm's own colours. Applied when you press Save.");
+            : "Empty the color boxes on this page, for PSTerm's own colors. Applied when you press Save.");
     }
 
     public void ShowPage(string name) => ShowPage(Math.Max(0, Array.IndexOf(PageNames, name)));
@@ -438,7 +445,7 @@ public sealed class SettingsWindow : Window
             Children =
             {
                 new Border { Margin = new Thickness(6), Background = B(th.Field), BorderBrush = B(th.Border), BorderThickness = new Thickness(1), Padding = new Thickness(6, 3),
-                    Child = new TextBlock { Text = "Search sessions", Foreground = B(th.TextMuted), FontSize = 11 } },
+                    Child = new TextBlock { Text = "Search connections", Foreground = B(th.TextMuted), FontSize = 11 } },
                 Row("Lab", false), Row("  core-sw1", true), Row("  access-sw2", false),
             },
         };
@@ -480,10 +487,10 @@ public sealed class SettingsWindow : Window
     /// <summary>What keeps Save from closing: the message and its page; null when all is well.</summary>
     public (string Problem, int Page)? Validate()
     {
-        foreach (var (key, label) in new[] { ("Foreground", "Text colour"), ("Background", "Background colour"), ("Cursor", "Cursor colour") })
+        foreach (var (key, label) in new[] { ("Foreground", "Text color"), ("Background", "Background color"), ("Cursor", "Cursor color") })
         {
             string text = (_colours[key].Text ?? "").Trim();
-            if (text.Length > 0 && !Looks.IsColor(text)) return (label + ": write the colour as #RRGGBB, for example #1E2A3C, or leave it empty.", 1);
+            if (text.Length > 0 && !Looks.IsColor(text)) return (label + ": write the color as #RRGGBB, for example #1E2A3C, or leave it empty.", 1);
         }
         foreach (var mode in new[] { "Dark", "Light" })
             foreach (var (part, label, _) in WindowParts)
@@ -492,7 +499,7 @@ public sealed class SettingsWindow : Window
                 if (text.Length > 0 && !Looks.IsColor(text))
                 {
                     if (Mode != mode) _theme.SelectedItem = mode;
-                    return (label + " (" + mode + "): write the colour as #RRGGBB, for example #1E2A3C, or leave it empty.", 2);
+                    return (label + " (" + mode + "): write the color as #RRGGBB, for example #1E2A3C, or leave it empty.", 2);
                 }
             }
         if (ProfileFolderText.Length > 0 && File.Exists(DataPaths.Resolve(ProfileFolderText)))
@@ -506,15 +513,15 @@ public sealed class SettingsWindow : Window
             if (text.Length == 0) continue;
             string label = _keyLabels[box];
             var gesture = Shortcuts.Parse(text);
-            if (gesture == null) return (label + ": these keys cannot be read.", 3);
+            if (gesture == null) return (label + ": '" + text + "' is not a key combination PSTerm understands.", 3);
             if (Shortcuts.Problem(gesture) is { } why) return (label + ": " + Shortcuts.Format(gesture) + " cannot be used, " + why + ".", 3);
             string normal = Shortcuts.Format(gesture);
-            if (taken.TryGetValue(normal, out var other)) return (label + ": " + normal + " is already on " + other + ".", 3);
+            if (taken.TryGetValue(normal, out var other)) return (label + ": " + normal + " is already used by " + other + ".", 3);
             taken[normal] = label;
         }
         if (!int.TryParse(Value(_baud), out int baud) || baud < 50 || baud > 4000000) return ("Detected port speed: a number of baud, for example 9600.", 0);
         if (!double.TryParse(Value(_fontSize), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double size) || size < 7 || size > 40)
-            return ("Text size: a number from 7 to 40.", 1);
+            return ("Font size: a number from 7 to 40.", 1);
         string width = Value(_columns);
         if (width != "Fit the window" && !(int.TryParse(width, out int cols) && cols >= 20 && cols <= 500))
             return ("Width (columns): Fit the window, or a number of columns from 20 to 500.", 1);
@@ -548,6 +555,7 @@ public sealed class SettingsWindow : Window
         s.RightClick = Clicks[Math.Max(0, _rightClick.SelectedIndex)].Key;
         s.CopyOnSelect = _copySelect.IsChecked == true;
         s.KeepReadable = _keepReadable.IsChecked == true;
+        if (TerminalView.CanAnnounce) s.AnnounceOutput = _announce.IsChecked == true;
         s.FontSize = double.Parse(Value(_fontSize), System.Globalization.CultureInfo.InvariantCulture);
         s.OptionIsMeta = _meta.IsChecked == true;
         s.TerminalColumns = Value(_columns) == "Fit the window" ? "Fit" : int.Parse(Value(_columns)).ToString();

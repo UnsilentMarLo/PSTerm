@@ -53,7 +53,7 @@ Test-Case 'accessibility: the tab strip is a tab list with a New connection butt
     Assert-True (@($tabs.Children | Where-Object { $_.Name -eq 'New connection' }).Count -eq 1) 'no New connection button'
     Assert-Equal 'Saved connections' $state.Tree.AccessibilityObject.Name
     Assert-True ($state.QuickBox.AccessibilityObject.Name -like 'Connect to:*') 'the quick connect box has no name'
-    Assert-Equal 'Hide the session list' $state.SidebarButton.AccessibilityObject.Name
+    Assert-Equal 'Hide the connection list' $state.SidebarButton.AccessibilityObject.Name
 }
 Test-Case 'accessibility: a tab is announced with its title and state, and the selected one says so' {
     $item = New-Object PSTerm.Render.TabStripItem
@@ -86,8 +86,8 @@ Test-Case 'accessibility: the toolbar can be pressed without the mouse (the defa
     $item = $state.Ribbon.Find('sidebar')
     $before = [bool]$item.Checked
     $acc = $state.Ribbon.AccessibilityObject
-    $index = -1; for ($i = 0; $i -lt $acc.GetChildCount(); $i++) { if ($acc.GetChild($i).Name -eq 'Sessions') { $index = $i } }
-    Assert-True ($index -ge 0) 'no Sessions button'
+    $index = -1; for ($i = 0; $i -lt $acc.GetChildCount(); $i++) { if ($acc.GetChild($i).Name -eq 'Connections') { $index = $i } }
+    Assert-True ($index -ge 0) 'no Connections button'
     $acc.GetChild($index).DoDefaultAction(); Pump 200
     Assert-True ([bool]$item.Checked -ne $before) 'pressing the button through the accessible object did nothing'
     $acc.GetChild($index).DoDefaultAction(); Pump 200

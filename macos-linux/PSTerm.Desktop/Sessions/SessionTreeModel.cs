@@ -187,7 +187,17 @@ public static class SessionTreeModel
         string text = p.Name;
         string target = p.Target;
         if (target.Length > 0 && target != text) text = text + "   -   " + target;
-        return new SessionNode { Kind = NodeKind.Profile, Tag = "p:" + p.Id, Value = p.Id, Text = text, Profile = p, Tip = p.Type + ": " + target + (CloudImport.Summary(p) is { Length: > 0 } cloud ? "\n" + cloud : "") };
+        return new SessionNode { Kind = NodeKind.Profile, Tag = "p:" + p.Id, Value = p.Id, Text = text, Profile = p, Tip = p.Type + ": " + target + (CloudImport.Summary(p) is { Length: > 0 } cloud ? "\n" + cloud : "") + (NotesTip(Profile.Str(p.Node, "notes")) is { Length: > 0 } notes ? "\n" + notes : "") };
+    }
+
+    /// <summary>A connection's notes as its tooltip shows them: at most six lines, none of them endless (Get-PSTermNotesTip).</summary>
+    public static string NotesTip(string notes)
+    {
+        notes = notes.Trim();
+        if (notes.Length == 0) return "";
+        var lines = notes.Split('\n').Select(l => l.TrimEnd('\r')).Select(l => l.Length > 90 ? l[..87] + "..." : l).ToList();
+        if (lines.Count > 6) lines = lines.Take(5).Append("...").ToList();
+        return string.Join("\n", lines);
     }
 
     /// <summary>Build the list. <paramref name="collapsed"/> holds the tags of folded folders;
@@ -200,7 +210,8 @@ public static class SessionTreeModel
         if (filter.Length > 0)
             profiles = profiles.Where(p => p.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)
                 || p.Target.Contains(filter, StringComparison.OrdinalIgnoreCase)
-                || p.Folder.Contains(filter, StringComparison.OrdinalIgnoreCase));
+                || p.Folder.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                || Profile.Str(p.Node, "notes").Contains(filter, StringComparison.OrdinalIgnoreCase));
         var list = profiles.ToList();
 
         // Pinned connections come first.

@@ -374,7 +374,7 @@ Test-Case 'SGR 48;2 colon sub-parameter form does not corrupt the screen' {
     Assert-Equal 'X' (Get-Row $t 0)
 }
 
-Test-Case 'SGR colon forms: undercurl is an underline only, truecolor keeps its values, the underline colour is ignored' {
+Test-Case 'SGR colon forms: undercurl is an underline only, truecolor keeps its values, the underline color is ignored' {
     $t = New-Term
     $underline = [int][PSTerm.Vt.CellFlags]::Underline; $italic = [int][PSTerm.Vt.CellFlags]::Italic
     Write-Term $t "$ESC[4:3mA$ESC[0m"
@@ -384,12 +384,12 @@ Test-Case 'SGR colon forms: undercurl is an underline only, truecolor keeps its 
     $t = New-Term
     Write-Term $t "$ESC[38:2::10:20:30mX$ESC[38:2:40:50:60mY$ESC[38:5:196mZ"
     $x = $t.Screen.GetCell(0, 0); $y = $t.Screen.GetCell(0, 1); $z = $t.Screen.GetCell(0, 2)
-    Assert-True ($x.Fg.IsRgb -and $x.Fg.R -eq 10 -and $x.Fg.G -eq 20 -and $x.Fg.B -eq 30) 'with a colour space slot'
-    Assert-True ($y.Fg.IsRgb -and $y.Fg.R -eq 40 -and $y.Fg.G -eq 50 -and $y.Fg.B -eq 60) 'without a colour space slot'
+    Assert-True ($x.Fg.IsRgb -and $x.Fg.R -eq 10 -and $x.Fg.G -eq 20 -and $x.Fg.B -eq 30) 'with a color space slot'
+    Assert-True ($y.Fg.IsRgb -and $y.Fg.R -eq 40 -and $y.Fg.G -eq 50 -and $y.Fg.B -eq 60) 'without a color space slot'
     Assert-Equal 196 $z.Fg.Index
     $t = New-Term
     Write-Term $t "$ESC[58:2::31:32:33mQ"
-    Assert-True $t.Screen.GetCell(0, 0).Fg.IsDefault 'the underline colour changed the foreground'
+    Assert-True $t.Screen.GetCell(0, 0).Fg.IsDefault 'the underline color changed the foreground'
 }
 
 Test-Case 'private CSI markers other than ? are ignored, not run as ordinary sequences' {
@@ -422,7 +422,7 @@ Test-Case 'OSC ended by ESC backslash sets the title and a hyperlink ends cleanl
     Assert-Equal 0 $t.Screen.GetCell(0, 5).LinkId 'text after the link end is still a link'
 }
 
-Test-Case 'a colour query is answered, a colour set is not' {
+Test-Case 'a color query is answered, a color set is not' {
     $t = New-Term
     $replies = New-Object System.Collections.ArrayList
     $t.add_Respond([Action[string]]{ param($s) [void]$replies.Add($s) }.GetNewClosure())
@@ -432,7 +432,7 @@ Test-Case 'a colour query is answered, a colour set is not' {
     Assert-Equal 1 $replies.Count 'a set command was answered like a query'
 }
 
-Test-Case 'bright colour codes 90-97 map to the upper palette' {
+Test-Case 'bright color codes 90-97 map to the upper palette' {
     $t = New-Term
     Write-Term $t "$ESC[92mX"
     Assert-Equal 10 $t.Screen.GetCell(0, 0).Fg.Index
@@ -595,7 +595,7 @@ Test-Case 'a full-screen program that ends after a resize leaves the cursor wher
     Write-Term $t "$([char]27)[?1049l"
     Assert-Equal 'line 20' $t.Screen.GetLineText($t.Screen.HistoryCount + $t.CursorY)
 }
-Test-Case 'repeat, relative moves, wide symbols, combining accents and the colour reports' {
+Test-Case 'repeat, relative moves, wide symbols, combining accents and the color reports' {
     $e = [char]27
     $t = New-Term -Cols 20 -Rows 5 -Scrollback 10
     Write-Term $t "-$e[9b|$e[2a.$e[e_"
@@ -614,6 +614,14 @@ Test-Case 'repeat, relative moves, wide symbols, combining accents and the colou
     Write-Term $t "$e]11;?$([char]7)"
     Assert-Equal "$e]11;rgb:1e1e/2a2a/3b3b$e\" ($seen -join '')
 }
+Test-Case 'a new connection on the same screen forgets the modes the last far end asked for' {
+    $t = New-Term -Cols 20 -Rows 4 -Scrollback 10
+    Write-Term $t "kept$([char]27)[?2004h$([char]27)[?1000h$([char]27)[?1h"
+    Assert-True ($t.BracketedPaste -and $t.ApplicationCursorKeys) 'the modes were not set'
+    $t.ResetRemoteModes()
+    Assert-True (-not $t.BracketedPaste -and -not $t.ApplicationCursorKeys -and [string]$t.Mouse -eq 'Off') 'a mode stayed'
+    Assert-Equal 'kept' $t.Screen.GetLineText(0).TrimEnd()
+}
 Test-Case 'port forwarding: the forms ssh takes are passed on, anything else is refused' {
     $o = New-Object PSTerm.Backends.SshLaunchOptions
     $o.Host = 'sw1'
@@ -630,6 +638,36 @@ Test-Case 'port forwarding: the forms ssh takes are passed on, anything else is 
     try { [void][PSTerm.Backends.SshArguments]::Build($o) } catch { $threw = $true }
     Assert-True $threw 'a broken forwarding was passed on'
 }
+Test-Case 'legacy algorithms name DSA only to an ssh that knows it, and each ssh present takes the list' {
+    $o = New-Object PSTerm.Backends.SshLaunchOptions
+    $o.Host = 'sw1'; $o.AllowLegacyAlgorithms = $true
+    Assert-True (([PSTerm.Backends.SshArguments]::Build($o) -join ' ') -match 'HostKeyAlgorithms=\+ssh-rsa( |$)') 'DSA was named without knowing the program'
+    $programs = @([PSTerm.Backends.ConPtyCommands]::FindSsh(), (Join-Path $env:ProgramFiles 'Git\usr\bin\ssh.exe')) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    foreach ($ssh in $programs) {
+        $o.SshProgram = $ssh
+        $arguments = [PSTerm.Backends.SshArguments]::Build($o)
+        # -G only reads the configuration; nothing is connected to.
+        $given = @('-G', '-F', 'none') + @($arguments | Where-Object { $_ -ne '-t' })
+        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { $answer = & $ssh $given 2>&1 | Out-String; $code = $LASTEXITCODE } finally { $ErrorActionPreference = $old }
+        Assert-Equal 0 $code "$ssh refused the list: $answer"
+        $knows = @(& $ssh -Q key) -contains 'ssh-dss'
+        Assert-Equal $knows (($arguments -join ' ') -match 'ssh-rsa,ssh-dss') "DSA with $ssh"
+    }
+}
+Test-Case 'ssh: a host or user name with a control character is refused' {
+    foreach ($bad in @("sw1`n-x", "sw1$([char]27)")) {
+        $o = New-Object PSTerm.Backends.SshLaunchOptions
+        $o.Host = $bad
+        $threw = $false
+        try { [void][PSTerm.Backends.SshArguments]::Build($o) } catch { $threw = $true }
+        Assert-True $threw 'the host was taken'
+        $o.Host = 'sw1'; $o.User = $bad
+        $threw = $false
+        try { [void][PSTerm.Backends.SshArguments]::Build($o) } catch { $threw = $true }
+        Assert-True $threw 'the user was taken'
+    }
+}
 Test-Case 'serial: speed, DTR and RTS are kept for the next opening, RTS is the driver''s with flow control' {
     $s = New-Object PSTerm.Backends.SerialSettings
     $s.PortName = 'COM250'
@@ -640,6 +678,24 @@ Test-Case 'serial: speed, DTR and RTS are kept for the next opening, RTS is the 
     Assert-True ($b.SetRts($false) -and -not $s.RtsEnable) 'RTS'
     $s.Handshake = [System.IO.Ports.Handshake]::RequestToSend
     Assert-True (-not $b.SetRts($true) -and -not $s.RtsEnable) 'RTS with flow control'
+}
+Test-Case 'serial: a port that cannot be opened is explained in plain words' {
+    $explain = { param($Failure, [string[]]$Present) [PSTerm.Backends.SerialBackend]::DescribeOpenFailure('COM7', $Failure, $Present) }
+    $win32 = { param([int]$Code) New-Object System.IO.IOException('Windows says it in its own language', (0x80070000 + $Code)) }
+    Assert-Equal 'The port COM7 does not exist on this computer.' (& $explain (& $win32 2) @('COM1'))
+    Assert-Equal 'The port COM7 does not exist on this computer.' (& $explain (New-Object System.IO.IOException('x')) @('COM1'))
+    Assert-Equal 'Access to COM7 was denied. Another program is probably using the port.' (& $explain (New-Object System.UnauthorizedAccessException) @('com7'))
+    Assert-Equal 'COM7 is in use by another program.' (& $explain (& $win32 32) @('COM7'))
+    Assert-True ((& $explain (New-Object System.ArgumentOutOfRangeException('BaudRate')) @('COM7')) -like 'COM7 does not accept these settings*') 'settings'
+    Assert-Equal 'COM7 could not be opened. Check the adapter and its driver, then try again. (Windows error 31)' (& $explain (& $win32 31) @('COM7'))
+    Assert-Equal 'COM7 could not be opened. Check the adapter and its driver, then try again.' (& $explain (New-Object System.InvalidOperationException('x')) $null)
+
+    $s = New-Object PSTerm.Backends.SerialSettings
+    $s.PortName = 'COM250'
+    $said = ''
+    try { (New-Object PSTerm.Backends.SerialBackend($s)).Connect() } catch { $said = $_.Exception.GetBaseException().Message; $thrown = $_.Exception.InnerException }
+    Assert-True ($thrown -is [PSTerm.Backends.SerialOpenException]) "thrown: $said"
+    Assert-Equal 'The port COM250 does not exist on this computer.' $thrown.Message
 }
 Test-Case 'scp gets the connection''s settings, the old protocol, and no terminal, agent or forwardings' {
     $o = New-Object PSTerm.Backends.SshLaunchOptions
@@ -810,7 +866,7 @@ function Get-HitMap { param($Highlighter, [string]$Text)
     [void]$Highlighter.Map($Text, $map)
     ,$map }
 
-Test-Case 'a rule colours exactly the characters it matches' {
+Test-Case 'a rule colors exactly the characters it matches' {
     $h = New-Object PSTerm.Render.Highlighter(,[PSTerm.Render.HighlightRule[]]@((New-Rule '\bdown\b')))
     $text = 'Gi1/0/1 is down, line protocol is down'
     $map = Get-HitMap $h $text
@@ -820,7 +876,7 @@ Test-Case 'a rule colours exactly the characters it matches' {
     Assert-Equal -1 ($map[$first + 4]) 'the comma'
     Assert-Equal 0 $map[$text.LastIndexOf('down')] 'the second match'
     $none = Get-HitMap $h 'shutdown countdown'
-    Assert-True (-not ($none -ne -1).Count) 'a word that merely contains down was coloured'
+    Assert-True (-not ($none -ne -1).Count) 'a word that merely contains down was colored'
 }
 
 Test-Case 'where rules overlap the earlier one wins, and a blank row is skipped' {
@@ -1352,7 +1408,7 @@ Test-Case 'panes fill the area with a gap between them, and the dividers lie in 
     Assert-Equal 1000 $odd.Bounds[2].Right
 }
 
-Test-Case 'dragging a divider changes the two neighbours only, and keeps them from vanishing' {
+Test-Case 'dragging a divider changes the two neighbors only, and keeps them from vanishing' {
     $tree = [PSTerm.Layout.PaneTree]::Parse('c(p,p,p)')
     $r = Get-PaneBounds $tree 1008 100 4
     $first = $r.Dividers[0]
@@ -1398,7 +1454,7 @@ Test-Case 'splitting a pane puts the new one beside it, joining the split that r
     Assert-Equal 64 $made 'the most panes'
 }
 
-Test-Case 'closing a pane gives its room to a neighbour, and a split left with one child goes away' {
+Test-Case 'closing a pane gives its room to a neighbor, and a split left with one child goes away' {
     $tree = [PSTerm.Layout.PaneTree]::Parse('c(p,r(p,p))')
     $l = $tree.Leaves(); 0..2 | ForEach-Object { $l[$_].Content = "p$_" }
     Assert-True $tree.Remove($l[2]) 'remove'
@@ -1455,7 +1511,7 @@ Test-Case 'which part of a pane a point is over, and which pane lies next to ano
 
 Write-Host "`nLoading the core" -ForegroundColor Yellow
 
-Test-Case 'a share is recognised as one' {
+Test-Case 'a share is recognized as one' {
     Assert-True (Test-PSTermNetworkPath -Path '\\server\share\PSTerm') 'a \\server path'
     Assert-True (-not (Test-PSTermNetworkPath -Path $env:SystemRoot)) 'the system drive'
 }
@@ -1530,6 +1586,8 @@ Initialize-PSTermCore -Root $Copy
     }
     finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }
+
+. (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'BaudTests.ps1')
 
 # ---------------------------------------------------------------- summary ---
 

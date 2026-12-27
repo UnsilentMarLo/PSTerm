@@ -56,8 +56,8 @@ public sealed class RolloutPlan
 
     /// <summary>The line above the table once the plan is made, as the Windows window writes it.</summary>
     public string Summary => CanBeApplied
-        ? "Plan: " + TotalLines + " lines for " + Items.Count + " devices" + (Warned > 0 ? ", " + Warned + " with a warning" : "") + ". Next: Dry run."
-        : "The plan has " + Bad + " problem(s) (see the Plan view). Nothing can be run until they are fixed.";
+        ? "Plan: " + TotalLines + (TotalLines == 1 ? " line for " : " lines for ") + Items.Count + (Items.Count == 1 ? " device" : " devices") + (Warned > 0 ? ", " + Warned + " with a warning" : "") + ". Next: Dry run."
+        : "The plan has " + (Bad == 1 ? "1 problem" : Bad + " problems") + " (see the Plan view). Nothing can be run until " + (Bad == 1 ? "it is" : "they are") + " fixed.";
 }
 
 /// <summary>What the rollout settings are, as the window's Options set them.</summary>
@@ -221,15 +221,15 @@ public static class RolloutRunner
     public static string ApplyQuestion(RolloutPlan plan, RolloutOptions o)
     {
         var sb = new StringBuilder();
-        sb.Append("This changes real devices.\n\n").Append(plan.TotalLines).Append(" lines to ").Append(plan.Items.Count).Append(" devices.\n");
+        sb.Append("This changes real devices.\n\n").Append(plan.TotalLines).Append(plan.TotalLines == 1 ? " line to " : " lines to ").Append(plan.Items.Count).Append(plan.Items.Count == 1 ? " device.\n" : " devices.\n");
         if (o.Canary > 0 && o.Canary < plan.Items.Count)
             sb.Append("Canary first: ").Append(string.Join(", ", plan.Items.Take(o.Canary).Select(i => i.Target))).Append(". The others only follow if every canary device comes out clean.\n");
         else sb.Append("No canary: every device is changed at once.\n");
         if (o.Safe)
             sb.Append("Each device gets a rollback timer of ").Append(o.RollbackMinutes).Append(" minutes")
-              .Append(o.VerifyAgain ? ", cancelled only after a second login works.\n" : ", cancelled without checking the way in (the second-login check is off).\n");
+              .Append(o.VerifyAgain ? ", canceled only after a second login works.\n" : ", canceled without checking the way in (the second-login check is off).\n");
         else sb.Append("THE ROLLBACK TIMER IS OFF: a change that cuts you off stays.\n");
-        sb.Append(o.Save ? "The configuration is saved afterwards.\n" : "The configuration is not saved; a reload undoes the change.\n");
+        sb.Append(o.Save ? "The configuration is saved afterward.\n" : "The configuration is not saved; a reload undoes the change.\n");
         var warned = plan.Items.Where(i => i.Warnings.Length > 0).Select(i => "  " + i.Target + ": " + string.Join(" ", i.Warnings)).ToList();
         if (warned.Count > 0) sb.Append("\nWarnings:\n").Append(string.Join("\n", warned)).Append('\n');
         sb.Append("\nEvery command is written to the audit log. Apply now?");

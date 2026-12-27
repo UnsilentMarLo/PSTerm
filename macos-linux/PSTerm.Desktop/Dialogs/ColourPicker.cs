@@ -36,8 +36,8 @@ public sealed class ColourWheel : Control
     {
         Focusable = true;
         Cursor = new Cursor(StandardCursorType.Cross);
-        AutomationProperties.SetName(this, "Colour wheel and brightness");
-        ToolTip.SetTip(this, "Click or drag in the wheel for the colour, and on the bar beside it for how bright it is. Keys: the arrows, Page Up and Page Down.");
+        AutomationProperties.SetName(this, "Color wheel and brightness");
+        ToolTip.SetTip(this, "Click or drag in the wheel for the color, and on the bar beside it for how bright it is. Keys: the arrows, Page Up and Page Down.");
     }
 
     public Color Colour
@@ -239,11 +239,11 @@ public sealed class ColourPicker : Window
     };
 
     private readonly string _before;
-    private readonly TextBox _box = Kit.Text("#RRGGBB", "The colour as red, green and blue in hexadecimal, for example #1E2A3C. Empty: no colour of your own.");
+    private readonly TextBox _box = Kit.Text("#RRGGBB", "The color as red, green and blue in hexadecimal, for example #1E2A3C. Empty: no color of your own.");
     private readonly TextBox[] _channels = { Kit.Text(), Kit.Text(), Kit.Text() };
     private readonly ColourWheel _wheel = new() { Width = 236, Height = 200 };
-    private readonly Border _was = Sample("The colour as it was. Click to go back to it.", "Colour before");
-    private readonly Border _now = Sample("The colour you are picking.", "New colour");
+    private readonly Border _was = Sample("The color as it was. Click to go back to it.", "Color before");
+    private readonly Border _now = Sample("The color you are picking.", "New color");
     private readonly TextBlock _problem = new() { TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(ChromeTheme.Current.Danger), IsVisible = false };
     private bool _busy;
 
@@ -251,9 +251,11 @@ public sealed class ColourPicker : Window
     {
         Kit.Style(this, title, 460, 470);
         CanResize = false;
+        Height = double.NaN;
+        MinHeight = 0;
         _before = value ?? "";
         _box.Text = _before;
-        AutomationProperties.SetName(_box, "Colour as #RRGGBB");
+        AutomationProperties.SetName(_box, "Color as #RRGGBB");
         string[] names = { "Red", "Green", "Blue" };
         for (int i = 0; i < 3; i++)
         {
@@ -283,13 +285,13 @@ public sealed class ColourPicker : Window
         var swatches = new WrapPanel { Margin = new Thickness(0, 12, 0, 0), Width = 420, HorizontalAlignment = HorizontalAlignment.Left };
         foreach (string hex in Ready) swatches.Children.Add(Swatch(hex));
 
-        var use = Kit.Button("Use it");
+        var use = Kit.Button("OK");
         use.IsDefault = true;
         use.Click += (_, _) => Accept();
         var cancel = Kit.Button("Cancel");
         cancel.IsCancel = true;
         cancel.Click += (_, _) => Close(null);
-        var buttons = Kit.Row(use, cancel);
+        var buttons = Kit.Row(cancel, use);
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
         buttons.Margin = new Thickness(0, 10, 0, 0);
 
@@ -394,7 +396,7 @@ public sealed class ColourPicker : Window
         string text = (_box.Text ?? "").Trim();
         if (text.Length > 0 && !Looks.IsColor(text))
         {
-            _problem.Text = "Write the colour as #RRGGBB, for example #1E2A3C.";
+            _problem.Text = "Write the color as #RRGGBB, for example #1E2A3C.";
             _problem.IsVisible = true;
             return;
         }

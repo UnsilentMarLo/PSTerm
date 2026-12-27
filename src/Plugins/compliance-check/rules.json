@@ -6,10 +6,10 @@
   { "id": "no-enable-password", "title": "There is no plain 'enable password'", "severity": "high", "type": "absent", "pattern": "^enable password ", "hint": "Remove it: no enable password" },
   { "id": "ssh-v2", "title": "SSH version 2 only", "severity": "high", "type": "present", "pattern": "^ip ssh version 2$", "hint": "Add: ip ssh version 2" },
   { "id": "vty-ssh-only", "title": "VTY lines accept SSH only", "severity": "high", "type": "block", "block": "^line vty", "mustHave": "^transport input ssh$", "mustNotHave": "^transport input (all|telnet)", "hint": "Under line vty: transport input ssh" },
-  { "id": "vty-timeout", "title": "VTY lines time out idle sessions", "severity": "low", "type": "block", "block": "^line vty", "mustNotHave": "^exec-timeout 0 0$", "hint": "Do not disable the idle timeout." },
+  { "id": "vty-timeout", "title": "VTY lines time out idle sessions", "severity": "low", "type": "block", "block": "^line vty", "mustNotHave": "^exec-timeout 0 0$", "hint": "Under line vty: remove exec-timeout 0 0" },
   { "id": "no-snmp-public", "title": "No SNMP community called public or private", "severity": "high", "type": "absent", "pattern": "^snmp-server community (public|private)\\b", "hint": "Remove the default communities." },
   { "id": "logging-host", "title": "Log messages go to a server", "severity": "low", "type": "present", "pattern": "^logging (host )?\\d+\\.\\d+\\.\\d+\\.\\d+|^logging host ", "hint": "Add: logging host <server>" },
   { "id": "ntp", "title": "The clock is set by NTP", "severity": "low", "type": "present", "pattern": "^ntp (server|peer) ", "hint": "Add: ntp server <server>" },
   { "id": "login-banner", "title": "A login banner is configured", "severity": "low", "type": "present", "pattern": "^banner (login|motd) ", "hint": "Add a login banner." },
-  { "id": "no-telnet-console-aux", "title": "No Telnet allowed on the auxiliary line", "severity": "low", "type": "block", "block": "^line aux", "mustNotHave": "^transport input (all|telnet)", "hint": "transport input none" }
+  { "id": "no-telnet-console-aux", "title": "No Telnet allowed on the auxiliary line", "severity": "low", "type": "block", "block": "^line aux", "mustNotHave": "^transport input (all|telnet)", "hint": "Set: transport input none" }
 ]

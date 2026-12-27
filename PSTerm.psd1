@@ -15,7 +15,7 @@
         'Compare-PSTermConfig', 'Format-PSTermConfigDiff', 'Test-PSTermCompliance'
         'New-PSTermProfile', 'Import-PSTermProfiles', 'Save-PSTermProfiles', 'Get-PSTermProfileById', 'Set-PSTermProfile', 'Remove-PSTermProfile'
         'ConvertFrom-PSTermQuickConnect', 'Get-PSTermProfileTarget', 'Set-PSTermCredential', 'Get-PSTermCredentialById'
-        'Import-PSTermSecureCrt', 'Import-PSTermMobaXterm', 'Get-PSTermNetBoxDevices', 'ConvertFrom-PSTermNetBoxDevices'
+        'Import-PSTermSecureCrt', 'Import-PSTermMobaXterm', 'Import-PSTermMRemoteNG', 'Get-PSTermNetBoxDevices', 'ConvertFrom-PSTermNetBoxDevices'
         'Import-PSTermSessions', 'Export-PSTermSessions', 'Merge-PSTermImportedSessions'
         'Get-PSTermTopology', 'Get-PSTermVersion', 'Get-PSTermSshVersion'
     )
