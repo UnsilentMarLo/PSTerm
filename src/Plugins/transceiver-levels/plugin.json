@@ -5,6 +5,6 @@
   "timeoutSec": 90,
   "parameters": {
     "LowRxDbm": { "label": "Low receive level (dBm)" },
-    "HighTempC": { "label": "High temperature (C)" }
+    "HighTempC": { "label": "High temperature (\u00b0C)" }
   }
 }

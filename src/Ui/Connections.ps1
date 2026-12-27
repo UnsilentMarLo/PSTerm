@@ -15,7 +15,7 @@ $script:PSTermAuthFailedPattern = '(permission denied|authentication failed|acce
 function Invoke-PSTermQuickConnect {
     param([Parameter(Mandatory)]$State)
 
-    $text = Get-PSTermPlaceholderText -TextBox $State.QuickBox
+    $text = $State.QuickBox.Text.Trim()
     if (-not $text) { return }
 
     # An exact profile name wins over parsing, so saved sessions are reachable by name.
@@ -27,7 +27,7 @@ function Invoke-PSTermQuickConnect {
     }
 
     if (-not $profile) {
-        Set-PSTermStatusMessage -State $State -Message "Could not interpret '$text'. Try user@host, telnet host, COM3:115200 or cmd." -Level Warning
+        Set-PSTermStatusMessage -State $State -Message "Could not read '$text'. Type a host, user@host, host:port or COM3." -Level Warning
         return
     }
 
@@ -36,7 +36,7 @@ function Invoke-PSTermQuickConnect {
         if ([PSTerm.Automation.NameLookup]::LooksLikeAddress($hostText)) { $profile.autoName = $true }
     }
 
-    Clear-PSTermPlaceholder -TextBox $State.QuickBox
+    $State.QuickBox.Text = ''
     New-PSTermSessionTab -State $State -Profile $profile -Temporary:$temporary
 }
 
@@ -206,13 +206,14 @@ function New-PSTermSessionTab {
     $terminal.Add_PasteRequested({
         param($sender, $e)
         $current = Import-PSTermSettings -Root $State.Root
-        # The question is asked when the setting says so, and always when the text holds a command that
-        # can take the device out of service (reload, erase, ...): that one is not worth a setting.
+        # Always asked when the text holds a command that can take the device out of service (reload,
+        # erase, ...) or a character that is not what it looks like. The plain "this many lines" question
+        # is for a paste that runs line by line, and can be turned off.
         $warning = Get-PSTermPasteWarning -Text $e.Text
-        if (-not $current.confirmMultilinePaste -and -not $warning) { return }
+        if (-not $warning -and ($e.Bracketed -or -not $current.confirmMultilinePaste -or ($e.LineCount -lt 2 -and $e.Text.IndexOf("`r") -ge 0))) { return }
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
             -Title 'Paste' -Buttons YesNo -Level $(if ($warning) { 'Warning' } else { 'Info' }) `
-            -Message ($(if ($e.LineCount -gt 1) { "Paste $($e.LineCount) lines? Each line break is sent as Enter, so every line runs as soon as it arrives." } else { 'Paste this line?' }) + $(if ($warning) { "`r`n`r`n$warning" } else { '' }))
+            -Message ($(if ($e.LineCount -lt 2) { 'Paste this line?' } elseif ($e.Bracketed) { "Paste $($e.LineCount) lines? The other end asked to receive a paste as one block, so it should wait for Enter." } else { "Paste $($e.LineCount) lines? Each line break is sent as Enter, so every line runs as soon as it arrives." }) + $(if ($warning) { "`r`n`r`n$warning" } else { '' }))
         if ($answer -ne 'Yes') { $e.Cancel = $true }
     }.GetNewClosure())
 
@@ -408,7 +409,11 @@ function Set-PSTermTabSerialPort {
         if (-not $Tab.WaitingForPort) {
             $Tab.WaitingForPort = $true
             $Tab.Item.State = [PSTerm.Render.TabState]::Connecting
-            try { $Tab.Control.Feed("`r`n  Waiting for a serial port. Plug in the adapter, or close the tab to give up.`r`n") } catch { }
+            try {
+                $Tab.Control.Feed("`r`n  Waiting for a serial port. Plug in the adapter, or close the tab to give up.`r`n")
+                foreach ($problem in @(Get-PSTermSerialAdapterProblems)) { $Tab.Control.Feed("  $($problem.Message)`r`n") }
+            }
+            catch { }
             Set-PSTermStatusMessage -State $State -Message 'Waiting for a serial port to be plugged in.'
         }
         return $false
@@ -456,7 +461,7 @@ function Complete-PSTermConnection {
             $Tab.Logger = $logger
         }
         elseif ($loggerFailure) {
-            $terminal.Feed("`r`n  Logging is on for this profile but could not be started:`r`n  $loggerFailure`r`n`r`n")
+            $terminal.Feed("`r`n  Logging is on for this connection but could not be started:`r`n  $loggerFailure`r`n`r`n")
             Set-PSTermStatusMessage -State $State -Message "Logging could not be started: $loggerFailure" -Level Warning
         }
 
@@ -535,11 +540,14 @@ function Complete-PSTermConnection {
         $advice = 'Press Ctrl+Shift+R to try again, or Ctrl+Shift+W to close the tab.'
         if ($Tab.Profile.type -eq 'Serial') {
             $ports = @([System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object)
-            $why = $(if ($ports -contains $Tab.Profile.serial.portName) { ' Another program may have the port open.' } elseif (-not $ports.Count) { ' Is the adapter plugged in?' } else { '' })
+            # What went wrong is already said above; this adds the one thing to look at when there is no port at all.
+            $why = $(if (-not $ports.Count) { ' Is the adapter plugged in?' } else { '' })
             $advice = "Serial ports on this PC now: $(if ($ports.Count) { $ports -join ', ' } else { 'none' }).$why`r`n  $advice"
+            # What Windows knows about an adapter that is not working (no driver, turned off, an old chip).
+            foreach ($problem in @(Get-PSTermSerialAdapterProblems)) { $advice = "$($problem.Message)`r`n  $advice" }
         }
         $terminal.Feed("`r`n  Could not connect.`r`n`r`n  $message`r`n`r`n  $advice`r`n")
-        Set-PSTermStatusMessage -State $State -Message $message -Level Danger
+        Set-PSTermStatusMessage -State $State -Message $message -Level Danger -Tab $Tab
     }
 
     Update-PSTermStatus -State $State
@@ -585,15 +593,15 @@ function Invoke-PSTermSshNegotiationHelp {
     if (-not $fix.Fixable) {
         [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title "No common $thing" -Level Warning `
             -Message ("The device at $($info.Address) offers only: $($info.Offer -join ', ').`r`n`r`n" +
-                "The installed ssh$versionText does not have any of them, and no setting can bring them back. " +
+                "The installed ssh$versionText does not have any of them, and PSTerm cannot turn them back on. " +
                 "Update the device, or install an older OpenSSH client that still has them."))
         return $false
     }
 
-    $weakText = $(if ($fix.Weak.Count -gt 0) { "`r`n`r`nWeak (old, breakable): $($fix.Weak -join ', '). Allow this only for a device you cannot update, on a network you control." } else { '' })
-    $missingText = $(if ($fix.Missing.Count -gt 0) { "`r`n`r`nThis ssh has no longer got: $($fix.Missing -join ', ')." } else { '' })
+    $weakText = $(if ($fix.Weak.Count -gt 0) { "`r`n`r`nWeak (old and breakable): $($fix.Weak -join ', '). Allow this only for a device you cannot update, on a network you control." } else { '' })
+    $missingText = $(if ($fix.Missing.Count -gt 0) { "`r`n`r`nThis ssh no longer has: $($fix.Missing -join ', ')." } else { '' })
     $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title "No common $thing" -Buttons YesNo -Level Warning `
-        -Message ("ssh could not agree a $thing with $($info.Address): the device offers only $($info.Offer -join ', ').`r`n`r`n" +
+        -Message ("ssh and $($info.Address) have no $thing in common: the device offers only $($info.Offer -join ', ').`r`n`r`n" +
             "Allow $($fix.Allowed -join ', ') for this connection and try again?$weakText$missingText`r`n`r`n" +
             "This adds  $($fix.Option)  to the connection's extra SSH options and changes nothing else.")
     if ($answer -ne 'Yes') { return $false }
@@ -624,7 +632,10 @@ function Invoke-PSTermHostKeyChangedHelp {
     if (-not $info) { return $false }
 
     $pattern = [string]$info.Pattern
-    if (-not $pattern) { $pattern = Get-PSTermKnownHostsPattern -HostName ([string]$Tab.Profile.ssh.host) -Port ([int]$Tab.Profile.ssh.port) }
+    # A connection that keeps its key under its own name (HostKeyAlias) is named by the connection, not by that name.
+    $alias = [PSTerm.Backends.SshArguments]::HostKeyAliasIn((New-PSTermSshOptions -Profile $Tab.Profile).ExtraOptions)
+    if (-not $pattern) { $pattern = $(if ($alias) { $alias } else { Get-PSTermKnownHostsPattern -HostName ([string]$Tab.Profile.ssh.host) -Port ([int]$Tab.Profile.ssh.port) }) }
+    $shown = $(if ($alias -and $pattern -eq $alias) { "the connection '$($Tab.Profile.name)'" } else { $pattern })
     $default = Get-PSTermDefaultKnownHostsFile
     $file = [string]$info.File
     $sameFile = $true
@@ -632,7 +643,7 @@ function Invoke-PSTermHostKeyChangedHelp {
 
     if (-not $sameFile -or -not (Test-PSTermKnownHostsPattern -Pattern $pattern)) {
         [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Host key changed' -Level Danger -Message (
-            "The host key of $pattern is not the one remembered, and ssh stopped.`r`n`r`n" +
+            "The host key of $shown is not the one remembered, and ssh stopped.`r`n`r`n" +
             "The old key is in $(if ($file) { "$file (line $($info.Line))" } else { 'a known_hosts file' }), which is not PSTerm's own list ($default), so PSTerm will not change it. " +
             "If you know the device was replaced, remove that line yourself."))
         return $false
@@ -643,9 +654,9 @@ function Invoke-PSTermHostKeyChangedHelp {
     $newText = $(if ($info.NewFingerprint) { "  $($info.KeyType)  $($info.NewFingerprint)" } else { '  (ssh did not show it)' })
 
     $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Host key changed' -Buttons YesNo -Level Danger -Message (
-        "The key of $pattern is not the one PSTerm remembered.`r`n`r`n" +
+        "The key of $shown is not the one PSTerm remembered.`r`n`r`n" +
         "Remembered:`r`n$oldText`r`n`r`nOffered now:`r`n$newText`r`n`r`n" +
-        "This is normal after the device was replaced, reset or given a new key. It is also what an attacker in the middle looks like. " +
+        "This is normal after the device was replaced, reset or given a new key. It is also what someone intercepting the connection looks like. " +
         "Compare the new fingerprint with the device itself (on a switch: show ssh, or crypto key) before you go on.`r`n`r`n" +
         "Forget the old key and connect again? You are then asked about the new key as for a new device. The old list is kept as known_hosts.old.")
     if ($answer -ne 'Yes') { return $false }
@@ -656,7 +667,7 @@ function Invoke-PSTermHostKeyChangedHelp {
         [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Host key changed' -Level Danger -Message "The old key could not be removed.`r`n`r`n$($result.Text)")
         return $false
     }
-    Set-PSTermStatusMessage -State $State -Message "Forgot the old host key of $pattern."
+    Set-PSTermStatusMessage -State $State -Message "Forgot the old host key of $shown."
     $true
 }
 
@@ -729,7 +740,7 @@ function Set-PSTermTabConnected {
     $State.TabStrip.Invalidate()
     Update-PSTermStatus -State $State
     # A console says nothing until it is asked to, and at the wrong speed it says nonsense.
-    $hint = $(if ($Tab.Profile.type -eq 'Serial') { ' - press Enter if nothing appears; garbled text means the speed is wrong' } else { '' })
+    $hint = $(if ($Tab.Profile.type -eq 'Serial') { ' - press Enter if nothing appears; garbled text means the speed is wrong (Serial line, Detect speed)' } else { '' })
     Set-PSTermStatusMessage -State $State -Message "Connected: $(Get-PSTermProfileTarget -Profile $Tab.Profile)$hint"
 }
 

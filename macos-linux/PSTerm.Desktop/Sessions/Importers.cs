@@ -10,6 +10,7 @@
 //     MobaXterm  a .mxtsessions export or MobaXterm.ini (src/Importers.ps1, Import-PSTermMobaXterm)
 //     CSV        any table with an address column      (src/Store.ps1, Read-PSTermCsv, Get-PSTermCsvGuess,
 //                                                      ConvertFrom-PSTermCsvRows)
+//     mRemoteNG  confCons.xml or an XML export         (src/Importers.ps1, Import-PSTermMRemoteNG)
 //
 // These only read. What comes out is a list of connections (not yet saved) and a list of what was
 // left out. Passwords are never read. PuTTY's registry (the import without a file) exists only on Windows.
@@ -25,6 +26,8 @@ using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 using PSTerm.Desktop.Profiles;
 
 namespace PSTerm.Desktop.Sessions;
@@ -34,6 +37,8 @@ public sealed class ImportResult
 {
     public List<Profile> Profiles { get; } = new();
     public List<string> Left { get; } = new();
+    /// <summary>One more thing to tell the user about what was read, or "".</summary>
+    public string Note { get; set; } = "";
 }
 
 public static class Importers
@@ -592,6 +597,88 @@ public static class Importers
         }
         result.Left.AddRange(left.Lines());
         return result;
+    }
+
+    // =========================================================================
+    // mRemoteNG
+    // =========================================================================
+
+    /// <summary>
+    /// An mRemoteNG connection file (confCons.xml, or an XML export) as connections, its folders under "mRemoteNG"
+    /// (Import-PSTermMRemoteNG). SSH (1 and 2) and Telnet are read, the other protocols counted; passwords are not
+    /// read. Throws when the file is missing, is not such a file, or is completely encrypted.
+    /// </summary>
+    public static ImportResult MRemoteNG(string path) => MRemoteNG(path, "mRemoteNG");
+
+    internal static ImportResult MRemoteNG(string path, string baseFolder)
+    {
+        if (!File.Exists(path)) throw new FileNotFoundException($"'{path}' does not exist.");
+        XElement top;
+        try
+        {
+            // No DTD and no external entities: the file may come from anywhere.
+            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+            using var stream = File.OpenRead(path);
+            using var reader = XmlReader.Create(stream, settings);
+            top = XDocument.Load(reader).Root!;
+        }
+        catch (XmlException e)
+        {
+            throw new InvalidDataException("This file could not be read as XML, so it is not an mRemoteNG connection file (or an old version saved it completely encrypted: export it again without that). " + e.Message, e);
+        }
+        if (top.Name.LocalName != "Connections")
+            throw new InvalidDataException("This is not an mRemoteNG connection file (confCons.xml): it has no <Connections> at the top.");
+        if (Attr(top, "FullFileEncryption").Equals("true", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("This connection file is completely encrypted, so it cannot be read. In mRemoteNG, turn off \"Completely encrypt connection file\" (Tools > Options > Security), then save the connection file again or export it (File > Export to File, as XML) and import that file.");
+
+        var left = new Notes();
+        var result = new ImportResult();
+        int ssh1 = 0;
+        foreach (var node in top.Descendants().Where(e => e.Name.LocalName == "Node"))     // in the order of the file
+        {
+            if (Attr(node, "Type").Equals("Container", StringComparison.OrdinalIgnoreCase)) continue;
+
+            string protocol = MRemoteNGValue(node, "Protocol");
+            if (!Regex.IsMatch(protocol, "^(SSH1|SSH2|Telnet)$", I))
+            {
+                left.Add(protocol.Length > 0 ? $"{protocol} connections" : "connections of an unknown protocol");
+                continue;
+            }
+            string hostName = Attr(node, "Hostname").Trim();     // mRemoteNG has no inheritance for the address
+            if (hostName.Length == 0) { left.Add("connections with no host name"); continue; }
+            string name = Attr(node, "Name").Trim();
+            if (name.Length == 0) name = hostName;
+
+            string type = protocol.Equals("Telnet", StringComparison.OrdinalIgnoreCase) ? "Telnet" : "SSH";
+            var p = Profile.Create(name, type);
+            var section = p.Section(type == "Telnet" ? "telnet" : "ssh");
+            section["host"] = hostName;
+            if (int.TryParse(MRemoteNGValue(node, "Port"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int port) && port > 0 && port < 65536) section["port"] = port;
+            if (type == "SSH") section["user"] = MRemoteNGValue(node, "Username");
+            p.Node["notes"] = MRemoteNGValue(node, "Descr", "InheritDescription");
+
+            // A "/" in a folder's name would make two folders of it.
+            var segments = node.Ancestors().Where(a => a.Name.LocalName == "Node").Reverse()
+                .Select(a => Regex.Replace(Attr(a, "Name").Trim(), @"[\\/]", "-")).Prepend(baseFolder).Where(s => s.Length > 0);
+            p.Folder = ProfileStore.JoinFolder(segments);
+            if (protocol.Equals("SSH1", StringComparison.OrdinalIgnoreCase)) ssh1++;
+            result.Profiles.Add(p);
+        }
+        result.Left.AddRange(left.Lines());
+        if (ssh1 > 0) result.Note = $"{ssh1} {(ssh1 == 1 ? "connection" : "connections")} used SSH version 1 in mRemoteNG. PSTerm connects with SSH version 2, so a device that only knows version 1 will refuse.";
+        return result;
+    }
+
+    private static string Attr(XElement e, string name) => (string?)e.Attribute(name) ?? "";
+
+    /// <summary>A setting of one node. With InheritX="True" it is the folder's above, which may inherit it in turn
+    /// (Inherit="True", from very old versions, is all settings at once). At the top a node keeps its own.</summary>
+    private static string MRemoteNGValue(XElement node, string name, string? flag = null)
+    {
+        flag ??= "Inherit" + name;
+        bool True(string attribute) => Attr(node, attribute).Equals("true", StringComparison.OrdinalIgnoreCase);
+        while (node.Parent?.Name.LocalName == "Node" && (True(flag) || True("Inherit"))) node = node.Parent;
+        return Attr(node, name).Trim();
     }
 
     // =========================================================================

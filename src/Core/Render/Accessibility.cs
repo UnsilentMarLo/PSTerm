@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 
@@ -277,9 +278,44 @@ namespace PSTerm.Render
             {
                 AccessibleStates s = AccessibleStates.Focusable;
                 if (_term.Focused) s |= AccessibleStates.Focused;
+                // At a password prompt the reader must not speak the keys typed (the device does not echo them).
+                if (_term.AtPasswordPrompt()) s |= AccessibleStates.Protected;
                 // The terminal is typed into, so it is not read-only; the state a reader should know is whether it is connected.
                 return s;
             }
+        }
+    }
+
+    // =========================================================================
+    // Announcing new output
+    // =========================================================================
+
+    internal static class UiaNotification
+    {
+        [DllImport("UIAutomationCore.dll")]
+        private static extern bool UiaClientsAreListening();
+
+        [DllImport("UIAutomationCore.dll")]
+        private static extern int UiaHostProviderFromHwnd(IntPtr hwnd, out IntPtr provider);
+
+        [DllImport("UIAutomationCore.dll")]
+        private static extern int UiaRaiseNotificationEvent(IntPtr provider, int kind, int processing,
+            [MarshalAs(UnmanagedType.BStr)] string displayString, [MarshalAs(UnmanagedType.BStr)] string activityId);
+
+        /// <summary>Hand a text to whatever screen reader listens. Does nothing without one, or before Windows 10 1709.</summary>
+        public static void Raise(IntPtr hwnd, string text)
+        {
+            try
+            {
+                if (!UiaClientsAreListening()) return;
+                IntPtr provider;
+                if (UiaHostProviderFromHwnd(hwnd, out provider) != 0 || provider == IntPtr.Zero) return;
+                // 4 = Other, 2 = all of them are read, one after the other.
+                try { UiaRaiseNotificationEvent(provider, 4, 2, text, "PSTerm.TerminalOutput"); }
+                finally { Marshal.Release(provider); }
+            }
+            catch (EntryPointNotFoundException) { }
+            catch (DllNotFoundException) { }
         }
     }
 }

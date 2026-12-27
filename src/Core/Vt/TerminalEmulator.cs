@@ -181,6 +181,21 @@ namespace PSTerm.Vt
             _active.MarkAllDirty();
         }
 
+        /// <summary>
+        /// Forget what the last far end asked for - bracketed paste, mouse reports, application keys -
+        /// before the same screen is used for a new connection. The text stays.
+        /// </summary>
+        public void ResetRemoteModes()
+        {
+            ApplicationCursorKeys = false;
+            ApplicationKeypad = false;
+            CursorVisible = true;
+            BracketedPaste = false;
+            Mouse = MouseMode.Off;
+            MouseEncode = MouseEncoding.X10;
+            FocusReporting = false;
+        }
+
         /// <summary>DECSTR - soft reset. Leaves the screen contents alone.</summary>
         private void SoftReset()
         {

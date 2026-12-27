@@ -81,6 +81,8 @@ function New-PSTermProfile {
             allowLegacyAlgorithms = $false
             # Accept an unknown host key without asking (a changed key is still refused).
             autoAcceptHostKey     = $false
+            # Keep the host key under this connection instead of under the address (ssh HostKeyAlias).
+            ownHostKey            = $false
             keepAliveSeconds      = 30
             remoteCommand         = ''
             extraOptions          = @()
@@ -208,10 +210,10 @@ function Import-PSTermProfiles {
     try { $raw = Read-PSTermFileText -Path $path }
     catch { throw "The connection list could not be opened: $($_.Exception.Message)" }
     try {
-        if ([string]::IsNullOrWhiteSpace($raw)) { throw 'The profile file is empty.' }
+        if ([string]::IsNullOrWhiteSpace($raw)) { throw 'The connection list is empty.' }
         $data = $raw | ConvertFrom-Json
         # A hand-edited file can hold a number or a string; everything below reads properties.
-        if ($null -ne $data -and $data -isnot [array] -and $data -isnot [System.Management.Automation.PSCustomObject]) { throw 'The profile file does not hold a connection list.' }
+        if ($null -ne $data -and $data -isnot [array] -and $data -isnot [System.Management.Automation.PSCustomObject]) { throw 'The file does not hold a connection list.' }
     }
     catch {
         # Never destroy the user's file on a parse error: move it aside so it can
@@ -233,7 +235,7 @@ function Import-PSTermProfiles {
         }
     }
     if ($null -eq $data) {
-        Write-Warning "Could not read '$path' ($reason). It has been kept as '$backup' and a new profile file created."
+        Write-Warning "Could not read '$path' ($reason). It has been kept as '$backup' and a new connection list created."
         $store = [pscustomobject]@{
             version  = $script:ProfileSchemaVersion
             folders  = @()
@@ -248,7 +250,7 @@ function Import-PSTermProfiles {
     # v1 wrote a bare array of flat profile objects.
     $names = @(if ($data -is [System.Management.Automation.PSCustomObject]) { $data.PSObject.Properties.Name })
     if ($data -is [array] -or $names -notcontains 'version') {
-        Write-Verbose 'Migrating a v1 profile file to the v2 schema.'
+        Write-Verbose 'Updating the connection list to the new format.'
         $store = Convert-PSTermV1Profiles -Legacy $data
         $renamed = @(Repair-PSTermDuplicateProfileNames -Store $store)
         if ($renamed.Count -gt 0) { Write-Warning ("Connections with the same name were renamed so that each name is used once: " + ($renamed -join '; ') + '.') }

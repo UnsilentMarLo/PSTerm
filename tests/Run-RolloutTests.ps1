@@ -231,7 +231,7 @@ try {
         foreach ($n in 'sw-a', 'sw-b', 'sw-c') {
             $sent = @(Sent $n)
             Assert-True ($sent -contains 'description uplink-' + $n.Substring(3) -or ($sent -join '|') -match "description uplink-$($n.Substring(3))") "$n did not get its own description: $($sent -join ' | ')"
-            Assert-True ($sent -contains 'reload cancel') "${n}: the rollback timer was not cancelled"
+            Assert-True ($sent -contains 'reload cancel') "${n}: the rollback timer was not canceled"
             Assert-True (-not (Get-Fake $n).ReloadArmed) "${n}: the timer is still running"
         }
         Assert-True ((@($r.Hosts)[0].Result) -match '3 of 3 lines applied') "summary: $($r.Hosts[0].Result)"
@@ -267,7 +267,7 @@ try {
         Assert-True ($r.Halted -like '*plan changed*') "halt: $($r.Halted)"
         Assert-Equal 0 @(Sent 'sw-b').Count 'the edited line reached a device'
     }
-    Test-Case 'apply: a line the device refuses is reported, later lines are not sent, the timer is cancelled' {
+    Test-Case 'apply: a line the device refuses is reported, later lines are not sent, the timer is canceled' {
         $p4 = New-PSTermRolloutPlan -Template "interface GigabitEthernet0/1`n bogus thing`n description never" -Row @([pscustomobject]@{ Host = 'sw-a' }) -Profile $devices
         $p4.DryRunHash = $p4.Hash
         [AppDomain]::CurrentDomain.SetData('psterm-test-device-sw-a', $null)
@@ -285,7 +285,7 @@ try {
         $r = Invoke-PSTermRollout -Plan $p5 -Mode Apply -Store $store -Root $sandbox -Confirmed -CanaryCount 0 -SessionFactory (New-Factory -OneLoginOnly)
         Assert-Equal 'Failed' $r.Hosts[0].Status
         Assert-True ($r.Hosts[0].Error -like '*rollback timer*') "error: $($r.Hosts[0].Error)"
-        Assert-True (Get-Fake 'sw-a').ReloadArmed 'the timer was cancelled although the way in was gone'
+        Assert-True (Get-Fake 'sw-a').ReloadArmed 'the timer was canceled although the way in was gone'
     }
     Test-Case 'apply is not started when the audit log cannot be written' {
         $p6 = New-PSTermRolloutPlan -Template 'description x' -Row @([pscustomobject]@{ Host = 'sw-c' }) -Profile $devices

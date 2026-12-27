@@ -113,6 +113,10 @@ function New-PSTermSshOptions {
     if ($Profile.ssh.autoAcceptHostKey) {
         $options.ExtraOptions.Add('StrictHostKeyChecking=accept-new')
     }
+    # The host key under this connection's own name, for networks that reuse addresses.
+    if ($Profile.ssh.PSObject.Properties['ownHostKey'] -and $Profile.ssh.ownHostKey) {
+        [PSTerm.Backends.SshArguments]::UseOwnHostKey($options, [string]$Profile.id)
+    }
     $options
 }
 
@@ -137,7 +141,7 @@ function New-PSTermBackend {
 
         'SSH' {
             if ([string]::IsNullOrWhiteSpace($Profile.ssh.host)) {
-                throw 'This SSH profile has no host set.'
+                throw 'This connection has no host. Edit it and enter one.'
             }
 
             $options = New-PSTermSshOptions -Profile $Profile -User $User
@@ -153,7 +157,7 @@ function New-PSTermBackend {
 
         'Telnet' {
             if ([string]::IsNullOrWhiteSpace($Profile.telnet.host)) {
-                throw 'This Telnet profile has no host set.'
+                throw 'This connection has no host. Edit it and enter one.'
             }
 
             $settings = New-Object PSTerm.Backends.TelnetSettings
@@ -171,7 +175,7 @@ function New-PSTermBackend {
 
         'Serial' {
             if ([string]::IsNullOrWhiteSpace($Profile.serial.portName)) {
-                throw 'This serial profile has no COM port set.'
+                throw 'This connection has no serial port. Edit it and choose one.'
             }
 
             $settings = New-Object PSTerm.Backends.SerialSettings
@@ -254,6 +258,8 @@ function New-PSTermLogger {
     $tokens = New-Object 'System.Collections.Generic.Dictionary[string,string]'
     $tokens['name']    = [string]$Profile.name
     $tokens['session'] = [string]$Profile.name
+    # The folder of the list, as subfolders (each part made safe by the logger).
+    $tokens['folder']  = $(if ($Profile.PSObject.Properties['folder']) { [string]$Profile.folder } else { '' })
     $tokens['host']    = switch ($Profile.type) {
         'Telnet' { [string]$Profile.telnet.host }
         'Serial' { [string]$Profile.serial.portName }

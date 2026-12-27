@@ -28,6 +28,8 @@ namespace PSTerm.Backends
         public bool ForwardAgent;
         public bool Compression;
         public bool AllowLegacyAlgorithms;
+        /// <summary>The ssh program that will get these arguments, so only what it knows is asked for.</summary>
+        public string SshProgram;
         public int KeepAliveSeconds;
         /// <summary>-L and -R: [bind:]port:host:hostport. -D: [bind:]port.</summary>
         public System.Collections.Generic.List<string> LocalForwards = new System.Collections.Generic.List<string>();
@@ -44,6 +46,31 @@ namespace PSTerm.Backends
             "ProxyCommand", "LocalCommand", "PermitLocalCommand", "KnownHostsCommand", "SecurityKeyProvider", "PKCS11Provider",
             "XAuthLocation"
         };
+
+        /// <summary>The name HostKeyAlias gives in these options (ssh takes the first one), or "".</summary>
+        public static string HostKeyAliasIn(IEnumerable<string> options)
+        {
+            foreach (string option in options)
+            {
+                if (option == null) continue;
+                Match m = Regex.Match(option, "^\\s*HostKeyAlias(?:\\s*=\\s*|\\s+)\"?([^\\s\"]+)", RegexOptions.IgnoreCase);
+                if (m.Success) return m.Groups[1].Value;
+            }
+            return "";
+        }
+
+        /// <summary>
+        /// Keep the host key of a connection under a name of its own instead of under the address, for
+        /// networks that reuse addresses. An alias typed into the connection's options wins.
+        /// </summary>
+        public static void UseOwnHostKey(SshLaunchOptions options, string connectionId)
+        {
+            string id = Regex.Replace(connectionId ?? "", "[^A-Za-z0-9-]", "");
+            if (id.Length == 0 || HostKeyAliasIn(options.ExtraOptions).Length > 0) return;
+            options.ExtraOptions.Add("HostKeyAlias=psterm-" + id);
+            // Older ssh clients would also note the key under the address, which another network shares.
+            options.ExtraOptions.Add("CheckHostIP=no");
+        }
 
         /// <summary>
         /// The arguments that follow the ssh program, up to and including the destination. The remote
@@ -63,6 +90,11 @@ namespace PSTerm.Backends
             // get shared, imported and edited by hand.
             if (options.Host.StartsWith("-", StringComparison.Ordinal) || (options.User != null && options.User.StartsWith("-", StringComparison.Ordinal)))
                 throw new ArgumentException("The SSH host and user name cannot start with '-'.");
+
+            // ssh refuses a whole argument list for one character of this kind in some versions and
+            // passes it on to a shell in others; no real host or user name has one.
+            if (HasControlCharacter(options.Host) || HasControlCharacter(options.User))
+                throw new ArgumentException("The SSH host and user name cannot contain control characters.");
 
             List<string> args = new List<string>();
 
@@ -113,7 +145,8 @@ namespace PSTerm.Backends
             if (options.AllowLegacyAlgorithms)
             {
                 AddOption(args, "KexAlgorithms=+diffie-hellman-group1-sha1,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1");
-                AddOption(args, "HostKeyAlgorithms=+ssh-rsa,ssh-dss");
+                // OpenSSH 10 removed DSA, and naming a key type it does not know stops it before it connects.
+                AddOption(args, "HostKeyAlgorithms=+ssh-rsa" + (OffersKeyType(options.SshProgram, "ssh-dss") ? ",ssh-dss" : ""));
                 AddOption(args, "PubkeyAcceptedAlgorithms=+ssh-rsa");
                 AddOption(args, "Ciphers=+aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc");
                 AddOption(args, "MACs=+hmac-sha1");
@@ -155,6 +188,62 @@ namespace PSTerm.Backends
                 args.Add(options.Host);
 
             return args;
+        }
+
+        private static readonly Dictionary<string, string[]> KeyTypes = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Whether this ssh program knows a key type ("ssh -Q key"). Asked once per program; false when
+        /// no program is named or it cannot be asked.
+        /// </summary>
+        public static bool OffersKeyType(string sshPath, string name)
+        {
+            if (string.IsNullOrEmpty(sshPath)) return false;
+            string[] types;
+            lock (KeyTypes)
+            {
+                if (!KeyTypes.TryGetValue(sshPath, out types))
+                {
+                    types = QueryKeyTypes(sshPath);
+                    if (types != null) KeyTypes[sshPath] = types;
+                }
+            }
+            return types != null && Array.IndexOf(types, name) >= 0;
+        }
+
+        private static string[] QueryKeyTypes(string sshPath)
+        {
+            try
+            {
+                System.Diagnostics.ProcessStartInfo info = new System.Diagnostics.ProcessStartInfo(sshPath, "-Q key");
+                info.UseShellExecute = false;
+                info.CreateNoWindow = true;
+                info.RedirectStandardOutput = true;
+                using (System.Diagnostics.Process process = System.Diagnostics.Process.Start(info))
+                {
+                    // The list is far smaller than the pipe's buffer, so waiting first cannot lock up.
+                    if (!process.WaitForExit(5000))
+                    {
+                        process.Kill();
+                        return null;
+                    }
+                    return process.StandardOutput.ReadToEnd().Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static bool HasControlCharacter(string value)
+        {
+            if (value == null) return false;
+            foreach (char c in value)
+            {
+                if (char.IsControl(c)) return true;
+            }
+            return false;
         }
 
         /// <summary>

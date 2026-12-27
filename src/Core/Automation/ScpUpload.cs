@@ -82,7 +82,7 @@ namespace PSTerm.Automation
         public void Cancel()
         {
             if (_done) return;
-            if (_problem.Length == 0) _problem = "Cancelled.";
+            if (_problem.Length == 0) _problem = "Canceled.";
             _backend.Disconnect();
             _done = true;
         }

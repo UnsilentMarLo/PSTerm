@@ -26,7 +26,7 @@ public sealed class BackupCompareWindow : Window
     /// <summary>Where the Config backup plugin saves when it is given no folder.</summary>
     public static string DefaultFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PSTerm Backups");
 
-    private readonly TextBox _folder = Kit.Text(null, "The folder the copies are in: a sub-folder per device. The Config backup plugin writes them (by default to PSTerm Backups in your Documents folder).");
+    private readonly TextBox _folder = Kit.Text(null, "The folder the copies are in: a subfolder per device. The Config backup plugin writes them (by default to PSTerm Backups in your Documents folder).");
     private readonly ComboBox _device = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ComboBox _old = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ComboBox _new = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -66,7 +66,7 @@ public sealed class BackupCompareWindow : Window
             var start = Directory.Exists(_folder.Text) ? await StorageProvider.TryGetFolderFromPathAsync(_folder.Text!) : null;
             var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
-                Title = "The folder with the saved configurations (a sub-folder per device)",
+                Title = "The folder with the saved configurations (a subfolder per device)",
                 AllowMultiple = false,
                 SuggestedStartLocation = start,
             });
@@ -196,7 +196,7 @@ public sealed class BackupCompareWindow : Window
             _view.Text = diff.Length > 0 ? diff : "No differences.";
             _summary.Text = added + removed == 0
                 ? "The two copies are the same (clock stamps and byte counts are ignored)."
-                : added + " line(s) added, " + removed + " removed, in " + blocks + " block(s).";
+                : added + (added == 1 ? " line" : " lines") + " added, " + removed + " removed, in " + blocks + (blocks == 1 ? " block." : " blocks.");
         }
         catch (Exception ex) { _view.Text = ""; _summary.Text = PowerShellHost.Message(ex); }
         finally { _busy--; }

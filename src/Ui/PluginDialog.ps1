@@ -18,11 +18,11 @@ function Set-PSTermGridTheme {
     $Grid.DefaultCellStyle.BackColor = $Theme.Surface
     $Grid.DefaultCellStyle.ForeColor = $Theme.Text
     $Grid.DefaultCellStyle.SelectionBackColor = $Theme.Selection
-    $Grid.DefaultCellStyle.SelectionForeColor = $Theme.Text
+    $Grid.DefaultCellStyle.SelectionForeColor = $Theme.SelectionText
     $Grid.AlternatingRowsDefaultCellStyle.BackColor = $Theme.SurfaceAlt
     $Grid.AlternatingRowsDefaultCellStyle.ForeColor = $Theme.Text
     $Grid.AlternatingRowsDefaultCellStyle.SelectionBackColor = $Theme.Selection
-    $Grid.AlternatingRowsDefaultCellStyle.SelectionForeColor = $Theme.Text
+    $Grid.AlternatingRowsDefaultCellStyle.SelectionForeColor = $Theme.SelectionText
     $Grid.ColumnHeadersDefaultCellStyle.BackColor = $Theme.Field
     $Grid.ColumnHeadersDefaultCellStyle.ForeColor = $Theme.Text
     $Grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = $Theme.Field
@@ -34,7 +34,7 @@ function Set-PSTermGridTheme {
     $Grid.CellBorderStyle = 'SingleHorizontal'
     # The grid's scroll bars are child controls of their own, and only take the dark theme
     # once they have a window.
-    if ($Theme.Mode -eq 'Dark') {
+    if ($Theme.Mode -eq 'Dark' -and -not $Theme.HighContrast) {
         # Each scroll bar gets the dark theme when it gets its window, which can be long after
         # the grid is built (the horizontal one is created the first time it is needed). The
         # handlers carry no outside variables: they run long after this function has returned.
@@ -151,7 +151,7 @@ function Set-PSTermListBoxTheme {
         $brush.Dispose()
         $bounds = New-Object System.Drawing.Rectangle(($e.Bounds.X + $pad), $e.Bounds.Y, ($e.Bounds.Width - 2 * $pad), $e.Bounds.Height)
         $flags = [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
-        [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$sender.Items[$e.Index], $sender.Font, $bounds, $Theme.Text, $flags)
+        [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$sender.Items[$e.Index], $sender.Font, $bounds, $(if ($selected) { $Theme.SelectionText } else { $Theme.Text }), $flags)
     }.GetNewClosure())
 }
 
@@ -221,7 +221,7 @@ function New-PSTermPluginDialog {
     # minimise, no maximise - it is a dialog).
     $form.FormBorderStyle = 'Sizable'
     $form.MinimizeBox = $false; $form.MaximizeBox = $false
-    $form.MinimumSize = New-Object System.Drawing.Size([int](860 * $scale), [int](540 * $scale))
+    $form.MinimumSize = New-Object System.Drawing.Size([int](940 * $scale), [int](540 * $scale))
     # Never larger than the screen it opens on.
     $area = [System.Windows.Forms.Screen]::FromControl($State.Form).WorkingArea
     $form.ClientSize = New-Object System.Drawing.Size([Math]::Min($form.ClientSize.Width, [int]($area.Width * 0.88)), [Math]::Min($form.ClientSize.Height, [int]($area.Height * 0.82)))
@@ -291,7 +291,7 @@ function New-PSTermPluginDialog {
     # As wide as it was last dragged to. The gap on its right is the handle.
     $mid = New-Object System.Windows.Forms.Panel
     $mid.Dock = 'Left'
-    $midMinimum = [int](236 * $scale)
+    $midMinimum = [int](276 * $scale)
     $savedWidth = 236
     try { $savedWidth = [int](Import-PSTermSettings -Root $State.Root).pluginDeviceWidth } catch { }
     $mid.Width = [Math]::Max($midMinimum, [int]($savedWidth * $scale))
@@ -306,12 +306,12 @@ function New-PSTermPluginDialog {
     $splitter.AccessibleName = 'Width of the device list'
     $tips.SetTip($splitter, 'Drag to make the device list wider or narrower.')
 
-    $filter = New-Object System.Windows.Forms.TextBox
+    $filter = New-Object PSTerm.Render.CueTextBox
     $filter.Dock = 'Fill'
     # Measured with the font it will be drawn in, not the framework default.
     $filter.Font = $form.Font
     Set-PSTermPlaceholder -TextBox $filter -Text 'Filter devices' -Theme $theme
-    $tips.SetTip($filter, 'Type part of a device''s name or address to narrow the list. Devices you picked stay picked while hidden.')
+    $tips.SetTip($filter, 'Type part of a device''s name or address to narrow the list. Selected devices stay selected while hidden.')
     $filterHost = New-Object System.Windows.Forms.Panel
     $filterHost.Dock = 'Top'; $filterHost.Height = $filter.PreferredHeight + [int](6 * $scale)
     $filterHost.Padding = New-Object System.Windows.Forms.Padding(0, 0, 0, [int](6 * $scale))
@@ -327,19 +327,20 @@ function New-PSTermPluginDialog {
     Use-PSTermDarkScrollBars -Control $targetList -Theme $theme
     $targetList.AccessibleName = 'Devices'
     $filter.AccessibleName = 'Filter devices'
-    $tips.SetTip($targetList, 'Pick the devices to ask. Ctrl-click and Shift-click pick several; click a folder name to pick or unpick the devices under it.')
+    $tips.SetTip($targetList, 'Select the devices to ask. Ctrl+click and Shift+click select several; click a folder name to select or unselect the devices under it.')
 
     $pickRow = New-Object System.Windows.Forms.FlowLayoutPanel
     $pickRow.Dock = 'Bottom'; $pickRow.Height = $row + $gap
     $pickRow.Padding = New-Object System.Windows.Forms.Padding(0, $gap, 0, 0)
     $pickRow.WrapContents = $false
-    $pickAll = New-Object System.Windows.Forms.Button; $pickAll.Text = 'All shown'
-    $pickNone = New-Object System.Windows.Forms.Button; $pickNone.Text = 'None'
+    $pickAll = New-Object System.Windows.Forms.Button; $pickAll.Text = 'Check all shown'
+    $pickNone = New-Object System.Windows.Forms.Button; $pickNone.Text = 'Uncheck all'
     $pickCount = New-Object System.Windows.Forms.Label
     $pickCount.AutoSize = $false; $pickCount.Width = [int](76 * $scale); $pickCount.Height = $row; $pickCount.TextAlign = 'MiddleLeft'
     $pickCount.ForeColor = $theme.TextMuted; $pickCount.Tag = 'muted'
     $pickCount.Margin = New-Object System.Windows.Forms.Padding($gap, 0, 0, 0)
-    foreach ($b in @($pickAll, $pickNone)) { $b.Width = [int](82 * $scale); $b.Height = $row; $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, [int](6 * $scale), 0) }
+    $pickAll.Width = [int](108 * $scale); $pickNone.Width = [int](84 * $scale)
+    foreach ($b in @($pickAll, $pickNone)) { $b.Height = $row; $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, [int](6 * $scale), 0) }
     $pickRow.Controls.AddRange(@($pickAll, $pickNone, $pickCount))
 
     $midHeader = & $header 'Devices'
@@ -360,11 +361,11 @@ function New-PSTermPluginDialog {
     $viewHost.Dock = 'Right'; $viewHost.Width = [int](150 * $scale)
     $viewHost.Padding = New-Object System.Windows.Forms.Padding(0, 0, 0, [int](6 * $scale))
     $viewHost.Controls.Add($viewBox)
-    $tips.SetTip($viewBox, 'Results: what the plugin returned. Devices: how each device went. Topology: the diagram (neighbour plugins).')
+    $tips.SetTip($viewBox, 'Results: what the plugin returned. Devices: how each device went. Topology: the diagram (neighbor plugins).')
     $status = New-Object System.Windows.Forms.Label
     $status.Dock = 'Fill'; $status.TextAlign = 'MiddleLeft'; $status.ForeColor = $theme.TextMuted; $status.Tag = 'muted'
     $status.Padding = New-Object System.Windows.Forms.Padding(2, 0, 0, [int](6 * $scale))
-    $status.Text = 'Pick a plugin and some devices, then Run.'
+    $status.Text = 'Select devices, then Run.'
     $status.AutoEllipsis = $true    # one line, cut off with ... where the output is narrow
     $topBar.Controls.Add($status)
     $topBar.Controls.Add($viewHost)
@@ -395,17 +396,19 @@ function New-PSTermPluginDialog {
     $csvButton = New-Object System.Windows.Forms.Button; $csvButton.Text = 'Save table...'
     $svgButton = New-Object System.Windows.Forms.Button; $svgButton.Text = 'Save diagram...'
     $logButton = New-Object System.Windows.Forms.Button; $logButton.Text = 'Open log'
-    foreach ($b in @($runButton, $stopButton, $csvButton, $svgButton, $logButton)) { $b.Height = $row; $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, [int](6 * $scale), [int](4 * $scale)) }
-    # Sized to their words so that all five fit on one line; the row wraps only in a narrow window.
+    $reportButton = New-Object System.Windows.Forms.Button; $reportButton.Text = 'Open report'; $reportButton.Visible = $false; $reportButton.Enabled = $false
+    foreach ($b in @($runButton, $stopButton, $csvButton, $svgButton, $logButton, $reportButton)) { $b.Height = $row; $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, [int](6 * $scale), [int](4 * $scale)) }
+    # Sized to their words so that the five always there fit on one line; the row wraps in a narrow window.
     $runButton.Width = [int](64 * $scale); $stopButton.Width = [int](64 * $scale); $csvButton.Width = [int](100 * $scale)
-    $svgButton.Width = [int](116 * $scale); $logButton.Width = [int](84 * $scale)
+    $svgButton.Width = [int](116 * $scale); $logButton.Width = [int](84 * $scale); $reportButton.Width = [int](100 * $scale)
     $csvButton.Enabled = $false; $svgButton.Enabled = $false; $logButton.Enabled = $false
-    $actions.Controls.AddRange(@($runButton, $stopButton, $csvButton, $svgButton, $logButton))
+    $actions.Controls.AddRange(@($runButton, $stopButton, $csvButton, $svgButton, $logButton, $reportButton))
     $tips.SetTip($runButton, 'Run the plugin on the chosen devices. The devices are only looked at, never changed.')
     $tips.SetTip($stopButton, 'Stop the run: devices still being asked are let go.')
     $tips.SetTip($csvButton, 'Save the table as a CSV file (opens in Excel).')
     $tips.SetTip($svgButton, 'Save the topology as an SVG or PNG picture.')
     $tips.SetTip($logButton, 'The log of this run: what was sent to which device.')
+    $tips.SetTip($reportButton, 'The report of this run, one HTML file to hand over. Opens in your web browser.')
 
     $right.Controls.Add($grid)
     $right.Controls.Add($picture)
@@ -417,6 +420,12 @@ function New-PSTermPluginDialog {
     $shell.Body.Controls.Add($splitter)
     $shell.Body.Controls.Add($mid)
     $shell.Body.Controls.Add($left)
+    # The keyboard goes as the window reads: left, middle, right, each top to bottom. Docked controls are
+    # added the other way round, so the order is said here.
+    $left.TabIndex = 0; $splitter.TabIndex = 1; $mid.TabIndex = 2; $right.TabIndex = 3
+    $pluginList.TabIndex = 0; $formHost.TabIndex = 1; $credGrid.TabIndex = 2
+    $filterHost.TabIndex = 0; $targetList.TabIndex = 1; $pickRow.TabIndex = 2
+    $topBar.TabIndex = 0; $grid.TabIndex = 1; $actions.TabIndex = 2
 
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 250
@@ -432,7 +441,7 @@ function New-PSTermPluginDialog {
     $fillTargets = {
         $st.Building = $true
         try {
-            $needle = $(if (Test-PSTermPlaceholderActive -TextBox $filter) { '' } else { $filter.Text.Trim() })
+            $needle = $filter.Text.Trim()
             $all = @(Get-PSTermPluginTargetEntries -State $State)
             # By name or address only: a word that is in a folder's name would otherwise show all of it.
             $st.Targets = @($all | Where-Object { -not $needle -or (Test-PSTermTextContains $_.Name $needle) -or (Test-PSTermTextContains $_.Address $needle) })
@@ -460,7 +469,7 @@ function New-PSTermPluginDialog {
             if ($targetList.Items.Count -gt 0) { $targetList.TopIndex = $top }
         }
         finally { $st.Building = $false }
-        $pickCount.Text = "$($st.Selected.Count) picked"
+        $pickCount.Text = "$($st.Selected.Count) selected"
     }.GetNewClosure()
 
     $targetList.Add_SelectedIndexChanged({
@@ -470,7 +479,7 @@ function New-PSTermPluginDialog {
             $id = [string]$st.Lines[$i].Id
             if ($targetList.GetSelected($i)) { [void]$st.Selected.Add($id) } else { [void]$st.Selected.Remove($id) }
         }
-        $pickCount.Text = "$($st.Selected.Count) picked"
+        $pickCount.Text = "$($st.Selected.Count) selected"
     }.GetNewClosure())
 
     # A click on a folder heading picks the devices listed under it, or unpicks them if all already are.
@@ -489,7 +498,7 @@ function New-PSTermPluginDialog {
             $targetList.TopIndex = $top
         }
         finally { $st.Building = $false }
-        $pickCount.Text = "$($st.Selected.Count) picked"
+        $pickCount.Text = "$($st.Selected.Count) selected"
     }.GetNewClosure())
     $filter.Add_TextChanged({ if (-not $st.Building) { & $fillTargets } }.GetNewClosure())
     $pickAll.Add_Click({ foreach ($entry in $st.Targets) { [void]$st.Selected.Add([string]$entry.Id) }; & $fillTargets }.GetNewClosure())
@@ -516,7 +525,7 @@ function New-PSTermPluginDialog {
                 switch ($spec.Kind) {
                     'check' { $control = New-PSTermCheckField -Text $spec.Label -Checked ([bool]$spec.Default); $label = '' }
                     'choice' { $control = New-PSTermComboField -Items $spec.Choices -Value ([string]$spec.Default); $label = $spec.Label }
-                    'lines' { $control = New-PSTermTextField ''; $control.Multiline = $true; $control.Height = [int]($row * 2.4); $control.ScrollBars = 'Vertical'; $label = $spec.Label }
+                    'lines' { $control = New-PSTermTextField ''; $control.Multiline = $true; $control.AcceptsReturn = $true; $control.Height = [int]($row * 2.4); $control.ScrollBars = 'Vertical'; $label = $spec.Label }
                     'number' { $control = New-PSTermTextField $(if ($null -ne $spec.Default) { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0}', $spec.Default) } else { '' }); $label = $spec.Label }
                     default { $control = New-PSTermTextField $(if ($null -ne $spec.Default) { [string]$spec.Default } else { '' }); $label = $spec.Label }
                 }
@@ -553,6 +562,9 @@ function New-PSTermPluginDialog {
         & $buildForm
         $viewBox.Items.Clear(); [void]$viewBox.Items.Add('Results'); [void]$viewBox.Items.Add('Devices')
         if ($p.Topology) { [void]$viewBox.Items.Add('Topology') }
+        # A plugin that writes a report has its button where the diagram's would be; a report that is there stays at hand.
+        $reportButton.Visible = [bool]($p.Finish -or $reportButton.Enabled)
+        $svgButton.Visible = [bool]($p.Topology -or $svgButton.Enabled -or -not $reportButton.Visible)
         $viewBox.SelectedIndex = 0
     }.GetNewClosure()
     $pluginList.Add_SelectedIndexChanged($selectPlugin)
@@ -605,9 +617,9 @@ function New-PSTermPluginDialog {
         $name = $sender.Columns[$e.ColumnIndex].Name
         if ($name -notin @('Status', 'Problem', 'Notes', 'Error')) { return }
         $v = [string]$e.Value
-        if ($v -match '^(ALARM|ATTENTION|Failed|TimedOut)$' -or ($name -in @('Problem', 'Error') -and $v)) { $e.CellStyle.ForeColor = $theme.Danger }
-        elseif ($v -match '^(WARNING|Cancelled)$' -or ($name -eq 'Notes' -and $v)) { $e.CellStyle.ForeColor = $theme.Warning }
-        elseif ($v -match '^(OK)$') { $e.CellStyle.ForeColor = $theme.Success }
+        if ($v -match '^(ALARM|ATTENTION|Unexpected|Failed|TimedOut)$' -or ($name -in @('Problem', 'Error') -and $v)) { $e.CellStyle.ForeColor = $theme.Danger }
+        elseif ($v -match '^(WARNING|Canceled|Did not happen)$' -or ($name -eq 'Notes' -and $v)) { $e.CellStyle.ForeColor = $theme.Warning }
+        elseif ($v -match '^(OK|Expected)$') { $e.CellStyle.ForeColor = $theme.Success }
     }.GetNewClosure())
 
     $readParameters = {
@@ -652,7 +664,7 @@ function New-PSTermPluginDialog {
         $ok = @($run.Hosts | Where-Object { $_.Status -eq 'OK' }).Count
         $failed = @($run.Hosts | Where-Object { $_.Status -eq 'Failed' }).Count
         $timed = @($run.Hosts | Where-Object { $_.Status -eq 'TimedOut' }).Count
-        $stopped = @($run.Hosts | Where-Object { $_.Status -eq 'Cancelled' }).Count
+        $stopped = @($run.Hosts | Where-Object { $_.Status -eq 'Canceled' }).Count
         $secs = [Math]::Round(($run.Finished - $run.Started).TotalSeconds, 1)
         $text = "$ok of $($run.Hosts.Count) devices answered"
         if ($failed) { $text += ", $failed failed" }
@@ -663,12 +675,15 @@ function New-PSTermPluginDialog {
         if ($shown -lt $st.Rows.Count) { $text += " (the table shows the first $shown; the CSV and the log have all of them)" }
         if ($prepared) { $text += ". The results could not be shown as a table: $prepared"; $failed = [Math]::Max(1, $failed) }
         if ($run.PSObject.Properties['LogError'] -and $run.LogError) { $text += ". The log could not be written: $($run.LogError)" }
+        if ($run.ReportError) { $text += ". The report could not be written: $($run.ReportError)"; $failed = [Math]::Max(1, $failed) }
         & $setStatus $text $(if ($failed -or $timed) { 'Warning' } else { 'Info' })
 
         $runButton.Enabled = $true; $stopButton.Enabled = $false; $pluginList.Enabled = $true
         $csvButton.Enabled = ($st.Rows.Count -gt 0)
         $svgButton.Enabled = ($null -ne $st.Topology -and @($st.Topology.Links).Count -gt 0)
         $logButton.Enabled = [bool]$run.LogPath
+        $reportButton.Enabled = [bool]$run.ReportPath
+        if ($run.ReportPath) { $reportButton.Visible = $true }
 
         # Show the table; when nothing came back but something went wrong, show why.
         $viewBox.SelectedIndex = $(if ($st.Rows.Count -eq 0 -and ($failed -or $timed)) { 1 } elseif ($run.Plugin.Topology -and $svgButton.Enabled) { 2 } else { 0 })
@@ -691,7 +706,7 @@ function New-PSTermPluginDialog {
         if ($p.Problem) { [void](Show-PSTermMessage -Theme $theme -Owner $form -Title 'Plugin' -Message $p.Problem -Level Warning); return $false }
 
         $picked = @(Get-PSTermPluginTargetEntries -State $State | Where-Object { $st.Selected.Contains([string]$_.Id) })
-        if ($picked.Count -eq 0) { & $setStatus 'Pick at least one device.' 'Warning'; return $false }
+        if ($picked.Count -eq 0) { & $setStatus 'Select at least one device.' 'Warning'; return $false }
         # A serial port can be open once. One a tab holds would make the plugin wait for nothing.
         $busy = @($picked | Where-Object { $_.Busy })
         if ($busy.Count -gt 0) {
@@ -725,7 +740,7 @@ function New-PSTermPluginDialog {
         catch { & $setStatus $_.Exception.Message 'Danger'; return $false }
 
         $runButton.Enabled = $false; $stopButton.Enabled = $true; $pluginList.Enabled = $false
-        $csvButton.Enabled = $false; $svgButton.Enabled = $false; $logButton.Enabled = $false
+        $csvButton.Enabled = $false; $svgButton.Enabled = $false; $logButton.Enabled = $false; $reportButton.Enabled = $false
         & $setStatus "Asking devices... 0 of $($chosen.Count) done"
         $timer.Start()
         return $true
@@ -759,6 +774,11 @@ function New-PSTermPluginDialog {
     }.GetNewClosure())
 
     $logButton.Add_Click({ if ($st.Run -and $st.Run.LogPath) { Start-Process notepad.exe -ArgumentList ('"' + $st.Run.LogPath + '"') } }.GetNewClosure())
+    $reportButton.Add_Click({
+        if (-not ($st.Run -and $st.Run.ReportPath)) { return }
+        try { Start-Process -FilePath $st.Run.ReportPath }
+        catch { & $setStatus "The report could not be opened: $($_.Exception.Message)" 'Danger' }
+    }.GetNewClosure())
 
     # A window made narrower takes the room from the device list before the output disappears.
     $fitList = {
@@ -800,7 +820,7 @@ function New-PSTermPluginDialog {
     [pscustomobject]@{
         Shell = $shell; Form = $form; State = $st
         PluginList = $pluginList; TargetList = $targetList; Grid = $grid; Picture = $picture; Status = $status
-        RunButton = $runButton; StopButton = $stopButton; ViewBox = $viewBox; Filter = $filter
+        RunButton = $runButton; StopButton = $stopButton; ReportButton = $reportButton; ViewBox = $viewBox; Filter = $filter
         PickAll = $pickAll; PickNone = $pickNone; LoginBox = $loginBox; EnableBox = $enableBox
         DevicePanel = $mid; Splitter = $splitter
         Start = $start; Poll = { $timer.Stop(); [void](Update-PSTermPluginRun -Run $st.Run); if ($st.Run.Done) { & $finish } else { $timer.Start() } }.GetNewClosure()

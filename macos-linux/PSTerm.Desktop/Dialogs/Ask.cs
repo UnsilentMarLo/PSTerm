@@ -35,8 +35,14 @@ public static class Ask
         Height = ChromeTheme.RowHeight,
     };
 
-    /// <summary>Shows the question and returns the index of the button chosen, or -1 when closed.</summary>
-    public static async Task<int> Show(Window owner, string title, string message, string? detail, params string[] buttons)
+    /// <summary>Shows the question and returns the index of the button chosen, or -1 when closed. The first
+    /// button is what Esc presses, the last what Enter presses.</summary>
+    public static Task<int> Show(Window owner, string title, string message, string? detail, params string[] buttons)
+        => ShowWithDefault(owner, title, message, detail, buttons.Length - 1, buttons);
+
+    /// <summary>As <see cref="Show"/>, but Enter presses the button at <paramref name="defaultButton"/>: the safe
+    /// one, for a question a stray Enter must not agree to.</summary>
+    public static async Task<int> ShowWithDefault(Window owner, string title, string message, string? detail, int defaultButton, params string[] buttons)
     {
         int result = -1;
         var win = NewWindow(title);
@@ -66,7 +72,7 @@ public static class Ask
         {
             int index = i;
             var b = NewButton(buttons[i]);
-            b.IsDefault = i == buttons.Length - 1;
+            b.IsDefault = i == defaultButton;
             b.IsCancel = i == 0;
             b.Click += (_, _) => { result = index; win.Close(); };
             row.Children.Add(b);

@@ -85,7 +85,7 @@ Test-Case 'YMODEM through a session: the file arrives whole under the name the d
     Assert-True (Same $data ([System.IO.File]::ReadAllBytes((Join-Path $dir 'config.txt')))) 'the file differs'
     $x.Session.Dispose()
 }
-Test-Case 'a second transfer cannot start while one is running, and cancelling gives the line back' {
+Test-Case 'a second transfer cannot start while one is running, and canceling gives the line back' {
     $dev = New-Object FakeTransferDevice('send-xmodem', (New-Data 8000000 9), 'big.bin', '')
     $x = New-FakeSession $dev
     $dev.StartPeer()
@@ -97,7 +97,7 @@ Test-Case 'a second transfer cannot start while one is running, and cancelling g
     Start-Sleep -Milliseconds 100
     $job.Cancel()
     $r = Wait-Job2 $job
-    Assert-True (-not $r.Success -and $r.Error -match 'Cancelled') "result: $($r.Error)"
+    Assert-True (-not $r.Success -and $r.Error -match 'Canceled') "result: $($r.Error)"
     Assert-True (-not $x.Session.TransferActive) 'the line was not given back'
     $x.Session.Dispose()
 }

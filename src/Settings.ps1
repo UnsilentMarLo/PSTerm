@@ -354,7 +354,7 @@ function Copy-PSTermProfileFiles {
     param([Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
 
     if (-not (Test-Path -LiteralPath $To)) { New-Item -ItemType Directory -Path $To -Force -ErrorAction Stop | Out-Null }
-    foreach ($name in 'profiles.json', 'credentials.dat', 'settings.json', 'snippets.json', 'highlights.json') {
+    foreach ($name in 'profiles.json', 'credentials.dat', 'settings.json', 'snippets.json', 'highlights.json', 'workspaces.json') {
         $source = [System.IO.Path]::Combine($From, $name)
         $target = [System.IO.Path]::Combine($To, $name)
         if ([System.IO.File]::Exists($source) -and -not [System.IO.File]::Exists($target)) { [System.IO.File]::Copy($source, $target) }
@@ -403,6 +403,8 @@ function New-PSTermDefaultSettings {
         highlightKeywords = $false
         # When each line arrived, at its right end.
         showLineTimes = $false
+        # Tell screen readers about new output of the terminal in use.
+        announceOutput = $false
         # Terminal colours of connections that set none, and whose folders set none: a scheme name and,
         # beside it, single colours as #RRGGBB. '' = the scheme's.
         terminalScheme     = ''
@@ -436,6 +438,10 @@ function New-PSTermDefaultSettings {
         keyBindings      = [pscustomobject]@{}
         # Snippets on keys: @{ id; keys }.
         snippetKeys      = @()
+        # The bar of snippet buttons under the terminals, and the snippets pinned to it (their ids, in the
+        # order of the buttons).
+        snippetBarVisible = $false
+        snippetButtons   = @()
         # How many tabs show at once: Single, Columns (two side by side), Rows (two, one above the other) or Grid (four).
         paneLayout       = 'Single'
     }
@@ -449,8 +455,8 @@ function Get-PSTermKeyActions {
     <# The commands that can be put on a key, in the order Settings lists them: Name, Label and the default keys. #>
     @(
         @{ Name = 'palette'; Label = 'Command palette'; Default = 'Ctrl+Shift+P' }
-        @{ Name = 'quickconnect'; Label = 'Go to the connect bar'; Default = 'Ctrl+Shift+T' }
-        @{ Name = 'search'; Label = 'Search the session list'; Default = 'Ctrl+Shift+S' }
+        @{ Name = 'quickconnect'; Label = 'Go to the Connect to box'; Default = 'Ctrl+Shift+T' }
+        @{ Name = 'search'; Label = 'Search the connection list'; Default = 'Ctrl+Shift+S' }
         @{ Name = 'newconnection'; Label = 'New connection'; Default = '' }
         @{ Name = 'duplicate'; Label = 'Duplicate the tab'; Default = '' }
         @{ Name = 'reconnect'; Label = 'Reconnect'; Default = 'Ctrl+Shift+R' }
@@ -465,14 +471,14 @@ function Get-PSTermKeyActions {
         @{ Name = 'break'; Label = 'Send break'; Default = '' }
         @{ Name = 'broadcast'; Label = 'Broadcast'; Default = '' }
         @{ Name = 'snippets'; Label = 'Snippets menu'; Default = '' }
-        @{ Name = 'sidebar'; Label = 'Show or hide the session list'; Default = 'Ctrl+B' }
+        @{ Name = 'sidebar'; Label = 'Show or hide connection list'; Default = 'Ctrl+B' }
         @{ Name = 'layoutsingle'; Label = 'Layout: one tab'; Default = '' }
         @{ Name = 'layoutcolumns'; Label = 'Layout: two side by side'; Default = '' }
         @{ Name = 'layoutrows'; Label = 'Layout: two, one above the other'; Default = '' }
         @{ Name = 'layoutgrid'; Label = 'Layout: four'; Default = '' }
         @{ Name = 'nextpane'; Label = 'Next pane'; Default = '' }
-        @{ Name = 'splitright'; Label = 'Split the pane to the right'; Default = '' }
-        @{ Name = 'splitdown'; Label = 'Split the pane downwards'; Default = '' }
+        @{ Name = 'splitright'; Label = 'Split pane to the right'; Default = '' }
+        @{ Name = 'splitdown'; Label = 'Split pane down'; Default = '' }
         @{ Name = 'closepane'; Label = 'Close the pane'; Default = '' }
         @{ Name = 'paneleft'; Label = 'Go to the pane on the left'; Default = '' }
         @{ Name = 'paneright'; Label = 'Go to the pane on the right'; Default = '' }

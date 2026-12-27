@@ -291,14 +291,15 @@ namespace PSTerm.Backends
         /// <summary>The command line that copies a file to a device with the scp next to ssh.exe.</summary>
         public static string BuildScpCommandLine(SshLaunchOptions options, string localPath, string remotePath)
         {
+            string ssh = FindSsh();
+            options.SshProgram = ssh;
             System.Collections.Generic.List<string> args = SshArguments.BuildScp(options, localPath, remotePath);
 
-            string ssh = FindSsh();
             string scp = ssh == null ? null : Path.Combine(Path.GetDirectoryName(ssh), "scp.exe");
             if (scp == null || !File.Exists(scp)) scp = FindOnPath("scp.exe");
             if (scp == null)
                 throw new FileNotFoundException("scp.exe was not found. It comes with the Windows OpenSSH Client " +
-                    "(Settings > System > Optional features).");
+                    "(Windows Settings > System > Optional features > OpenSSH Client).");
 
             StringBuilder sb = new StringBuilder(Quote(scp));
             foreach (string arg in args) sb.Append(' ').Append(Quote(arg));
@@ -370,14 +371,15 @@ namespace PSTerm.Backends
         /// </summary>
         public static string BuildSshCommandLine(SshLaunchOptions options)
         {
+            string ssh = FindSsh();
+            options.SshProgram = ssh;
             // Checked first so a bad profile is reported as such, wherever ssh is.
             System.Collections.Generic.List<string> args = SshArguments.Build(options);
 
-            string ssh = FindSsh();
             if (ssh == null)
                 throw new FileNotFoundException(
                     "The Windows OpenSSH client (ssh.exe) was not found. Install it from " +
-                    "Settings > System > Optional features > OpenSSH Client, then try again.");
+                    "Windows Settings > System > Optional features > OpenSSH Client, then try again.");
 
             StringBuilder sb = new StringBuilder();
             sb.Append(Quote(ssh));

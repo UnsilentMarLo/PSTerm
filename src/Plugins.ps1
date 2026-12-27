@@ -158,7 +158,7 @@ function Get-PSTermPlugin {
             $p = [ordered]@{
                 Id = $dir.Name; Title = $dir.Name; Description = ''; Version = ''; Folder = $dir.FullName
                 ScriptPath = ''; Builtin = $place.Builtin; Hash = ''; Access = 'read'; Enter = $true
-                TimeoutSec = 120; Topology = $false; Driver = 'cisco-ios'; Parameters = @(); Problem = ''
+                TimeoutSec = 120; Topology = $false; Driver = 'cisco-ios'; Parameters = @(); Problem = ''; Finish = ''
             }
             try {
                 $m = Get-Content -Raw -LiteralPath $manifestPath -Encoding UTF8 | ConvertFrom-Json
@@ -175,6 +175,11 @@ function Get-PSTermPlugin {
                 if ($scriptName -match '[\\/]|\.\.') { throw "The script name '$scriptName' must be a file in the plugin's own folder." }
                 $p.ScriptPath = Join-Path $dir.FullName $scriptName
                 if (-not (Test-Path -LiteralPath $p.ScriptPath)) { throw "The script '$scriptName' is missing." }
+                if ($m.PSObject.Properties['finish'] -and $m.finish) {
+                    if ([string]$m.finish -match '[\\/]|\.\.') { throw "The script name '$($m.finish)' must be a file in the plugin's own folder." }
+                    $p.Finish = Join-Path $dir.FullName ([string]$m.finish)
+                    if (-not (Test-Path -LiteralPath $p.Finish)) { throw "The script '$($m.finish)' is missing." }
+                }
 
                 $overrides = $(if ($m.PSObject.Properties['parameters']) { $m.parameters } else { $null })
                 $p.Parameters = @(Get-PSTermPluginParameters -ScriptPath $p.ScriptPath -Overrides $overrides)
@@ -248,7 +253,7 @@ $ErrorActionPreference = 'Stop'
 $session = $null
 try {
     # Stop was pressed while this device was still waiting for a free worker: it never starts.
-    if ($Ctx.Cancelled) { $Ctx.Status = 'Cancelled'; return }
+    if ($Ctx.Cancelled) { $Ctx.Status = 'Canceled'; return }
     $Ctx.StartTick = [long]([System.Diagnostics.Stopwatch]::GetTimestamp() / ([System.Diagnostics.Stopwatch]::Frequency / 1000.0))
     $Ctx.Status = 'Running'
 
@@ -418,16 +423,40 @@ function Start-PSTermPluginRun {
     $drivers = @{}
     $getDriver = { param($n) if (-not $drivers.ContainsKey($n)) { $drivers[$n] = Get-PSTermDriver -Name $n -Root $Root }; $drivers[$n] }.GetNewClosure()
     $scriptText = [System.IO.File]::ReadAllText($Plugin.ScriptPath)
+    # Read now, with the script that was approved: not after the run, when the file may be another.
+    $finishText = $(if ($Plugin.Finish) { [System.IO.File]::ReadAllText($Plugin.Finish) } else { '' })
+    # A plugin with a finishing script keeps files per device under the connection's name, and two connections
+    # may share a name (in different folders). Those are told apart, or one would report the other's results.
+    $names = @{}
+    $count = @{}
+    foreach ($p in @($Target)) { $count[([string]$p.name -replace '[\\/:*?"<>|]', '_')]++ }
+    if ($Plugin.Finish) {
+        $seen = @{}
+        foreach ($p in @($Target)) {
+            $name = [string]$p.name
+            if ($count[($name -replace '[\\/:*?"<>|]', '_')] -gt 1) {
+                $folderName = $(if ($p.PSObject.Properties['folder']) { [string]$p.folder } else { '' })
+                if ($folderName) { $name = "$name ($($folderName -replace '[\\/]', ' '))" }
+                $n = 1; $base = $name
+                while ($seen.ContainsKey($name)) { $n++; $name = "$base ($n)" }
+                $seen[$name] = $true
+            }
+            $names[$p] = $name
+        }
+    }
     $wantsTarget = [bool]($Plugin.Parameters | Where-Object { $_.Name -eq 'Target' })
 
     $iss = New-PSTermWorkerState
     $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Min($ThrottleLimit, [Math]::Max(1, @($Target).Count)), $iss, $Host)
     $pool.Open()
 
+    # Taken before any device starts: a finishing script tells this run's files from older ones by it.
+    $started = Get-Date
     $jobs = New-Object System.Collections.Generic.List[object]
     foreach ($profile in @($Target)) {
+        $shown = $(if ($names.ContainsKey($profile)) { $names[$profile] } else { [string]$profile.name })
         $job = [pscustomobject]@{
-            Target = [string]$profile.name; Status = 'Queued'; Error = ''; Rows = @(); Commands = @()
+            Target = $shown; Status = 'Queued'; Error = ''; Rows = @(); Commands = @()
             Seconds = 0.0; Done = $false; PS = $null; Handle = $null; Ctx = $null
         }
         $jobs.Add($job)
@@ -448,7 +477,7 @@ function Start-PSTermPluginRun {
             Profile = $profile; Login = $login; Driver = $driver; Enter = [bool]$Plugin.Enter
             AcceptHostKey = [bool]$AcceptHostKey; ConnectTimeoutSec = [Math]::Min(60, $timeout)
             Factory = $SessionFactory; ScriptText = $scriptText; PluginFolder = [string]$Plugin.Folder; Parameter = $values; WantsTarget = $wantsTarget
-            TargetInfo = [pscustomobject]@{ Name = [string]$profile.name; Address = [string]$address; Type = [string]$profile.type }
+            TargetInfo = [pscustomobject]@{ Name = $shown; Address = [string]$address; Type = [string]$profile.type }
             Status = 'Queued'; StartTick = 0; EndTick = 0; Finished = $false; Error = ''; Cancelled = $false
             Rows = @(); Commands = @(); Session = $null
         })
@@ -462,9 +491,54 @@ function Start-PSTermPluginRun {
     if (-not $LogFolder) { $LogFolder = Join-Path (Join-Path $Root 'Logs') 'plugins' }
     [pscustomobject]@{
         Plugin = $Plugin; Jobs = $jobs.ToArray(); Pool = $pool; Parameter = $values; TimeoutSec = $timeout
-        Started = Get-Date; Finished = $null; Done = $false; Cancelled = $false
+        Started = $started; Finished = $null; Done = $false; Cancelled = $false
         Rows = @(); Hosts = @(); LogPath = ''; LogFolder = $LogFolder
+        Finishing = $null; FinishText = $finishText; ReportPath = ''; ReportError = ''
     }
+}
+
+function Step-PSTermPluginFinish {
+    <#
+    .SYNOPSIS
+        The plugin's finishing script (plugin.json "finish"): run once, when every device is done, to make
+        something of the whole run. $true when it is over. It never waits: it is called again until then.
+    .DESCRIPTION
+        The script gets Hosts, Rows, Parameter and Started. It may return one object with ReportPath (a
+        file it wrote) and Rows (added to the table). It runs in a runspace like a device's worker, so it
+        has no more access to the stores than the plugin itself.
+    #>
+    param([Parameter(Mandatory)]$Run)
+
+    $f = $Run.Finishing
+    try {
+        if (-not $f) {
+            $pool = [runspacefactory]::CreateRunspacePool(1, 1, (New-PSTermWorkerState), $Host)
+            $pool.Open()
+            $ps = [powershell]::Create()
+            $ps.RunspacePool = $pool
+            [void]$ps.AddScript($Run.FinishText)
+            foreach ($pair in @(@('Hosts', $Run.Hosts), @('Rows', $Run.Rows), @('Parameter', $Run.Parameter), @('Started', $Run.Started))) { [void]$ps.AddParameter($pair[0], $pair[1]) }
+            $Run.Finishing = [pscustomobject]@{ Pool = $pool; PS = $ps; Handle = $ps.BeginInvoke(); Watch = [System.Diagnostics.Stopwatch]::StartNew(); Result = $null; Over = $false }
+            return $false
+        }
+        if ($f.Over) { return $true }
+        if (-not $f.Handle.IsCompleted) {
+            if ($f.Watch.Elapsed.TotalSeconds -lt 60) { return $false }
+            $f.Over = $true
+            $Run.ReportError = 'It took longer than 60 seconds.'
+            [PSTerm.Automation.BackgroundRelease]::Pipelines($f.Pool, [object[]]@($f.PS))
+            return $true
+        }
+        $f.Over = $true
+        try { $f.Result = @($f.PS.EndInvoke($f.Handle)) | Where-Object { $_ -and $_.PSObject.Properties['ReportPath'] } | Select-Object -First 1 }
+        finally { $f.PS.Dispose(); $f.Pool.Dispose() }
+        if ($f.Result) { $Run.ReportPath = [string]$f.Result.ReportPath }
+    }
+    catch {
+        $Run.ReportError = $_.Exception.Message
+        if ($f) { $f.Over = $true }
+    }
+    $true
 }
 
 function Update-PSTermPluginRun {
@@ -487,7 +561,7 @@ function Update-PSTermPluginRun {
         $finished = ($job.Handle.IsCompleted -or $ctx.Finished)
         $stopIt = $null
         if ($finished) { }
-        elseif ($Run.Cancelled) { $stopIt = 'Cancelled' }
+        elseif ($Run.Cancelled) { $stopIt = 'Canceled' }
         elseif ($ctx.Status -eq 'Running' -and ($now - $ctx.StartTick) -gt ($Run.TimeoutSec * 1000)) { $stopIt = 'TimedOut' }
 
         if ($stopIt) {
@@ -508,7 +582,7 @@ function Update-PSTermPluginRun {
 
         if ($finished) {
             try { [void]$job.PS.EndInvoke($job.Handle) } catch { if (-not $ctx.Error) { $ctx.Error = $_.Exception.Message; $ctx.Status = 'Failed' } }
-            $job.Status = $(if ($ctx.Status -eq 'OK') { 'OK' } elseif ($ctx.Status -eq 'Cancelled') { 'Cancelled' } else { 'Failed' })
+            $job.Status = $(if ($ctx.Status -eq 'OK') { 'OK' } elseif ($ctx.Status -eq 'Canceled') { 'Canceled' } else { 'Failed' })
             $job.Error = [string]$ctx.Error
             $job.Rows = @($ctx.Rows)
             $job.Commands = @($ctx.Commands)
@@ -526,6 +600,17 @@ function Update-PSTermPluginRun {
     $Run.Hosts = @($Run.Jobs | ForEach-Object {
         [pscustomobject][ordered]@{ Target = $_.Target; Status = $_.Status; Rows = @($_.Rows).Count; Seconds = $_.Seconds; Error = $_.Error }
     })
+    # A stopped run gets no report: Stop expects to be done at once, and half a visit is not one.
+    if ($Run.Plugin.PSObject.Properties['Finish'] -and $Run.Plugin.Finish -and -not $Run.Cancelled) {
+        if (-not (Step-PSTermPluginFinish -Run $Run)) { return $Run }
+        $result = $(if ($Run.Finishing) { $Run.Finishing.Result } else { $null })
+        if ($result -and $result.PSObject.Properties['Rows']) { $Run.Rows = @($Run.Rows) + @($result.Rows | Where-Object { $_ }) }
+    }
+    elseif ($Run.PSObject.Properties['Finishing'] -and $Run.Finishing -and -not $Run.Finishing.Over) {
+        # Stopped while the finishing script was at work: let go of it without waiting.
+        $Run.Finishing.Over = $true
+        [PSTerm.Automation.BackgroundRelease]::Pipelines($Run.Finishing.Pool, [object[]]@($Run.Finishing.PS))
+    }
     $Run.Finished = Get-Date
     $Run.Done = $true
 
@@ -640,6 +725,8 @@ function Write-PSTermPluginLog {
     foreach ($key in @($Run.Parameter.Keys | Sort-Object)) { $pairs += ('{0}={1}' -f $key, $Run.Parameter[$key]) }
     $out.Add('Parameters: ' + ($pairs -join '; '))
     $out.Add("Devices   : $(@($Run.Jobs).Count)   rows: $(@($Run.Rows).Count)")
+    if ($Run.PSObject.Properties['ReportPath'] -and $Run.ReportPath) { $out.Add("Report    : $($Run.ReportPath)") }
+    if ($Run.PSObject.Properties['ReportError'] -and $Run.ReportError) { $out.Add("Report    : failed: $($Run.ReportError)") }
     $out.Add('')
     foreach ($job in $Run.Jobs) {
         $out.Add("[$($job.Status)] $($job.Target)   $($job.Seconds) s   $(@($job.Rows).Count) rows")
@@ -661,7 +748,14 @@ function Export-PSTermPluginRows {
     $lines = New-Object System.Collections.Generic.List[string]
     $cols = New-Object System.Collections.Generic.List[string]
     foreach ($r in $Row) { foreach ($p in $r.PSObject.Properties) { if (-not $cols.Contains($p.Name)) { $cols.Add($p.Name) } } }
-    $q = { param($v) $s = $(if ($null -eq $v) { '' } else { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0}', $v) }); '"' + ($s -replace '"', '""') + '"' }
+    # Much of the text comes from devices (interface descriptions, neighbour names), and Excel runs a cell that
+    # starts like a formula. Such a cell gets an apostrophe, which keeps it text; signed numbers stay as they are.
+    $q = {
+        param($v)
+        $s = $(if ($null -eq $v) { '' } else { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0}', $v) })
+        if ($s -match '^[=@\t\r]' -or ($s -match '^[+-]' -and $s -notmatch '^[+-]?[0-9][0-9.,]*( ?[A-Za-z%]{1,8})?$|^-+$')) { $s = "'" + $s }
+        '"' + ($s -replace '"', '""') + '"'
+    }
     $lines.Add((($cols | ForEach-Object { & $q $_ }) -join ','))
     foreach ($r in $Row) {
         $lines.Add((($cols | ForEach-Object { $prop = $r.PSObject.Properties[$_]; & $q $(if ($prop) { $prop.Value } else { $null }) }) -join ','))

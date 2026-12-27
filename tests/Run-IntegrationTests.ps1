@@ -601,7 +601,7 @@ Test-Case 'raw logs mask a typed password too' {
     Assert-True ($content -match 'Password: ') 'the prompt itself should still be there'
 }
 
-Test-Case 'a password prompt split across reads is still recognised' {
+Test-Case 'a password prompt split across reads is still recognized' {
     $path = Join-Path $logDir 'split-prompt.log'
     $opts = New-Object PSTerm.Io.SessionLoggerOptions
     $opts.PathTemplate = $path

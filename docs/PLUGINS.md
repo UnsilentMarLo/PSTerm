@@ -16,10 +16,10 @@ PSTerm are in `src\Plugins` and are good examples.
 ## main.ps1
 
 The `param()` block is the form. Every parameter except `$Session` and `$Target` becomes a
-field: a switch or `[bool]` is a check box, a number is a number box, `[ValidateSet(...)]` is
+field: a switch or `[bool]` is a checkbox, a number is a number box, `[ValidateSet(...)]` is
 a drop-down, `[string[]]` is a multi-line box, anything else is a text box. The default value
 is the field's starting value, and the comment-based help of the script (`.PARAMETER Name`)
-is the tool tip.
+is the tooltip.
 
 ```powershell
 <#
@@ -70,6 +70,7 @@ Throwing an error fails that device only, with your message in the *Devices* vie
   "timeoutSec": 120,
   "enter": true,
   "topology": false,
+  "finish": "report.ps1",
   "parameters": {
     "MinErrors": { "label": "Errors that count as a problem", "tip": "Optional; overrides the help text" }
   }
@@ -82,9 +83,26 @@ Throwing an error fails that device only, with your message in the *Devices* vie
 | `script` | the script's file name; `main.ps1` if left out. Must be in the plugin's own folder |
 | `timeoutSec` | how long one device may take, counted from when it starts. It is stopped when it runs over |
 | `enter` | go to privileged mode after login (default `true`) |
-| `topology` | the rows are neighbour rows (`Device`, `LocalPort`, `RemoteDevice`, `RemotePort`, ...); the window offers a diagram |
+| `topology` | the rows are neighbor rows (`Device`, `LocalPort`, `RemoteDevice`, `RemotePort`, ...); the window offers a diagram |
 | `access` | `read` (the only value that runs today) |
 | `parameters` | a nicer label or a tip for a form field, by parameter name |
+| `finish` | optional: a second script, run once when every device is done (below) |
+
+## A script for the whole run
+
+`main.ps1` sees one device. When something has to be made of the whole run, such as the report of the
+*Change check* plugin, name a second script in `finish`. It runs once, after the last device, in a
+runspace like a device's (no open session, and no secret store), with 60 seconds to finish. It does not
+run when the run was stopped.
+
+```powershell
+param($Hosts, $Rows, [hashtable]$Parameter, [datetime]$Started)
+```
+
+`Hosts` is how each device went (`Target`, `Status`, `Error`, ...), the ones that failed included; `Rows`
+is every row returned; `Parameter` holds the form's values; `Started` is when the run began. The script may
+return one object with `ReportPath`, a file it wrote (the window offers *Open report*), and `Rows`, further
+rows for the table. If it fails, the results stay and the window says why.
 
 ## What a plugin cannot do
 
@@ -93,12 +111,14 @@ Throwing an error fails that device only, with your message in the *Devices* vie
   `dir`, `more` or `verify`, hold only printable ASCII (no control characters, no look-alike
   letters), and may be piped only into `begin`, `include`, `exclude`, `section` or `count` (or an
   abbreviation of one). Everything else, `redirect`, `tee`, `append` and abbreviations such as
-  `| redi` included, is refused whatever the script does. `$Session.SendRaw` throws. Refused
+  `| redi` included, is refused whatever the script does. A driver for another maker names its own
+  look-only commands (`readOnlyPattern`, such as `display` for Huawei); a driver with
+  `"configChanges": "none"` is read-only in every session, not only in plugins. `$Session.SendRaw` throws. Refused
   commands appear in the run's log as `(refused)`.
-* **Be handed a password.** PSTerm resolves the quick credential and logs in; the script gets an
+* **Be handed a password.** PSTerm resolves the saved credential and logs in; the script gets an
   open session, and the code that reads the secret store, the settings and the connection file is
   not loaded into the plugin's runspace. This keeps a careless script away from a password. It is
-  not a defence against a hostile one - see the next section.
+  not a defense against a hostile one - see the next section.
 
 ## What a plugin *can* do, and the approval
 

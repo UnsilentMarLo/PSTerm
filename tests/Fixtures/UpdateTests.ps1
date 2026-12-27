@@ -161,8 +161,8 @@ Test-Case 'Update: the download, unpacking and install say how far they are, and
         $before = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'psterm-update-*').Count
         $progress = [hashtable]::Synchronized(@{ Step = ''; Done = 0L; Total = 0L; Cancel = $true })
         $m = Get-ThrownMessage { Get-PSTermUpdatePackage -Release $release -AllowInsecure -Progress $progress }
-        Assert-True ($m -match 'Cancelled') $m
-        Assert-Equal $before @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'psterm-update-*').Count 'a cancelled download left its folder'
+        Assert-True ($m -match 'Canceled') $m
+        Assert-Equal $before @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'psterm-update-*').Count 'a canceled download left its folder'
     }
     finally { Stop-MockWeb $server }
 }
@@ -191,6 +191,25 @@ Test-Case 'Update: installing replaces the program, keeps what is yours and keep
         [void][System.IO.Directory]::CreateDirectory((Join-Path $root '.git'))
         $m = Get-ThrownMessage { Install-PSTermUpdate -Package $package -Root $root }
         Assert-True ($m -match 'git pull') $m
+    }
+    finally { Remove-Item -LiteralPath $root, $package -Recurse -Force }
+}
+
+Test-Case 'Update: only changed files are written and kept, and only the last two backups stay' {
+    $root = New-UpdateFolder @{
+        'PSTerm.ps1' = 'old'; 'src\version.txt' = '2.0.0'; 'src\Same.ps1' = 'same'
+        'Logs\update-backup-1.0.0-20260101-000000\PSTerm.ps1' = 'a'
+        'Logs\update-backup-1.9.0-20260201-000000\PSTerm.ps1' = 'b'
+        'Logs\update-backup-mine\note.txt' = 'kept: not one of these'
+        'Logs\psterm-errors.log' = 'log'
+    }
+    $package = New-UpdateFolder @{ 'PSTerm.ps1' = 'new'; 'src\version.txt' = '9.8.7'; 'src\Same.ps1' = 'same' }
+    try {
+        $r = Install-PSTermUpdate -Package $package -Root $root
+        Assert-Equal 2 $r.Files 'files written'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $r.Backup 'src\Same.ps1'))) 'an unchanged file was backed up'
+        $left = @(Get-ChildItem -LiteralPath (Join-Path $root 'Logs') -Name | Sort-Object)
+        Assert-Equal (@((Split-Path -Leaf $r.Backup), 'psterm-errors.log', 'update-backup-1.9.0-20260201-000000', 'update-backup-mine' | Sort-Object) -join '|') ($left -join '|')
     }
     finally { Remove-Item -LiteralPath $root, $package -Recurse -Force }
 }

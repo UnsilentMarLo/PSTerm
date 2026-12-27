@@ -113,14 +113,14 @@ try {
         $data = New-Data 5000
         $d = [Duo]::XModem($data, $true, 7, 0, $false)
         Assert-True (-not $d.Send.Success) 'success reported on a hopeless line'
-        Assert-True ($d.Send.Error -match 'Too many errors|did not|stopped|cancelled') "error: $($d.Send.Error)"
+        Assert-True ($d.Send.Error -match 'Too many errors|did not|stopped|canceled') "error: $($d.Send.Error)"
         Assert-True (-not $d.Receive.Success) 'the receiver reported success on a line it could not read'
     }
-    Test-Case 'a cancelled send stops the receiver too' {
+    Test-Case 'a canceled send stops the receiver too' {
         $d = [Duo]::CancelledSend((New-Data 20000))
-        Assert-True (-not $d.Send.Success -and $d.Send.Error -eq 'Cancelled.') "send: $($d.Send.Error)"
+        Assert-True (-not $d.Send.Success -and $d.Send.Error -eq 'Canceled.') "send: $($d.Send.Error)"
         Assert-True (-not $d.Receive.Success) 'the receiver went on'
-        Assert-True ($d.Receive.Error -match 'cancelled') "receive: $($d.Receive.Error)"
+        Assert-True ($d.Receive.Error -match 'canceled') "receive: $($d.Receive.Error)"
     }
     Test-Case 'nobody answering is reported as that, after the start time' {
         $r = [Duo]::NobodyAnswers()

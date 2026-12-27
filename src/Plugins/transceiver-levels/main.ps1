@@ -31,7 +31,7 @@ foreach ($t in ConvertFrom-PSTermIosTransceiver $result.Lines) {
         elseif ($flag -eq '-' -or $flag -eq '+') { $notes += "$($pair[1]) warning ($flag)" }
     }
     if ($null -ne $t.RxPower -and $t.RxPower -lt $LowRxDbm) { $notes += "low light ($($t.RxPower) dBm)" }
-    if ($null -ne $t.Temperature -and $t.Temperature -gt $HighTempC) { $notes += "hot ($($t.Temperature) C)" }
+    if ($null -ne $t.Temperature -and $t.Temperature -gt $HighTempC) { $notes += "hot ($($t.Temperature) $([char]0x00B0)C)" }
 
     $status = $(if ($alarm) { 'ALARM' } elseif ($notes.Count) { 'WARNING' } elseif ($null -eq $t.RxPower -and $null -eq $t.TxPower) { 'no data' } else { 'OK' })
     if ($OnlyProblems -and $status -in @('OK', 'no data')) { continue }

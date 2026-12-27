@@ -400,7 +400,8 @@ namespace PSTerm
                     // A refused line changes what the lines after it would apply to (an "interface" that
                     // was not accepted leaves them in the interface before). The echo of a pasted line
                     // that itself holds a % is not taken for one.
-                    if (chunk.ToString().IndexOf('%') < 0 && RefusedLine.IsMatch(said))
+                    // While a banner is typed in, nothing the device prints refuses a command.
+                    if (!textEntry && IsRefusal(said, chunk.ToString()))
                     {
                         refused = true;
                         if (!last) { outcome = "Paste stopped after " + progress + " lines: the device refused a command. Check it, then paste the rest."; break; }
@@ -434,7 +435,54 @@ namespace PSTerm
             return outcome;
         }
 
-        private static readonly Regex RefusedLine = new Regex(@"% (Invalid input|Incomplete command|Ambiguous command|Invalid command)", RegexOptions.None, TimeSpan.FromSeconds(1));
+        // Cisco, Arista and (with its %) AOS-CX.
+        private static readonly Regex RefusedLine = new Regex(@"% (Invalid input|Incomplete command|Ambiguous command|Invalid command|Command incomplete|Unknown command)", RegexOptions.None, TimeSpan.FromSeconds(1));
+        // Other vendors. Each is matched as a whole line in a form that ordinary output does not have.
+        private static readonly Regex RefusedOther = new Regex(
+            @"^\s*(?:Error:\s*[A-Z][A-Za-z ]{2,40} found at '\^' position\.$" +        // Huawei VRP
+            @"|[Cc]ommand parse error before '" +                                      // FortiOS
+            @"|Command fail\. Return code -?\d+\s*$" +
+            @"|Unknown action \d+\s*$" +
+            @"|(?:bad command name|syntax error|expected [a-z ]{3,40})\b[^\r\n]{0,80}\(line \d+ column \d+\)\s*$" +   // MikroTik
+            @"|input does not match any value of \S" +
+            @"|failure: \S" +
+            @"|no such item\b" +
+            @"|Invalid input: \S)",                                                    // AOS-CX
+            RegexOptions.None, TimeSpan.FromSeconds(1));
+        // Junos says it under a line with a caret; without the caret the words are ordinary output.
+        private static readonly Regex CaretLine = new Regex(@"^\s*\^\s*$", RegexOptions.None, TimeSpan.FromSeconds(1));
+        private static readonly Regex RefusedUnderCaret = new Regex(
+            @"^\s*(?:syntax error(?:\.|, expecting [^\r\n]{1,80})|unknown command\.|missing argument\.?|'[^'\r\n]{1,80}' is ambiguous\.)\s*$",
+            RegexOptions.None, TimeSpan.FromSeconds(1));
+        private static readonly Regex Escapes = new Regex(@"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][A-Za-z0-9]|[=>78DEHM])", RegexOptions.None, TimeSpan.FromSeconds(1));
+
+        /// <summary>
+        /// True when what the device printed after some lines says that it did not accept one of
+        /// them (Cisco, Arista, Junos, MikroTik, Huawei, FortiOS and AOS-CX forms). Text that is
+        /// itself among the lines sent is their echo and does not count.
+        /// </summary>
+        public static bool IsRefusal(string said, string sent)
+        {
+            if (string.IsNullOrEmpty(said)) return false;
+            sent = sent ?? "";
+            try
+            {
+                string plain = Escapes.Replace(said, "");
+                if (sent.IndexOf('%') < 0 && RefusedLine.IsMatch(plain)) return true;
+                string above = "";
+                foreach (string line in plain.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string t = line.Trim();
+                    if (t.Length == 0) continue;
+                    bool hit = RefusedOther.IsMatch(line) || (CaretLine.IsMatch(above) && RefusedUnderCaret.IsMatch(line));
+                    if (hit && sent.IndexOf(t, StringComparison.OrdinalIgnoreCase) < 0) return true;
+                    above = line;
+                }
+                return false;
+            }
+            catch (RegexMatchTimeoutException) { return false; }
+        }
+
         private static readonly Regex TextEntryStart = new Regex(@"Enter TEXT message|End with the character|End with a blank line|quit.? on a line by itself", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         private static readonly Regex PlainAnswer = new Regex(@"^\s*(|y|yes|n|no|\d{1,5})\s*$", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
@@ -493,7 +541,10 @@ namespace PSTerm
             @"^(\[[^\]]*\]\s*)?[^\s]{0,80}\s?[>#$%]$" +                                  // Router#, sw(config-if)#, <HUAWEI>, [admin@tik] >, $
             @"|^[\w.\-]+@[\w.\-]+[ :].{0,120}[>#$%]$" +                                  // user@host ~ %, user@host:~/my dir$
             @"|^(PS )?[A-Za-z]:\\.*>$" +                                                 // cmd and PowerShell
-            @"|^\[(?!confirm\b|yes\b|no\b|y/n\b)~?[A-Za-z][\w.\-/]*\]$",                 // a Huawei system view
+            @"|^\[[^\]@\s]{1,64}@[^\]]{1,64}\] (/[^>]{0,100})?>$" +                      // MikroTik in a menu: [admin@tik] /ip address>
+            @"|^[\w.\-~]{1,64} \([\w.\-]{1,64}\) [#$]$" +                                // FortiGate in a sub-context: FGT (global) #
+            @"|^\([\w.\-]{1,64}\) ?(\([\w.\-/ ]{1,40}\) ?)?[>#]$" +                      // LANCOM LCOS SX: (Routing) (Config) #
+            @"|^(HRP_[MSA])?\[(?!confirm\b|yes\b|no\b|y/n\b|edit\b)[~*]?[A-Za-z][\w.\-/]*\]$",   // a Huawei system view
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         private static readonly Regex Ruler = new Regex(@"^[#*=\-]{2,}$|\d%$", RegexOptions.None, TimeSpan.FromSeconds(1));
         private static readonly Regex Asks = new Regex(@"[?:]$|(\[confirm\]|\(y/n\)|\[y/n\]|\[yes/no\]|\(yes/no(/\[fingerprint\])?\))$|\s\[[^\]]*\]$", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
@@ -627,13 +678,25 @@ namespace PSTerm
             return line != null && EndsLikePrompt(line);
         }
 
-        private static readonly Regex NetworkPrompt = new Regex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(\((config[^)]*|cfg[^)]*)\))?[#>]$", RegexOptions.None, TimeSpan.FromSeconds(1));
+        private static readonly Regex NetworkPrompt = new Regex(
+            @"^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,62}(\((config[^)]*|cfg[^)]*)\))?[#>]" +      // Cisco, Arista, AOS-CX
+            @"|[A-Za-z_][\w.\-]{0,31}@[A-Za-z0-9][\w.\-]{0,62}[>#]" +                       // Junos (and VyOS)
+            @"|\[[^\]@\s]{1,64}@[^\]]{1,64}\] (?:(?:/[^>]{0,100})?>|<SAFE>)" +              // MikroTik
+            @"|(?:HRP_[MSA])?<(?!(?i:br|p|b|i|a|li|ul|tr|td|div|span|html|head|body)>)[A-Za-z0-9][\w.\-]{0,62}>" +      // Huawei user view
+            @"|(?:HRP_[MSA])?\[(?!(?i:confirm|yes|no|y|n|ok|done|edit|failed)\])[~*]?[A-Za-z][\w.\-/]{0,80}\]" +        // Huawei system view
+            @"|\([A-Za-z0-9][\w.\-]{0,62}\) ?(?:\([\w.\-/ ]{1,40}\) ?)?[>#]" +             // LANCOM LCOS SX
+            @"|[A-Za-z0-9][\w.\-~]{0,62}(?: \([\w.\-]{1,64}\))? \#)$",                       // FortiGate
+            RegexOptions.None, TimeSpan.FromSeconds(1));
+        // LANCOM LCOS draws its prompt on two lines: "root@name:/path", then "> ". A lone ">" is also a shell
+        // waiting for the rest of a line, so it counts only under that upper line.
+        private static readonly Regex LancomHeader = new Regex(@"^(?:\[Test\])?[\w.\-+]*@[\w.\-+]{0,64}:/[^>#$\s]{0,200}$",
+            RegexOptions.None, TimeSpan.FromSeconds(1));
 
         /// <summary>
-        /// True when the cursor is on the prompt of a switch or router (a host name, an optional
-        /// (config) mode, then # or >). Such a device prints log messages of its own into
-        /// whatever is being typed, so a pasted block is better fed to it a line at a time.
-        /// A shell prompt (user@host:~$) does not look like this.
+        /// True when the cursor is on the prompt of a switch, router or firewall (the forms of
+        /// Cisco, Arista, AOS-CX, Junos, MikroTik, Huawei, FortiGate and LANCOM). Such a device prints log
+        /// messages of its own into whatever is being typed, so a pasted block is better fed to it
+        /// a line at a time. A shell prompt (user@host:~$) does not look like this.
         /// </summary>
         public bool LooksLikeNetworkDevice()
         {
@@ -648,7 +711,11 @@ namespace PSTerm
                     string line = screen.GetLineText(row).Trim();
                     if (line.Length == 0) continue;
                     if (IsMessageRow(screen, row, true)) continue;
-                    try { return NetworkPrompt.IsMatch(line); }
+                    try
+                    {
+                        if (line != ">") return NetworkPrompt.IsMatch(line);
+                        return row > 0 && LancomHeader.IsMatch(screen.GetLineText(row - 1).Trim());
+                    }
                     catch (RegexMatchTimeoutException) { return false; }
                 }
                 return false;

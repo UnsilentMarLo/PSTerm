@@ -1,6 +1,6 @@
 @{
     RootModule            = 'PSTerm.psm1'
-    ModuleVersion         = '2.10.0'
+    ModuleVersion         = '2.11.0'
     GUID                  = '6f0c4c1e-3b52-4f0a-9d57-8c1f3d2a7b64'
     Author                = 'PSTerm'
     Description           = 'The device engine of PSTerm, the PowerShell-native terminal for network engineers: log in to serial, Telnet and SSH devices, run commands, parse show output with TextFSM, apply configuration safely, back up and compare configurations. No window; the terminal itself is started with PSTerm.ps1.'
@@ -15,7 +15,7 @@
         'Compare-PSTermConfig', 'Format-PSTermConfigDiff', 'Test-PSTermCompliance'
         'New-PSTermProfile', 'Import-PSTermProfiles', 'Save-PSTermProfiles', 'Get-PSTermProfileById', 'Set-PSTermProfile', 'Remove-PSTermProfile'
         'ConvertFrom-PSTermQuickConnect', 'Get-PSTermProfileTarget', 'Set-PSTermCredential', 'Get-PSTermCredentialById'
-        'Import-PSTermSecureCrt', 'Import-PSTermMobaXterm', 'Get-PSTermNetBoxDevices', 'ConvertFrom-PSTermNetBoxDevices'
+        'Import-PSTermSecureCrt', 'Import-PSTermMobaXterm', 'Import-PSTermMRemoteNG', 'Get-PSTermNetBoxDevices', 'ConvertFrom-PSTermNetBoxDevices'
         'Import-PSTermSessions', 'Export-PSTermSessions', 'Merge-PSTermImportedSessions'
         'Get-PSTermTopology', 'Get-PSTermVersion', 'Get-PSTermSshVersion'
     )

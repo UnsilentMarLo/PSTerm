@@ -1,0 +1,13 @@
+{
+  "title": "Site handover report",
+  "description": "Model, software version, serial number, interfaces, neighbors and a copy of the configuration of every device, in one HTML file to hand over. Passwords and keys are masked. Look-only commands.",
+  "version": "1.0",
+  "driver": "any",
+  "timeoutSec": 600,
+  "finish": "report.ps1",
+  "parameters": {
+    "Site": { "label": "Name of the site", "tip": "The title of the report, and the folder it is kept in." },
+    "Folder": { "label": "Save in", "tip": "Empty uses PSTerm Site Reports in your Documents folder." },
+    "IncludeConfig": { "label": "Include the configuration", "tip": "A copy of each device's configuration, with passwords, secrets and keys that PSTerm recognizes replaced by <removed>. Check the report before you hand it on." }
+  }
+}

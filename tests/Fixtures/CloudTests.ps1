@@ -49,6 +49,31 @@ Test-Case 'LMC: new devices become SSH connections in project and site folders; 
     Assert-Equal 'X/Acme/No site/Access points' @($typed.profiles | Where-Object name -eq 'ap-c')[0].folder
 }
 
+Test-Case 'LMC: the LANCOM driver follows what the device runs, for new connections only' {
+    foreach ($case in @(
+            @{ Model = '1781VA'; Kind = 'ROUTER'; Firmware = '10.80.0100'; Want = 'lancom-lcos' }
+            @{ Model = 'LN-1700'; Kind = 'ACCESS_POINT'; Firmware = '10.42.0473'; Want = 'lancom-lcos' }
+            @{ Model = 'LANCOM LX-6400'; Kind = 'ACCESS_POINT'; Firmware = '6.14.0035'; Want = 'lancom-lcos-lx' }
+            @{ Model = 'LW-600'; Kind = 'ACCESS_POINT'; Firmware = ''; Want = 'lancom-lcos-lx' }
+            @{ Model = 'XS-5110F'; Kind = 'SWITCH'; Firmware = '5.30.0123'; Want = 'lancom-lcos-sx5' }
+            @{ Model = 'GS-3510XP'; Kind = 'SWITCH'; Firmware = '4.30.0500'; Want = 'lancom-lcos-sx4' }
+            @{ Model = 'GS-4530XP'; Kind = 'SWITCH'; Firmware = ''; Want = 'lancom-lcos-sx5' }
+            @{ Model = 'GS-2326P'; Kind = 'SWITCH'; Firmware = '3.34.0100'; Want = '' }
+            @{ Model = 'UF-260'; Kind = 'FIREWALL'; Firmware = '10.13.0'; Want = '' }
+            @{ Model = ''; Kind = ''; Firmware = ''; Want = '' })) {
+        Assert-Equal $case.Want (Get-PSTermLancomDriverName -Model $case.Model -Kind $case.Kind -Firmware $case.Firmware) "for $($case.Kind) $($case.Model) $($case.Firmware)"
+    }
+
+    $store = New-LmcStore
+    $devices = ConvertTo-LmcSample (New-LmcSampleDevice 'a' 'sw-a' '10.0.0.1'), (New-LmcSampleDevice 'r' 'rt-a' '10.0.0.2' -Kind 'ROUTER')
+    [void](Sync-PSTermCloudDevices -Store $store -Devices $devices -ProjectId 'p1' -ProjectName 'Acme')
+    $a = @($store.profiles | Where-Object name -eq 'sw-a')[0]
+    Assert-Equal 'lancom-lcos-sx5|lancom-lcos' "$($a.devicePreset)|$(@($store.profiles | Where-Object name -eq 'rt-a')[0].devicePreset)"
+    $a.devicePreset = 'cisco-ios'
+    [void](Sync-PSTermCloudDevices -Store $store -Devices $devices -ProjectId 'p1' -ProjectName 'Acme')
+    Assert-Equal 'cisco-ios' $a.devicePreset 'a device type chosen by the user was replaced'
+}
+
 Test-Case 'LMC: reading again follows the cloud, keeps what was changed here, and marks instead of deleting' {
     $store = New-LmcStore
     $first = ConvertTo-LmcSample (New-LmcSampleDevice 'a' 'sw-a' '10.0.0.1'), (New-LmcSampleDevice 'b' 'sw-b' '10.0.0.2'), (New-LmcSampleDevice 'c' 'sw-c' '10.0.0.3')
@@ -58,7 +83,7 @@ Test-Case 'LMC: reading again follows the cloud, keeps what was changed here, an
 
     # The user renames b, moves it and points it elsewhere; the connections survive a save and a load.
     $b = @($store.profiles | Where-Object name -eq 'sw-b')[0]
-    $b.name = 'my switch'; $b.folder = 'Favourites'; $b.ssh.host = 'switch-b.example'; $b.ssh.user = 'ops'
+    $b.name = 'my switch'; $b.folder = 'Favorites'; $b.ssh.host = 'switch-b.example'; $b.ssh.user = 'ops'
     $store = ($store | ConvertTo-Json -Depth 8) | ConvertFrom-Json
     $store.profiles = @($store.profiles | ForEach-Object { Merge-PSTermProfileDefaults -Profile $_ })
 
@@ -68,7 +93,7 @@ Test-Case 'LMC: reading again follows the cloud, keeps what was changed here, an
     $a = @($store.profiles | Where-Object { $_.cloud.id -eq 'a' })[0]
     Assert-Equal 'sw-a-core|10.0.0.11|LANCOM LMC/Acme/Hamburg' "$($a.name)|$($a.ssh.host)|$($a.folder)"
     $b = @($store.profiles | Where-Object { $_.cloud.id -eq 'b' })[0]
-    Assert-Equal 'my switch|switch-b.example|Favourites|ops' "$($b.name)|$($b.ssh.host)|$($b.folder)|$($b.ssh.user)"
+    Assert-Equal 'my switch|switch-b.example|Favorites|ops' "$($b.name)|$($b.ssh.host)|$($b.folder)|$($b.ssh.user)"
     $c = @($store.profiles | Where-Object { $_.cloud.id -eq 'c' })[0]
     Assert-True ([bool]$c.cloud.missing) 'the vanished device was not marked'
     Assert-True ((Get-PSTermCloudSummary -Profile $c) -match 'no longer listed') (Get-PSTermCloudSummary -Profile $c)

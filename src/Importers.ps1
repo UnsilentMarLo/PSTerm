@@ -1,9 +1,10 @@
-# Importers for the inventories people already have: SecureCRT sessions, a MobaXterm export and a NetBox server.
+# Importers for the inventories people already have: SecureCRT sessions, a MobaXterm export, an mRemoteNG
+# connection file and a NetBox server.
 #
 # These only read. What comes out is a list of connection profiles (not yet saved) and a list of what was
 # left out, for the message the user gets. Passwords are never read: SecureCRT keeps them encrypted with a
-# key PSTerm does not have, MobaXterm keeps them in its own store, and NetBox has none. A tool that
-# reads somebody's folder of sessions should not also copy their secrets.
+# key PSTerm does not have, MobaXterm keeps them in its own store, mRemoteNG's are passed over, and NetBox
+# has none. A tool that reads somebody's folder of sessions should not also copy their secrets.
 #
 # Needs Profiles.ps1 (New-PSTermProfile) and Store.ps1 (Join-PSTermFolderPath).
 
@@ -283,6 +284,103 @@ function Import-PSTermMobaXterm {
     $text = Read-PSTermMobaXtermText -Path $Path
     if ($text -notmatch '(?m)^\s*\[Bookmarks') { throw 'This is not a MobaXterm sessions export (no [Bookmarks] section).' }
     ConvertFrom-PSTermMobaXtermSessions -Lines @($text -split "`r?`n") -BaseFolder $BaseFolder
+}
+
+# =============================================================================
+# mRemoteNG
+# =============================================================================
+
+function Read-PSTermMRemoteNGXml {
+    # The top element of an XML file. No DTD and no external entities: the file may come from anywhere.
+    param([Parameter(Mandatory)][string]$Path)
+    $settings = New-Object System.Xml.XmlReaderSettings
+    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $document = New-Object System.Xml.XmlDocument
+    $document.XmlResolver = $null
+    $stream = [System.IO.File]::OpenRead((Get-Item -LiteralPath $Path).FullName)
+    try {
+        $reader = [System.Xml.XmlReader]::Create($stream, $settings)
+        try { $document.Load($reader) } finally { $reader.Close() }
+    }
+    finally { $stream.Dispose() }
+    , $document.DocumentElement    # the comma: PowerShell would otherwise hand back the element's children
+}
+
+function Get-PSTermMRemoteNGValue {
+    # A setting of one node. With InheritX="True" it is the folder's above, which may inherit it in turn
+    # (Inherit="True", from very old versions, is all settings at once). At the top a node keeps its own.
+    param([Parameter(Mandatory)]$Node, [Parameter(Mandatory)][string]$Name, [string]$Flag = "Inherit$Name")
+    while ($null -ne $Node.ParentNode -and $Node.ParentNode.get_LocalName() -eq 'Node' -and
+        ($Node.GetAttribute($Flag) -eq 'true' -or $Node.GetAttribute('Inherit') -eq 'true')) {
+        $Node = $Node.ParentNode
+    }
+    $Node.GetAttribute($Name).Trim()
+}
+
+function Import-PSTermMRemoteNG {
+    <#
+    .SYNOPSIS
+        Read an mRemoteNG connection file (confCons.xml, or an XML export) into connection profiles, keeping the
+        folders.
+    .DESCRIPTION
+        The file is XML: <Node Type="Container"> is a folder, <Node Type="Connection"> a connection. SSH (1 and 2)
+        and Telnet connections are read; RDP, VNC, HTTP and the other protocols are counted. Passwords are not
+        read, although the file holds them. A file saved with "Completely encrypt connection file" has no readable
+        nodes and is refused.
+    .OUTPUTS
+        Profiles, Left (what was not imported, as text lines) and Note (one more thing to tell the user, or '').
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string]$BaseFolder = 'mRemoteNG'
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "'$Path' does not exist." }
+    try { $root = Read-PSTermMRemoteNGXml -Path $Path }
+    catch { throw "This file could not be read as XML, so it is not an mRemoteNG connection file (or an old version saved it completely encrypted: export it again without that). $($_.Exception.GetBaseException().Message)" }
+    if ($root.get_LocalName() -ne 'Connections') { throw 'This is not an mRemoteNG connection file (confCons.xml): it has no <Connections> at the top.' }
+    if ($root.GetAttribute('FullFileEncryption') -eq 'true') {
+        throw 'This connection file is completely encrypted, so it cannot be read. In mRemoteNG, turn off "Completely encrypt connection file" (Tools > Options > Security), then save the connection file again or export it (File > Export to File, as XML) and import that file.'
+    }
+
+    $left = [ordered]@{}
+    $profiles = New-Object System.Collections.ArrayList
+    $ssh1 = 0
+    foreach ($node in $root.SelectNodes(".//*[local-name()='Node']")) {    # in the order of the file
+        if ($node.GetAttribute('Type') -eq 'Container') { continue }
+
+        $protocol = Get-PSTermMRemoteNGValue -Node $node -Name 'Protocol'
+        if ($protocol -notmatch '^(?i)(SSH1|SSH2|Telnet)$') {
+            Add-PSTermImportNote -Left $left -What $(if ($protocol) { "$protocol connections" } else { 'connections of an unknown protocol' })
+            continue
+        }
+        $hostName = $node.GetAttribute('Hostname').Trim()    # mRemoteNG has no inheritance for the address
+        if (-not $hostName) { Add-PSTermImportNote -Left $left -What 'connections with no host name'; continue }
+        $name = $node.GetAttribute('Name').Trim()
+        if (-not $name) { $name = $hostName }
+
+        $type = $(if ($protocol -eq 'Telnet') { 'Telnet' } else { 'SSH' })
+        $p = New-PSTermProfile -Name $name -Type $type
+        $section = $(if ($type -eq 'Telnet') { $p.telnet } else { $p.ssh })
+        $section.host = $hostName
+        $port = 0
+        if ([int]::TryParse((Get-PSTermMRemoteNGValue -Node $node -Name 'Port'), [ref]$port) -and $port -gt 0 -and $port -lt 65536) { $section.port = $port }
+        if ($type -eq 'SSH') { $p.ssh.user = Get-PSTermMRemoteNGValue -Node $node -Name 'Username' }
+        $p.notes = Get-PSTermMRemoteNGValue -Node $node -Name 'Descr' -Flag 'InheritDescription'
+
+        # A "/" in a folder's name would make two folders of it.
+        $segments = @()
+        for ($n = $node.ParentNode; $null -ne $n -and $n.get_LocalName() -eq 'Node'; $n = $n.ParentNode) {
+            $segments = @($n.GetAttribute('Name').Trim() -replace '[\\/]', '-') + $segments
+        }
+        $p.folder = Join-PSTermFolderPath -Segments @(@($BaseFolder) + $segments | Where-Object { $_ })
+        if ($protocol -eq 'SSH1') { $ssh1++ }
+        [void]$profiles.Add($p)
+    }
+
+    $note = $(if ($ssh1 -gt 0) { "$ssh1 connection$(if ($ssh1 -ne 1) { 's' }) used SSH version 1 in mRemoteNG. PSTerm connects with SSH version 2, so a device that only knows version 1 will refuse." } else { '' })
+    [pscustomobject]@{ Profiles = @($profiles); Left = @(Get-PSTermImportNoteText -Left $left); Note = $note }
 }
 
 # =============================================================================

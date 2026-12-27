@@ -84,11 +84,60 @@ function Get-PSTermSnippetPath {
 }
 
 function New-PSTermSampleSnippets {
-    @(
-        [pscustomobject]@{ id = [guid]::NewGuid().ToString('N'); name = 'Show interface status'; text = "terminal length 0`nshow interfaces status" }
-        [pscustomobject]@{ id = [guid]::NewGuid().ToString('N'); name = 'Day 0: name and management address'; text = "! A switch out of its box: a name and an address to reach it by.`nhostname {{hostname}}`ninterface Vlan1`n ip address {{address}} {{mask}}`n no shutdown`nexit`nip default-gateway {{gateway}}" }
-        [pscustomobject]@{ id = [guid]::NewGuid().ToString('N'); name = 'Label this connection'; text = "! {{name}} ({{host}})" }
+    $samples = @(
+        [pscustomobject]@{ id = ''; name = 'Show interface status'; text = "terminal length 0`nshow interfaces status" }
+        [pscustomobject]@{ id = ''; name = 'Day 0: name and management address'; text = "! A switch out of its box: a name and an address to reach it by.`nhostname {{hostname}}`ninterface Vlan1`n ip address {{address}} {{mask}}`n no shutdown`nexit`nip default-gateway {{gateway}}" }
+        [pscustomobject]@{ id = ''; name = 'Label this connection'; text = "! {{name}} ({{host}})" }
     )
+    # The same id each time they are asked for (and on a Mac): a button or a key can be put on an example
+    # before there is a snippets.json.
+    foreach ($sample in $samples) { $sample.id = Get-PSTermContentId -Text "$($sample.name)`n$($sample.text)`n1" }
+    $samples
+}
+
+function Get-PSTermPinnedSnippets {
+    <# The snippets that have a button on the bar, in the order of the buttons. -Pinned: the ids from the settings. #>
+    param([AllowEmptyCollection()][AllowNull()][object[]]$Snippet, [AllowEmptyCollection()][AllowNull()][object[]]$Pinned)
+
+    $taken = @{}
+    foreach ($id in @($Pinned)) {
+        if (-not $id -or $taken.ContainsKey([string]$id)) { continue }
+        $taken[[string]$id] = $true
+        $one = @($Snippet | Where-Object { $_ -and $_.id -eq $id }) | Select-Object -First 1
+        if ($one) { $one }
+    }
+}
+
+function Edit-PSTermSnippetPins {
+    <#
+    .SYNOPSIS
+        The ids of the buttons after pinning, unpinning or moving one. -Existing: the ids of the snippets there
+        are, so that a button moves past one whose snippet is not there (that one's pin is kept).
+    #>
+    param(
+        [AllowEmptyCollection()][AllowNull()][object[]]$Pinned,
+        [Parameter(Mandatory)][string]$Id,
+        [Parameter(Mandatory)][ValidateSet('Pin', 'Unpin', 'Left', 'Right')][string]$Action,
+        [AllowEmptyCollection()][AllowNull()][object[]]$Existing
+    )
+
+    $list = @($Pinned | Where-Object { $_ } | ForEach-Object { [string]$_ } | Select-Object -Unique)
+    switch ($Action) {
+        'Pin'   { if ($list -notcontains $Id) { $list += $Id } }
+        'Unpin' { $list = @($list | Where-Object { $_ -ne $Id }) }
+        default {
+            $shown = @($list | Where-Object { -not $Existing -or @($Existing) -contains $_ })
+            $at = [Array]::IndexOf([string[]]$shown, $Id)
+            $to = $at + $(if ($Action -eq 'Left') { -1 } else { 1 })
+            if ($at -ge 0 -and $to -ge 0 -and $to -lt $shown.Count) {
+                $a = [Array]::IndexOf([string[]]$list, $Id)
+                $b = [Array]::IndexOf([string[]]$list, [string]$shown[$to])
+                $list[$a] = [string]$shown[$to]
+                $list[$b] = $Id
+            }
+        }
+    }
+    $list
 }
 
 function Import-PSTermSnippets {

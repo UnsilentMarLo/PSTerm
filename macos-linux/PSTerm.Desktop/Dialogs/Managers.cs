@@ -105,15 +105,39 @@ internal static class Kit
         return list;
     }
 
-    /// <summary>The window's bottom row: Close at the right.</summary>
+    /// <summary>A name as the text of a button or checkbox: a single underscore would mark an access key and vanish.</summary>
+    public static string Access(string name) => name.Replace("_", "__");
+
+    /// <summary>What a drop-down or the status bar shows for a value as the connection file stores it.</summary>
+    public static string Shown(string value) => value switch
+    {
+        "Utf8" => "UTF-8", "Latin1" => "Latin-1", "Ascii" => "ASCII", "Oem" => "OEM code page",
+        "Vt220" => "VT220", "Xterm" => "xterm", "LinuxConsole" => "Linux console",
+        "One" => "1", "OnePointFive" => "1.5", "Two" => "2",
+        "XOnXOff" => "XON/XOFF", "RequestToSend" => "RTS/CTS", "RequestToSendXOnXOff" => "RTS/CTS + XON/XOFF",
+        "PlainText" => "Plain text",
+        _ => value,
+    };
+
+    /// <summary>A drop-down whose chosen text ends in an ellipsis where it does not fit, with the whole of it in
+    /// the tooltip under <paramref name="tip"/>.</summary>
+    public static void Trim(ComboBox box, string tip)
+    {
+        box.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<string>((v, _) => new TextBlock { Text = v ?? "", TextTrimming = TextTrimming.CharacterEllipsis }, false);
+        void Tip() => ToolTip.SetTip(box, box.SelectedItem is string chosen ? chosen + "\n\n" + tip : tip);
+        box.SelectionChanged += (_, _) => Tip();
+        Tip();
+    }
+
+    /// <summary>The window's bottom row, at the right: Close, then what else the window does.</summary>
     public static Control Footer(Window w, params Control[] extra)
     {
         var close = Button("Close");
         close.IsCancel = true;
         close.Click += (_, _) => w.Close();
         var p = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
-        foreach (var c in extra) p.Children.Add(c);
         p.Children.Add(close);
+        foreach (var c in extra) p.Children.Add(c);
         return p;
     }
 }
@@ -129,14 +153,17 @@ public sealed class CredentialManager : Window
 
     private readonly ProfileStore _store;
     private readonly Func<string?> _save;
-    private readonly ListBox _list = Kit.List("Saved credentials. Pick one to change it.");
-    private readonly TextBox _name = Kit.Text(null, "What the credential is for, for example \"Core switches\" or \"Lab enable\". It is the name you pick it by.");
+    private readonly ListBox _list = Kit.List("Saved credentials. Select one to change it.");
+    private readonly TextBox _name = Kit.Text(null, "What the credential is for, for example \"Core switches\" or \"Lab enable\". It is the name you select it by.");
     private readonly TextBox _user = Kit.Text(null, "The name to log in with. Leave empty for a password that is used on its own, such as an enable password.");
     private readonly TextBox _secret = Kit.Text(null, "Saved in " + SecretStore.PlaceName + " and never written to the connection file.");
     private readonly TextBlock _usage = Kit.Muted();
     private readonly TextBlock _problem = new() { TextWrapping = TextWrapping.Wrap };
     private string _id = "";
     private string _shownName = "", _shownUser = "";
+    /// <summary>The list is being moved by the window itself, not by the user.</summary>
+    private bool _moving;
+    private bool _leaving;
     /// <summary>The ids behind the names in the list box, in its order.</summary>
     private List<string> _listed = new();
 
@@ -152,7 +179,7 @@ public sealed class CredentialManager : Window
         var add = Kit.Button("New", "Clear the fields to enter a new credential.");
         var save2 = Kit.Button("Save", "Save this credential (add it, or update the selected one).");
         var delete = Kit.Button("Delete", "Delete the selected credential and its stored password.");
-        add.Click += (_, _) => Clear();
+        add.Click += async (_, _) => { if (await MayLeave()) Clear(); };
         save2.Click += async (_, _) => await SaveCurrent();
         delete.Click += async (_, _) => await DeleteCurrent();
 
@@ -173,9 +200,50 @@ public sealed class CredentialManager : Window
         body.Children.Add(right);
         Content = body;
 
-        _list.SelectionChanged += (_, _) => Load();
+        _list.SelectionChanged += async (_, _) => await Picked();
         Refresh();
         Opened += (_, _) => _name.Focus();
+        // Close, Esc and the title bar all come through here.
+        Closing += async (_, e) =>
+        {
+            if (_leaving || !Dirty) return;
+            e.Cancel = true;
+            if (!await MayLeave()) return;
+            _leaving = true;
+            Close();
+        };
+    }
+
+    /// <summary>Something was typed that has not been saved.</summary>
+    private bool Dirty => (_name.Text ?? "") != _shownName || (_user.Text ?? "") != _shownUser || (_secret.Text ?? "").Length > 0;
+
+    private async Task Picked()
+    {
+        if (_moving) return;
+        int index = _list.SelectedIndex;
+        if (index < 0 || index >= _listed.Count) return;
+        string picked = _listed[index];
+        if (!Dirty) { Load(); return; }
+        // The list goes back to what is being edited until it is settled what becomes of the changes.
+        _moving = true;
+        _list.SelectedIndex = _listed.IndexOf(_id);
+        _moving = false;
+        if (picked == _id || !await MayLeave()) return;
+        _list.SelectedIndex = _listed.IndexOf(picked);
+    }
+
+    /// <summary>True when nothing unsaved would be lost: there is none, it was saved, or it was given up.</summary>
+    private async Task<bool> MayLeave()
+    {
+        if (!Dirty) return true;
+        string name = (_name.Text ?? "").Trim();
+        int answer = await Ask.ShowWithDefault(this, "Unsaved changes", name.Length > 0 ? "Save the changes to '" + name + "'?" : "Save the new credential?", null, 2, "Cancel", "Discard", "Save");
+        if (answer == 2) return await SaveCurrent();
+        if (answer != 1) return false;
+        _name.Text = _shownName;
+        _user.Text = _shownUser;
+        _secret.Text = "";
+        return true;
     }
 
     private List<JsonObjectView> Items => _store.Credentials().Select(c => new JsonObjectView(c)).ToList();
@@ -228,24 +296,27 @@ public sealed class CredentialManager : Window
         _name.Focus();
     }
 
-    private async Task SaveCurrent()
+    private async Task<bool> SaveCurrent()
     {
         string name = (_name.Text ?? "").Trim();
         string user = (_user.Text ?? "").Trim();
-        if (name.Length == 0) { await Ask.Show(this, "Credentials", "Give the credential a name.", null, "OK"); return; }
+        if (name.Length == 0) { await Ask.Show(this, "Credentials", "Give the credential a name.", null, "OK"); return false; }
         // A box left as it was shown keeps what the credential has now: another computer may have changed it.
         if (_id.Length > 0 && Items.FirstOrDefault(i => i.Id == _id) is { } now)
         {
             if (name == _shownName) name = now.Name;
             if (user == _shownUser) user = now.User;
         }
-        if (Items.Any(i => i.Name == name && i.Id != _id)) { await Ask.Show(this, "Credentials", "There is already a credential called '" + name + "'.", null, "OK"); return; }
+        if (Items.Any(i => i.Name == name && i.Id != _id)) { await Ask.Show(this, "Credentials", "A credential called '" + name + "' already exists. Choose another name.", null, "OK"); return false; }
         var saved = _store.SetCredential(_id.Length > 0 ? _id : null, name, user, _secret.IsEnabled ? _secret.Text ?? "" : null, out string? problem);
         _id = Profile.Str(saved, "id");
         string? fileProblem = _save();
         _secret.Text = "";
+        _shownName = _name.Text ?? "";
+        _shownUser = _user.Text ?? "";
         Refresh(_id);
         _problem.Text = problem != null ? "The password could not be saved: " + problem : fileProblem ?? "";
+        return true;
     }
 
     private async Task DeleteCurrent()
@@ -288,7 +359,7 @@ public sealed class CredentialManager : Window
 public sealed class SnippetManager : Window
 {
     private List<Snippet> _items = Snippets.Load();
-    private readonly ListBox _list = Kit.List("Saved snippets. Pick one to change it.");
+    private readonly ListBox _list = Kit.List("Saved snippets. Select one to change it.");
     private readonly TextBox _name = Kit.Text(null, "What the snippet is for. It is the name shown in the Snippets menu.");
     private readonly TextBox _text = new()
     {
@@ -301,23 +372,37 @@ public sealed class SnippetManager : Window
         FontFamily = new FontFamily(Platform.MonoFont),
     };
     private string _id = "";
+    private readonly CheckBox _pin = new() { Content = "Show as a button on the snippet bar" };
+    /// <summary>The editor as it was filled or saved, to tell whether something was changed since.</summary>
+    private string _shownName = "", _shownText = "";
+    private bool _shownPin;
+    private bool _moving;
+    private bool _leaving;
+    private readonly Func<string, bool>? _isPinned;
+    private readonly Action<string, bool>? _setPinned;
 
     /// <summary>Raised after a save or delete.</summary>
     public event Action<string>? Changed;
 
-    public SnippetManager()
+    /// <summary>With <paramref name="setPinned"/> a snippet can be given a button on the snippet bar;
+    /// <paramref name="select"/> is the snippet to show first.</summary>
+    public SnippetManager(Func<string, bool>? isPinned = null, Action<string, bool>? setPinned = null, string select = "")
     {
-        Kit.Style(this, "Snippets", 780, 500);
-        ToolTip.SetTip(_text, "One command per line. A line starting with ! is a comment and is not sent. {{name}} marks a value that is asked for when the snippet is used; {{name}} and {{host}} are filled in from the connection. Lines starting with @ wait or type for you: @wait <pattern>, @timeout <seconds>, @sleep <seconds>, @secret <credential name>, @type <text>.");
+        _isPinned = isPinned;
+        _setPinned = setPinned;
+        ToolTip.SetTip(_pin, "A button under the terminals that sends this snippet. Takes effect with Save.");
+        Kit.Style(this, "Snippets", 780, 530);
+        ToolTip.SetTip(_text, "One command per line. A line starting with ! is a comment and is not sent. A value in double braces, such as {{vlan}}, is asked for when the snippet is used; {{name}} and {{host}} are filled in from the connection. Lines starting with @ wait or type for you: @wait <pattern>, @timeout <seconds>, @sleep <seconds>, @secret <credential name>, @type <text>.");
         var add = Kit.Button("New", "Clear the fields to enter a new snippet.");
         var save = Kit.Button("Save", "Save this snippet (add it, or update the selected one).");
         var delete = Kit.Button("Delete", "Delete the selected snippet.");
-        add.Click += (_, _) => Clear();
+        add.Click += async (_, _) => { if (await MayLeave()) Clear(); };
         save.Click += async (_, _) => await SaveCurrent();
         delete.Click += async (_, _) => await DeleteCurrent();
 
         var right = new StackPanel { Spacing = 8, Margin = new Thickness(14, 0, 0, 0) };
         right.Children.Add(Kit.Fields(86, ("Name", _name), ("Commands", _text)));
+        if (setPinned != null) right.Children.Add(_pin);
         right.Children.Add(Kit.Muted("{{variable}} is asked for when the snippet is used ({{name}} and {{host}} come from the connection). A line starting with ! is not sent. @wait <pattern>, @sleep <seconds> and @secret <credential> make it wait for the device or type a saved secret."));
         right.Children.Add(Kit.Row(add, save, delete));
 
@@ -330,15 +415,70 @@ public sealed class SnippetManager : Window
         body.Children.Add(right);
         Content = body;
 
-        _list.SelectionChanged += (_, _) =>
+        _list.SelectionChanged += async (_, _) => await Picked();
+        Refresh(select.Length > 0 ? select : null);
+        Closing += async (_, e) =>
         {
-            int i = _list.SelectedIndex;
-            if (i < 0 || i >= _items.Count) return;
-            _id = _items[i].Id;
-            _name.Text = _items[i].Name;
-            _text.Text = _items[i].Text;
+            if (_leaving || !Dirty) return;
+            e.Cancel = true;
+            if (!await MayLeave()) return;
+            _leaving = true;
+            Close();
         };
-        Refresh();
+    }
+
+    private string Typed => (_text.Text ?? "").Replace("\r\n", "\n");
+
+    /// <summary>Something was typed or switched that has not been saved.</summary>
+    private bool Dirty => (_name.Text ?? "") != _shownName || Typed != _shownText || (_setPinned != null && (_pin.IsChecked == true) != _shownPin);
+
+    /// <summary>What the editor holds now counts as saved.</summary>
+    private void Settle()
+    {
+        _shownName = _name.Text ?? "";
+        _shownText = Typed;
+        _shownPin = _pin.IsChecked == true;
+    }
+
+    private void Load(int i)
+    {
+        _id = _items[i].Id;
+        _name.Text = _items[i].Name;
+        _text.Text = _items[i].Text;
+        _pin.IsChecked = _isPinned?.Invoke(_id) == true;
+        Settle();
+    }
+
+    private async Task Picked()
+    {
+        if (_moving) return;
+        int i = _list.SelectedIndex;
+        if (i < 0 || i >= _items.Count) return;
+        string picked = _items[i].Id;
+        if (!Dirty) { Load(i); return; }
+        _moving = true;
+        _list.SelectedIndex = _items.FindIndex(s => s.Id == _id);
+        _moving = false;
+        if (picked == _id || !await MayLeave()) return;
+        _list.SelectedIndex = _items.FindIndex(s => s.Id == picked);
+    }
+
+    private async Task<bool> MayLeave()
+    {
+        if (!Dirty) return true;
+        string name = (_name.Text ?? "").Trim();
+        int answer = await Ask.ShowWithDefault(this, "Unsaved changes", name.Length > 0 ? "Save the changes to '" + name + "'?" : "Save the new snippet?", null, 2, "Cancel", "Discard", "Save");
+        if (answer == 2) return await SaveCurrent();
+        if (answer != 1) return false;
+        _name.Text = _shownName;
+        _text.Text = _shownText;
+        _pin.IsChecked = _shownPin;
+        return true;
+    }
+
+    private void Pin(string id, bool pin)
+    {
+        if (_setPinned != null && _isPinned?.Invoke(id) != pin) _setPinned(id, pin);
     }
 
     private void Refresh(string? select = null)
@@ -352,24 +492,32 @@ public sealed class SnippetManager : Window
         _list.SelectedIndex = -1;
         _id = "";
         _name.Text = _text.Text = "";
+        _pin.IsChecked = false;
+        Settle();
         _name.Focus();
     }
 
-    private async Task SaveCurrent()
+    private async Task<bool> SaveCurrent()
     {
         string name = (_name.Text ?? "").Trim();
-        if (name.Length == 0) { await Ask.Show(this, "Snippets", "Give the snippet a name.", null, "OK"); return; }
+        if (name.Length == 0) { await Ask.Show(this, "Snippets", "Give the snippet a name.", null, "OK"); return false; }
         string id = _id.Length > 0 ? _id : Guid.NewGuid().ToString("N");
         var entry = new Snippet { Id = id, Name = name, Text = (_text.Text ?? "").Replace("\r\n", "\n") };
         var items = _items.ToList();
         int at = items.FindIndex(s => s.Id == id);
         if (at >= 0) items[at] = entry; else items.Add(entry);
         try { items = Snippets.Save(items, _items); }
-        catch (Exception ex) { await Ask.Show(this, "Snippets", "The snippets could not be saved.", ex.Message, "OK"); return; }
+        catch (Exception ex) { await Ask.Show(this, "Snippets", "The snippets could not be saved.", ex.Message, "OK"); return false; }
         _items = items;
         _id = id;
+        bool pin = _pin.IsChecked == true;
+        Settle();
         Refresh(id);
+        Pin(id, pin);
+        _pin.IsChecked = pin;
+        _shownPin = pin;
         Changed?.Invoke("Saved snippet '" + name + "'.");
+        return true;
     }
 
     private async Task DeleteCurrent()
@@ -380,6 +528,7 @@ public sealed class SnippetManager : Window
         try { items = Snippets.Save(items, _items); }
         catch (Exception ex) { await Ask.Show(this, "Snippets", "The snippets could not be saved.", ex.Message, "OK"); return; }
         _items = items;
+        Pin(_id, false);
         Clear();
         Refresh();
         Changed?.Invoke("Deleted the snippet.");
@@ -391,6 +540,9 @@ public sealed class SnippetManager : Window
         Dictionary<string, string>? result = null;
         var w = new Window();
         Kit.Style(w, title, 520, 160 + 38 * names.Count);
+        // As high as what is in it: a set height would win over SizeToContent.
+        w.Height = double.NaN;
+        w.MinHeight = 0;
         w.SizeToContent = SizeToContent.Height;
         w.CanResize = false;
         var boxes = names.Select(n => (n, Kit.Text(null, "The value that replaces {{" + n + "}} in the snippet. One line."))).ToList();
@@ -426,7 +578,7 @@ public sealed class BroadcastWindow : Window
 {
     private readonly Func<IReadOnlyList<TerminalTab>> _tabs;
     private readonly StackPanel _checks = new() { Spacing = 2 };
-    private readonly TextBox _line = Kit.Text("A line to type into every ticked tab");
+    private readonly TextBox _line = Kit.Text("A line to type into every checked tab");
     private int _historyAt = -1;
     private readonly TextBlock _result = Kit.Muted();
     private readonly List<string> _history;
@@ -439,15 +591,20 @@ public sealed class BroadcastWindow : Window
     {
         _tabs = tabs;
         _history = history;
-        Kit.Style(this, "Send to several tabs", 640, 500);
-        ToolTip.SetTip(_line, "One line, typed into every ticked tab followed by Enter. Up and Down bring back earlier lines.");
+        Kit.Style(this, "Broadcast to several tabs", 640, 500);
+        // As high as what is in it: the tab list is as long as there are tabs.
+        Height = double.NaN;
+        MinHeight = 0;
+        SizeToContent = SizeToContent.Height;
+        CanResize = false;
+        ToolTip.SetTip(_line, "One line, typed into every checked tab followed by Enter. Up and Down bring back earlier lines.");
         _line.Height = ChromeTheme.RowHeight;
 
-        var all = Kit.Button("Tick all connected", "Tick every tab that is connected.", 150);
-        var none = Kit.Button("Tick none", "Untick every tab.", 110);
+        var all = Kit.Button("Check all connected", "Check every tab that is connected.", 150);
+        var none = Kit.Button("Uncheck all", "Uncheck every tab.", 110);
         all.Click += (_, _) => { foreach (var c in Boxes()) if (c.IsEnabled) c.IsChecked = true; };
         none.Click += (_, _) => { foreach (var c in Boxes()) c.IsChecked = false; };
-        var send = Kit.Button("Send", "Send the line to the ticked tabs (Enter).", 110);
+        var send = Kit.Button("Send", "Send the line to the checked tabs (Enter).", 110);
         send.Click += async (_, _) => await SendLine();
         _line.KeyDown += async (_, e) =>
         {
@@ -473,12 +630,13 @@ public sealed class BroadcastWindow : Window
             BorderBrush = new SolidColorBrush(ChromeTheme.Current.Border),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(8, 4),
-            Height = 200,
+            MinHeight = 64,
+            MaxHeight = 240,
             Child = new ScrollViewer { Content = _checks },
         };
 
         var top = new StackPanel { Spacing = 8 };
-        top.Children.Add(Kit.Muted("Tick the tabs that should receive the line. It is typed into each of them and run, exactly as written. A tab that is not connected, or is waiting for a password, is skipped."));
+        top.Children.Add(Kit.Muted("Check the tabs that should receive the line. It is typed into each of them and run, exactly as written. A tab that is not connected, or is waiting for a password, is skipped."));
         top.Children.Add(listBorder);
         top.Children.Add(Kit.Row(all, none));
         top.Children.Add(inputRow);
@@ -510,7 +668,7 @@ public sealed class BroadcastWindow : Window
             bool live = tab.IsLive;
             _checks.Children.Add(new CheckBox
             {
-                Content = tab.Title + (live ? "" : "   (not connected)"),
+                Content = Kit.Access(tab.Title) + (live ? "" : "   (not connected)"),
                 IsEnabled = live,
                 IsChecked = live && ticked.Contains(tab),
                 Tag = tab,
@@ -533,7 +691,7 @@ public sealed class BroadcastWindow : Window
         string problem = Broadcast.CheckLine(line);
         if (problem.Length > 0) { Show(problem, t.Warning); return; }
         var ticked = Boxes().Where(c => c.IsChecked == true).Select(c => (TerminalTab)c.Tag!).ToList();
-        if (ticked.Count == 0) { Show("Tick at least one tab first.", t.Warning); return; }
+        if (ticked.Count == 0) { Show("Check at least one tab first.", t.Warning); return; }
 
         var (send, skipped) = Broadcast.Plan(ticked, x => x.Title, x => x.IsLive, x => x.CursorLine());
         if (send.Count == 0) { Show(Broadcast.Result(0, skipped), t.Warning); return; }
@@ -544,7 +702,7 @@ public sealed class BroadcastWindow : Window
         if (!SkipConfirm && (warning.Length > 0 || _confirmed != key))
         {
             string names = string.Join(", ", send.Select(x => x.Title));
-            int answer = await Ask.Show(this, "Send to several tabs",
+            int answer = await Ask.Show(this, "Broadcast to several tabs",
                 "Type this into " + send.Count + " tab" + (send.Count != 1 ? "s" : "") + " and run it?\n\n  " + line + "\n\n" + names,
                 warning.Length > 0 ? warning : null, "Cancel", "Send");
             if (answer != 1) return;

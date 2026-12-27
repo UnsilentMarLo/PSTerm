@@ -251,6 +251,30 @@ function Get-PSTermCloudSummary {
     "LANCOM LMC: $($parts -join ', ') (read $when)"
 }
 
+function Get-PSTermLancomDriverName {
+    <#
+    .SYNOPSIS
+        The device driver for what LMC says a device is, or empty when that does not say which system it runs
+        (LCOS FX firewalls and LCOS SX 3.x switches have none).
+    #>
+    param([AllowEmptyString()][string]$Model = '', [AllowEmptyString()][string]$Kind = '', [AllowEmptyString()][string]$Firmware = '')
+
+    $name = $Model.Trim() -replace '^LANCOM\s+', ''
+    $major = $(if ($Firmware -match '^\s*(\d{1,2})\.\d') { [int]$Matches[1] } else { 0 })
+    switch ($Kind) {
+        'ROUTER' { return 'lancom-lcos' }
+        'ACCESS_POINT' {
+            if ($name -match '^(LX|LW|OW|OX)-') { return 'lancom-lcos-lx' }
+            if ($major -ge 9) { return 'lancom-lcos' }
+        }
+        'SWITCH' {
+            if ($major -eq 5 -or ($major -eq 0 -and $name -match '^(GS|XS)-(45|51|61)\d\d')) { return 'lancom-lcos-sx5' }
+            if ($major -eq 4 -or ($major -eq 0 -and $name -match '^(GS|XS)-3[567]\d\d')) { return 'lancom-lcos-sx4' }
+        }
+    }
+    ''
+}
+
 function Sync-PSTermCloudDevices {
     <#
     .SYNOPSIS
@@ -332,6 +356,8 @@ function Sync-PSTermCloudDevices {
         $p = New-PSTermProfile -Name $d.Name -Type 'SSH'
         $p.folder = $folder
         $p.ssh.host = $d.Address
+        # Only for a new connection: the device type of one already there is the user's to choose.
+        if ($Provider -eq 'lmc') { $p.devicePreset = Get-PSTermLancomDriverName -Model ([string]$d.Model) -Kind ([string]$d.Kind) -Firmware ([string]$d.Firmware) }
         $p.notes = (@($d.Model, $(if ($d.Serial) { "serial $($d.Serial)" }), $(if ($d.Mac) { "MAC $($d.Mac)" }), $d.Comment) | Where-Object { $_ }) -join ', '
         [void](Add-PSTermFolder -Store $Store -Path $folder)
         $p.name = Get-PSTermUniqueProfileName -Store $Store -Name $d.Name

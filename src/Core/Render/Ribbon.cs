@@ -616,8 +616,10 @@ namespace PSTerm.Render
                     g.DrawRectangle(pen, item.Bounds.Left, item.Bounds.Top, item.Bounds.Width - 1, item.Bounds.Height - 1);
             }
 
-            Color ink = item.Enabled ? _theme.Text : _theme.TextDisabled;
-            Color accent = item.Enabled ? _theme.Accent : _theme.TextDisabled;
+            bool filled = down || item.Checked;
+            Color ink = !item.Enabled ? _theme.TextDisabled : filled ? _theme.OnSelection : _theme.Text;
+            // In a contrast theme the fill is the accent, so the icon takes the text colour of the fill.
+            Color accent = !item.Enabled ? _theme.TextDisabled : filled && _theme.IsHighContrast ? _theme.OnSelection : _theme.Accent;
 
             Rectangle icon = new Rectangle(item.Bounds.Left, item.Bounds.Top + _vPad, item.Bounds.Width, _iconSize);
             IconFont.Draw(g, item.Glyph, item.Fallback, icon, accent, _iconSize * 0.82f);
@@ -727,6 +729,8 @@ namespace PSTerm.Render
             menu.ForeColor = _theme.Text;
             menu.Font = Font;
             menu.ShowImageMargin = false;
+            // A switch such as "Connections" needs room for its tick: without the margin it looks the same on and off.
+            menu.ShowCheckMargin = _items.Exists(delegate(RibbonItem i) { return i.Overflowed && (i.Toggle || i.Checked); });
 
             string group = null;
             foreach (RibbonItem item in _items)
@@ -736,7 +740,7 @@ namespace PSTerm.Render
                 group = item.Group;
 
                 RibbonItem target = item;
-                ToolStripMenuItem entry = new ToolStripMenuItem(item.Text + (item.DropDown ? "..." : ""));
+                ToolStripMenuItem entry = new ToolStripMenuItem(item.Text);
                 entry.Enabled = item.Enabled;
                 entry.Checked = item.Checked;
                 entry.Click += delegate { RaiseClicked(target, new Point(_more.Bounds.Left, _more.Bounds.Bottom)); };

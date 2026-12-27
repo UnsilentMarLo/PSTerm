@@ -22,7 +22,7 @@ function New-PSTermRolloutDialog {
     $form = $shell.Form
     $form.FormBorderStyle = 'Sizable'
     $form.MinimizeBox = $false; $form.MaximizeBox = $false
-    $form.MinimumSize = New-Object System.Drawing.Size([int](880 * $scale), [int](560 * $scale))
+    $form.MinimumSize = New-Object System.Drawing.Size([int](880 * $scale), [int](650 * $scale))
     $area = [System.Windows.Forms.Screen]::FromControl($State.Form).WorkingArea
     $form.ClientSize = New-Object System.Drawing.Size([Math]::Min($form.ClientSize.Width, [int]($area.Width * 0.88)), [Math]::Min($form.ClientSize.Height, [int]($area.Height * 0.84)))
     $tips = $shell.Tips
@@ -47,7 +47,7 @@ function New-PSTermRolloutDialog {
         $t.ScrollBars = 'Both'; $t.Font = $mono; $t.Dock = 'Top'
         $t.Height = [int]($mono.Height * $Rows) + [int](8 * $scale)
         # The scroll bars of a text box take the dark theme once the box has a window.
-        if ($theme.Mode -eq 'Dark') {
+        if ($theme.Mode -eq 'Dark' -and -not $theme.HighContrast) {
             $t.Add_HandleCreated({ param($s, $e) try { [PSTerm.Render.NativeTheme]::UseDarkScrollBars($s) } catch { } })
         }
         $t
@@ -83,10 +83,10 @@ function New-PSTermRolloutDialog {
     $enableBox = Add-PSTermField $grid1 'Enable with' (New-PSTermComboField -Items @('(none)')) $theme -Tip 'A saved credential holding the enable password.' -Tips $tips
     $atOnce = Add-PSTermField $grid1 'Devices at once' (New-PSTermTextField '5') $theme -Tip 'How many devices are changed at the same time, after the canary devices.' -Tips $tips
     $canaryBox = Add-PSTermField $grid1 'Canary devices' (New-PSTermTextField '1') $theme -Tip 'The first devices of the table go alone. The others are only touched when every canary device came out clean. 0 = no canary.' -Tips $tips
-    $minutesBox = Add-PSTermField $grid1 'Rollback after (min)' (New-PSTermTextField '5') $theme -Tip 'The device is told to reload in this many minutes before the first line. Every 20 lines of a device add a minute, so the timer outlasts the change itself. It is cancelled only when the change is confirmed good.' -Tips $tips
+    $minutesBox = Add-PSTermField $grid1 'Rollback after (min)' (New-PSTermTextField '5') $theme -Tip 'The device is told to reload in this many minutes before the first line. Every 20 lines of a device add a minute, so the timer outlasts the change itself. It is canceled only when the change is confirmed good.' -Tips $tips
     $safeCheck = New-PSTermCheckField -Text 'Rollback timer on each device' -Checked $true
     $verifyCheck = New-PSTermCheckField -Text 'Check by logging in again' -Checked $true
-    $saveCheck = New-PSTermCheckField -Text 'Save the configuration afterwards' -Checked $false
+    $saveCheck = New-PSTermCheckField -Text 'Save the configuration afterward' -Checked $false
     foreach ($c in @($safeCheck, $verifyCheck, $saveCheck)) {
         $r = $grid1.RowCount; $grid1.RowCount = $r + 1
         [void]$grid1.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
@@ -94,7 +94,7 @@ function New-PSTermRolloutDialog {
         $grid1.Controls.Add($c, 0, $r); $grid1.SetColumnSpan($c, 2)
     }
     $tips.SetTip($safeCheck, 'Before anything is changed the device is told to take the change back by itself unless it is confirmed: "reload in N" on a Cisco device, a commit with a timer on VyOS and Junos. A device with no such timer (NX-OS, EOS) needs this switched off. Turning it off is recorded in the audit log.')
-    $tips.SetTip($verifyCheck, 'After the change, open a second session to the device. Only if that works is the rollback timer cancelled.')
+    $tips.SetTip($verifyCheck, 'After the change, open a second session to the device. Only if that works is the rollback timer canceled.')
     $tips.SetTip($saveCheck, 'Write the configuration to the device (write memory) once the change is confirmed good.')
     $grid1.ResumeLayout($true)
 
@@ -122,7 +122,7 @@ function New-PSTermRolloutDialog {
     $status = New-Object System.Windows.Forms.Label
     $status.Dock = 'Fill'; $status.TextAlign = 'MiddleLeft'; $status.ForeColor = $theme.TextMuted; $status.Tag = 'muted'
     $status.Padding = New-Object System.Windows.Forms.Padding(2, 0, 0, [int](6 * $scale))
-    $status.Text = 'Write the template, paste the table of values, then Make plan.'
+    $status.Text = 'Write the template, paste the values, then Make plan.'
     $topBar.Controls.Add($status)
     $topBar.Controls.Add($viewHost)
 
@@ -169,6 +169,11 @@ function New-PSTermRolloutDialog {
 
     $shell.Body.Controls.Add($right)
     $shell.Body.Controls.Add($left)
+    # The keyboard goes as the window reads: left before right, top to bottom. Docked controls are added
+    # the other way round, so the order is said here.
+    $left.TabIndex = 0; $right.TabIndex = 1
+    $templateBox.TabIndex = 0; $valuesBox.TabIndex = 1; $loadRow.TabIndex = 2; $grid1.TabIndex = 3
+    $topBar.TabIndex = 0; $grid.TabIndex = 1; $actions.TabIndex = 2
 
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 250
@@ -217,7 +222,7 @@ function New-PSTermRolloutDialog {
         if ($name -notin @('Status', 'Problems', 'Warnings', 'State', 'Error')) { return }
         $v = [string]$e.Value
         if ($v -match '^(Failed|TimedOut|refused)$' -or ($name -in @('Problems', 'Error') -and $v)) { $e.CellStyle.ForeColor = $theme.Danger }
-        elseif ($v -match '^(Cancelled|Skipped|not sent)$' -or ($name -eq 'Warnings' -and $v)) { $e.CellStyle.ForeColor = $theme.Warning }
+        elseif ($v -match '^(Canceled|Skipped|not sent)$' -or ($name -eq 'Warnings' -and $v)) { $e.CellStyle.ForeColor = $theme.Warning }
         elseif ($v -match '^(OK|sent|present)$') { $e.CellStyle.ForeColor = $theme.Success }
     }.GetNewClosure())
 
@@ -269,9 +274,9 @@ function New-PSTermRolloutDialog {
         $warn = @($plan.Items | Where-Object { @($_.Warnings).Count -gt 0 }).Count
         if ($plan.CanBeApplied) {
             $total = @($plan.Items | ForEach-Object { @($_.Lines).Count } | Measure-Object -Sum).Sum
-            & $setStatus ("Plan: $total lines for $(@($plan.Items).Count) devices$(if ($warn) { ", $warn with a warning" }). Next: Dry run.") $(if ($warn) { 'Warning' } else { 'Info' })
+            & $setStatus ("Plan: $(Format-PSTermCount $total 'line') for $(Format-PSTermCount @($plan.Items).Count 'device')$(if ($warn) { ", $warn with a warning" }). Next: Dry run.") $(if ($warn) { 'Warning' } else { 'Info' })
         }
-        else { & $setStatus "The plan has $bad problem(s) (see the Plan view). Nothing can be run until they are fixed." 'Danger' }
+        else { & $setStatus "The plan has $(Format-PSTermCount $bad 'problem') (see the Plan view). Nothing can be run until $(if ($bad -eq 1) { 'it is' } else { 'they are' }) fixed." 'Danger' }
         & $refresh
         return $true
     }.GetNewClosure()
@@ -334,8 +339,8 @@ function New-PSTermRolloutDialog {
             $first = @($plan.Items | Select-Object -First $canary | ForEach-Object { $_.Target })
             $message = "This changes real devices.`r`n`r`n$total lines to $(@($plan.Items).Count) devices.`r`n" +
                 $(if ($canary -gt 0 -and $canary -lt @($plan.Items).Count) { "Canary first: $($first -join ', '). The others only follow if every canary device comes out clean.`r`n" } else { "No canary: every device is changed at once.`r`n" }) +
-                $(if ($safeCheck.Checked) { "Each device gets a rollback timer of $minutes minutes$(if ($verifyCheck.Checked) { ', cancelled only after a second login works' } else { ', cancelled without checking the way in (the second-login check is off)' }).`r`n" } else { "THE ROLLBACK TIMER IS OFF: a change that cuts you off stays.`r`n" }) +
-                $(if ($saveCheck.Checked) { "The configuration is saved afterwards.`r`n" } else { "The configuration is not saved; a reload undoes the change.`r`n" }) +
+                $(if ($safeCheck.Checked) { "Each device gets a rollback timer of $minutes minutes$(if ($verifyCheck.Checked) { ', canceled only after a second login works' } else { ', canceled without checking the way in (the second-login check is off)' }).`r`n" } else { "THE ROLLBACK TIMER IS OFF: a change that cuts you off stays.`r`n" }) +
+                $(if ($saveCheck.Checked) { "The configuration is saved afterward.`r`n" } else { "The configuration is not saved; a reload undoes the change.`r`n" }) +
                 $(if ($warned.Count -gt 0) { "`r`nWarnings:`r`n" + ($warned -join "`r`n") + "`r`n" } else { '' }) +
                 "`r`nEvery command is written to the audit log. Apply now?"
             $go = $false

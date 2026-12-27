@@ -67,7 +67,16 @@ namespace PSTerm.Backends
         }
     }
 
-    public sealed class SerialBackend : ITerminalBackend
+    /// <summary>A port that could not be opened. The message says why; what .NET said is in Cause.</summary>
+    public sealed class SerialOpenException : IOException
+    {
+        // Not an inner exception: whoever shows the base message of an exception is to get the plain one.
+        public readonly Exception Cause;
+
+        public SerialOpenException(string message, Exception cause) : base(message) { Cause = cause; }
+    }
+
+    public sealed class SerialBackend : ITerminalBackend, ILineSpeed
     {
         private readonly SerialSettings _settings;
         private SerialPort _port;
@@ -75,6 +84,7 @@ namespace PSTerm.Backends
         private volatile bool _closing;
         private int _closeRaised;
         private volatile bool _portOpen;
+        private int _lineErrors;
 
         public event EventHandler<DataReceivedEventArgs> DataReceived;
         public event EventHandler<BackendClosedEventArgs> Closed;
@@ -89,6 +99,9 @@ namespace PSTerm.Backends
         public bool IsConnected { get { return _portOpen && !_closing; } }
         public string Description { get { return _settings.Describe(); } }
         public SerialSettings Settings { get { return _settings; } }
+        public int BaudRate { get { return _settings.BaudRate; } }
+        /// <summary>Framing, parity and overrun errors the driver has reported.</summary>
+        public int LineErrors { get { return Volatile.Read(ref _lineErrors); } }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern uint QueryDosDevice(string deviceName, StringBuilder targetPath, uint maxChars);
@@ -152,34 +165,79 @@ namespace PSTerm.Backends
             _readerThread.Start();
         }
 
+        /// <summary>
+        /// Why a port could not be opened, in one plain sentence or two. The messages of .NET come in the
+        /// language of Windows and speak of files and paths; these say what to do about it.
+        /// </summary>
+        /// <param name="present">The ports Windows lists now, or null when that is not known.</param>
+        public static string DescribeOpenFailure(string portName, Exception error, string[] present)
+        {
+            string name = portName == null ? "" : portName.Trim();
+            if (name.Length == 0) return "No serial port is set for this connection.";
+
+            // The Windows error number, where the exception carries one (an HRESULT of the Win32 facility).
+            int code = 0;
+            if (error != null && ((uint)error.HResult & 0xFFFF0000u) == 0x80070000u) code = error.HResult & 0xFFFF;
+
+            if (error is UnauthorizedAccessException || code == 5)
+                return "Access to " + name + " was denied. Another program is probably using the port.";
+            if (code == 32 || code == 170) return name + " is in use by another program.";
+            if (error is ArgumentOutOfRangeException || code == 87)
+                return name + " does not accept these settings (speed, data bits, parity or stop bits).";
+            if (error is ArgumentException) return name + " is not the name of a serial port.";
+
+            bool listed = present == null ||
+                Array.Exists(present, delegate(string p) { return string.Equals(p, name, StringComparison.OrdinalIgnoreCase); });
+            if (!listed || error is FileNotFoundException || code == 2 || code == 3)
+                return "The port " + name + " does not exist on this computer.";
+
+            return name + " could not be opened. Check the adapter and its driver, then try again." +
+                   (code == 0 ? "" : " (Windows error " + code.ToString() + ")");
+        }
+
+        private SerialOpenException OpenFailure(Exception error)
+        {
+            return new SerialOpenException(DescribeOpenFailure(_settings.PortName, error, GetPortNames()), error);
+        }
+
         private void OpenPort()
         {
-            SerialPort port = new SerialPort(
-                _settings.PortName, _settings.BaudRate, _settings.Parity,
-                _settings.DataBits, _settings.StopBits);
-
-            port.Handshake = _settings.Handshake;
-            port.DtrEnable = _settings.DtrEnable;
-            port.RtsEnable = _settings.RtsEnable;
-
-            // A read timeout is what lets the reader thread notice _closing and a
-            // vanished adapter instead of blocking forever.
-            port.ReadTimeout = 250;
-            port.WriteTimeout = 2000;
-            port.ReadBufferSize = 16384;
-
-            // A port that was closed a moment ago can still be held by the driver ("access
-            // denied") while the last blocking read unwinds. Reconnecting right away is
-            // routine, so give it a couple of seconds before reporting the failure.
-            for (int attempt = 0; ; attempt++)
+            SerialPort port = null;
+            try
             {
-                if (_closing) { port.Dispose(); return; }
-                try { port.Open(); break; }
-                catch (UnauthorizedAccessException)
+                port = new SerialPort(
+                    _settings.PortName, _settings.BaudRate, _settings.Parity,
+                    _settings.DataBits, _settings.StopBits);
+
+                port.Handshake = _settings.Handshake;
+                port.DtrEnable = _settings.DtrEnable;
+                port.RtsEnable = _settings.RtsEnable;
+
+                // A read timeout is what lets the reader thread notice _closing and a
+                // vanished adapter instead of blocking forever.
+                port.ReadTimeout = 250;
+                port.WriteTimeout = 2000;
+                port.ReadBufferSize = 16384;
+                port.ErrorReceived += OnPortError;
+
+                // A port that was closed a moment ago can still be held by the driver ("access
+                // denied") while the last blocking read unwinds. Reconnecting right away is
+                // routine, so give it a couple of seconds before reporting the failure.
+                for (int attempt = 0; ; attempt++)
                 {
-                    if (attempt >= 20) { port.Dispose(); throw; }
-                    Thread.Sleep(100);
+                    if (_closing) { port.Dispose(); return; }
+                    try { port.Open(); break; }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (attempt >= 20) throw;
+                        Thread.Sleep(100);
+                    }
                 }
+            }
+            catch (Exception error)
+            {
+                if (port != null) port.Dispose();
+                throw OpenFailure(error);
             }
 
             // Disconnect may have run while the port was being opened: closing it now is the only way it is
@@ -194,6 +252,12 @@ namespace PSTerm.Backends
             _port = port;
             _portOpen = true;
             RaiseConnected("Connected to " + _settings.Describe());
+        }
+
+        private void OnPortError(object sender, SerialErrorReceivedEventArgs e)
+        {
+            // Not TXFull: that is about sending, not about what arrives.
+            if (e.EventType != SerialError.TXFull) Interlocked.Increment(ref _lineErrors);
         }
 
         private void ReadLoop()

@@ -121,12 +121,16 @@ namespace PSTerm.Automation
             {
                 string keygen = SiblingTool("ssh-keygen");
 
+                // With HostKeyAlias ssh keeps and looks up the key under that name, without a port.
+                string name = SshArguments.HostKeyAliasIn(options.ExtraOptions);
+                if (name.Length == 0) name = HostPattern(Host, Port);
+
                 // Already trusted: nothing to ask.
                 foreach (string file in _files)
                 {
                     if (keygen == null || !File.Exists(file)) continue;
                     string found;
-                    int code = RunTool(keygen, "-F " + Quote(HostPattern(Host, Port)) + " -f " + Quote(file), 8000, out found);
+                    int code = RunTool(keygen, "-F " + Quote(name) + " -f " + Quote(file), 8000, out found);
                     if (code == 0 && found.Trim().Length > 0) { _known = true; return; }
                 }
 

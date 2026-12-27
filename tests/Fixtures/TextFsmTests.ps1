@@ -69,7 +69,7 @@ foreach ($raw in (Get-ChildItem -LiteralPath $ntcDir -Filter '*.raw' | Sort-Obje
     $fx = [System.IO.Path]::GetFileNameWithoutExtension($raw.Name)
     Test-Case "textfsm: $fx gives the records that Python TextFSM gives" {
         $template = Join-Path $root "src\Templates\ntc\$fx.textfsm"
-        Assert-True (Test-Path -LiteralPath $template) 'the template is missing from src\Templates\ntc'
+        Assert-True (Test-PSTermTextFsmFile -Path $template) 'the template is missing from src\Templates\ntc'
         $text = [System.IO.File]::ReadAllText($raw.FullName, [System.Text.Encoding]::UTF8)
         $got = @(ConvertFrom-PSTermTextFsm -TemplatePath $template -Text $text -Lowercase)
         # Windows PowerShell 5.1 hands a JSON array on as one object, so it is not piped straight on.
@@ -101,16 +101,41 @@ Test-Case 'textfsm: the index finds the template for a command, also when it is 
 }
 Test-Case 'textfsm: every template of the collection can be read' {
     $folder = Get-PSTermTextFsmFolder
-    $files = @(Get-ChildItem -LiteralPath $folder -Filter '*.textfsm')
-    Assert-True ($files.Count -gt 900) "only $($files.Count) templates"
+    $packed = Get-PSTermTextFsmArchive -Folder $folder
+    $names = @($packed.Files.Keys | Where-Object { $_ -like '*.textfsm' })
+    Assert-True ($names.Count -gt 900) "only $($names.Count) templates"
     $bad = @()
-    foreach ($file in $files) {
-        try { [void](ConvertTo-PSTermTextFsmTemplate -Text ([System.IO.File]::ReadAllText($file.FullName))) } catch { $bad += "$($file.Name): $($_.Exception.Message)" }
+    foreach ($name in $names) {
+        try { [void](ConvertTo-PSTermTextFsmTemplate -Text $packed.Files[$name]) } catch { $bad += "$($name): $($_.Exception.Message)" }
     }
     Assert-True ($bad.Count -eq 0) ("$($bad.Count) templates cannot be read, first: " + ($bad | Select-Object -First 2) -join '; ')
     # and every line of the index names a template that is there
-    $missing = @(Get-PSTermTextFsmIndex -Folder $folder | Where-Object { @($_.Templates | Where-Object { -not (Test-Path -LiteralPath (Join-Path $folder $_)) }).Count -gt 0 })
+    $missing = @(Get-PSTermTextFsmIndex -Folder $folder | Where-Object { @($_.Templates | Where-Object { -not (Test-PSTermTextFsmFile -Path (Join-Path $folder $_)) }).Count -gt 0 })
     Assert-True ($missing.Count -eq 0) "index entries without a template: $(@($missing | ForEach-Object { $_.Templates -join '+' }) -join ', ')"
+}
+Test-Case 'textfsm: the templates are one file; a single file beside it comes first, and old single files are removed' {
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('pstt-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $folder = Join-Path $work 'src\Templates\ntc'
+        [void][System.IO.Directory]::CreateDirectory($folder)
+        $bundled = Get-PSTermTextFsmFolder
+        Assert-Equal 'LICENSE,NOTICE.txt,ntc.zip' ((@(Get-ChildItem -LiteralPath $bundled -Name) | Sort-Object) -join ',') 'what is shipped'
+        Copy-Item -LiteralPath (Join-Path $bundled 'ntc.zip') -Destination $folder
+        $template = Join-Path $folder 'cisco_ios_show_version.textfsm'
+        Assert-True (Test-PSTermTextFsmFile -Path $template) 'a packed template is not found'
+        Assert-True (-not (Test-PSTermTextFsmFile -Path (Join-Path $folder 'none.textfsm'))) 'a template was invented'
+        Assert-Equal 0 (Remove-PSTermLooseTemplates -Root $work) 'nothing to remove'
+
+        # As after an update: the single files of the version before are still there, and one of the user's own.
+        foreach ($name in 'index', 'cisco_ios_show_version.textfsm', 'my_own.textfsm') {
+            [System.IO.File]::WriteAllText((Join-Path $folder $name), "Value x (\S+)`n`nStart`n  ^`${x} -> Record`n")
+        }
+        Assert-Equal 'x' (Get-PSTermTextFsmTemplate -Path $template).Values[0].Name 'the single file is used first'
+        Assert-Equal 2 (Remove-PSTermLooseTemplates -Root $work)
+        Assert-Equal 'my_own.textfsm,ntc.zip' ((@(Get-ChildItem -LiteralPath $folder -Name) | Sort-Object) -join ',')
+        Assert-True (@((Get-PSTermTextFsmTemplate -Path $template).Values).Count -gt 5) 'the packed template is not used again'
+    }
+    finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Test-Case 'textfsm: the drivers say which platform of the collection they are' {
     foreach ($pair in @(@('cisco-ios', 'cisco_ios'), @('cisco-asa', 'cisco_asa'), @('cisco-nxos', 'cisco_nxos'), @('juniper-junos', 'juniper_junos'), @('arista-eos', 'arista_eos'))) {

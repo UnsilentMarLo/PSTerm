@@ -73,7 +73,7 @@ $ErrorActionPreference = 'Stop'
 $session = $null
 $rows = $null
 try {
-    if ($Ctx.Cancelled) { $Ctx.Status = 'Cancelled'; return }
+    if ($Ctx.Cancelled) { $Ctx.Status = 'Canceled'; return }
     $Ctx.StartTick = [long]([System.Diagnostics.Stopwatch]::GetTimestamp() / ([System.Diagnostics.Stopwatch]::Frequency / 1000.0))
     $Ctx.Status = 'Running'
 
@@ -440,7 +440,7 @@ function Update-PSTermRollout {
     if ($Rollout.Cancelled) { Complete-PSTermRollout -Rollout $Rollout; return $Rollout }
     if ($bad.Count -gt 0) {
         $names = (@($bad | Select-Object -First 3 | ForEach-Object { $_.Target }) -join ', ')
-        Complete-PSTermRollout -Rollout $Rollout -Halted "the canary ($names) did not come out clean, so the other devices were not touched"
+        Complete-PSTermRollout -Rollout $Rollout -Halted "the canary ($names) reported errors, so the other devices were not touched"
         return $Rollout
     }
 

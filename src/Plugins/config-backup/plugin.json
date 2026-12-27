@@ -5,7 +5,7 @@
   "driver": "any",
   "timeoutSec": 120,
   "parameters": {
-    "Folder": { "label": "Save in", "tip": "The folder for the backups; a sub-folder is made for every device. Empty uses PSTerm Backups in your Documents folder." },
+    "Folder": { "label": "Save in", "tip": "The folder for the backups; a subfolder is made for every device. Empty uses PSTerm Backups in your Documents folder." },
     "MaskSecrets": { "label": "Mask passwords and keys", "tip": "Replace passwords, secrets, SNMP communities and keys in the saved file with <removed>. A change of a masked secret then does not show as a change." }
   }
 }

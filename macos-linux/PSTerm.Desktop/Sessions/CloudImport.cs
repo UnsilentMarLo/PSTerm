@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using PSTerm.Desktop.Profiles;
 
@@ -99,6 +100,31 @@ public static class CloudImport
     };
 
     /// <summary>
+    /// The device type for what LMC says a device is, or "" when that does not say which system it runs
+    /// (Get-PSTermLancomDriverName).
+    /// </summary>
+    public static string LancomDeviceType(string? model, string? kind, string? firmware)
+    {
+        string name = Regex.Replace((model ?? "").Trim(), @"^LANCOM\s+", "", RegexOptions.IgnoreCase);
+        var version = Regex.Match(firmware ?? "", @"^\s*(\d{1,2})\.\d");
+        int major = version.Success ? int.Parse(version.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
+        bool Named(string pattern) => Regex.IsMatch(name, pattern, RegexOptions.IgnoreCase);
+        switch ((kind ?? "").ToUpperInvariant())
+        {
+            case "ROUTER": return "lancom-lcos";
+            case "ACCESS_POINT":
+                if (Named("^(LX|LW|OW|OX)-")) return "lancom-lcos-lx";
+                if (major >= 9) return "lancom-lcos";
+                break;
+            case "SWITCH":
+                if (major == 5 || (major == 0 && Named(@"^(GS|XS)-(45|51|61)\d\d"))) return "lancom-lcos-sx5";
+                if (major == 4 || (major == 0 && Named(@"^(GS|XS)-3[567]\d\d"))) return "lancom-lcos-sx4";
+                break;
+        }
+        return "";
+    }
+
+    /// <summary>
     /// Bring the connections of one cloud project up to date with its device list (Sync-PSTermCloudDevices).
     /// A new device becomes an SSH connection in a folder for the project and, by choice, its site or kind. A
     /// device already there is recognised by its cloud id: its address, name and folder follow the cloud unless
@@ -175,6 +201,8 @@ public static class CloudImport
             var n = Profile.Create(d.Name, "SSH");
             n.Folder = folder;
             n.Section("ssh")["host"] = d.Address;
+            // Only for a new connection: the device type of one already there is the user's to choose.
+            if (provider == "lmc") n.Node["devicePreset"] = LancomDeviceType(d.Model, d.Kind, d.Firmware);
             n.Node["notes"] = string.Join(", ", new[] { d.Model, d.Serial.Length > 0 ? "serial " + d.Serial : "", d.Mac.Length > 0 ? "MAC " + d.Mac : "", d.Comment }.Where(x => !string.IsNullOrEmpty(x)));
             store.AddFolder(folder);
             n.Name = SessionFiles.UniqueName(store, d.Name);

@@ -26,8 +26,8 @@
     touches session data lives in the compiled core under src\Core.
 
 .PARAMETER Connect
-    Open a session immediately, using the same syntax as the quick-connect bar:
-    "user@host", "host:2222", "telnet host", "COM3:115200" or a saved profile name.
+    Open a session immediately, using the same syntax as the Connect to box:
+    "user@host", "host:2222", "telnet host", "COM3:115200" or the name of a saved connection.
 
 .PARAMETER NoWindow
     Verify the installation and exit without showing the UI. Useful for a smoke
@@ -51,6 +51,33 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# A PC locked down with AppLocker or App Control runs PowerShell in a restricted language mode, in which PSTerm
+# cannot compile or load its own code. Said in words here: the window is hidden, so a failure would show nothing.
+# Only cmdlets that mode allows are used.
+if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+    $blocked = @(
+        "PSTerm could not start on this PC."
+        ""
+        "PowerShell runs in $($ExecutionContext.SessionState.LanguageMode) mode here, usually because your IT department"
+        "has set up AppLocker or App Control for Business. PSTerm has to compile and load its own code,"
+        "which this mode does not allow."
+        ""
+        "Ask your IT department to allow the PSTerm folder:"
+        "$PSScriptRoot"
+    )
+    if ($NoWindow) { $blocked; exit 1 }
+    $note = Join-Path $env:TEMP 'PSTerm-cannot-start.txt'
+    Set-Content -LiteralPath $note -Value $blocked
+    Start-Process -FilePath notepad.exe -ArgumentList ('"' + $note + '"')
+    exit 1
+}
+
+# Where the time of this start goes (see Write-PSTermStartLog). The first figure is what passed before this line:
+# starting PowerShell and reading this file.
+$startMarks = New-Object System.Collections.ArrayList
+$startClock = [System.Diagnostics.Stopwatch]::StartNew()
+try { [void]$startMarks.AddRange(@('PowerShell', ([datetime]::Now - [System.Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds)) } catch { }
 
 # -----------------------------------------------------------------------------
 # Locate the install folder
@@ -142,9 +169,10 @@ try {
     # Without this Windows renders at 96 DPI and stretches the bitmap, which is
     # what makes text look soft on a scaled display.
     $script:DpiAwareness = [PSTerm.Render.NativeTheme]::EnableDpiAwareness()
+    [void]$startMarks.AddRange(@('core', $startClock.Elapsed.TotalSeconds)); $startClock.Restart()
 }
 catch {
-    $message = "PSTerm could not start.`n`n$($_.Exception.Message)"
+    $message = "PSTerm could not start:`n`n$($_.Exception.Message)"
     try {
         [void][System.Windows.Forms.MessageBox]::Show($message, 'PSTerm',
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -175,6 +203,7 @@ catch {
 . (Join-Path $Root 'src\Highlights.ps1')
 . (Join-Path $Root 'src\PasteGuard.ps1')
 . (Join-Path $Root 'src\Snippets.ps1')
+. (Join-Path $Root 'src\Workspaces.ps1')
 . (Join-Path $Root 'src\SnippetScript.ps1')
 . (Join-Path $Root 'src\Reconnect.ps1')
 . (Join-Path $Root 'src\Broadcast.ps1')
@@ -189,12 +218,19 @@ catch {
 . (Join-Path $Root 'src\Ui\PluginDialog.ps1')
 . (Join-Path $Root 'src\Ui\RolloutDialog.ps1')
 . (Join-Path $Root 'src\Ui\TransferUi.ps1')
+. (Join-Path $Root 'src\Ui\TftpUi.ps1')
 . (Join-Path $Root 'src\Ui\SnippetRun.ps1')
+. (Join-Path $Root 'src\Ui\SnippetBar.ps1')
+. (Join-Path $Root 'src\Ui\Workspaces.ps1')
 . (Join-Path $Root 'src\Ui\SessionTree.ps1')
 . (Join-Path $Root 'src\Ui\PortsAndNames.ps1')
 . (Join-Path $Root 'src\Ui\Connections.ps1')
 . (Join-Path $Root 'src\Ui\Tabs.ps1')
 . (Join-Path $Root 'src\Ui\MainWindow.ps1')
+[void]$startMarks.AddRange(@('program files', $startClock.Elapsed.TotalSeconds)); $startClock.Restart()
+
+# What an update leaves behind: the single template files of older versions.
+[void](Remove-PSTermLooseTemplates -Root $Root)
 
 # -----------------------------------------------------------------------------
 # Environment report / smoke test
@@ -222,7 +258,9 @@ if ($NoWindow) {
     Write-Host "Serial ports    : $(if ($ports.Count) { $ports -join ', ' } else { 'none detected' })"
 
     $store = Import-PSTermProfiles -Root $Root
-    Write-Host "Saved profiles  : $(@($store.profiles).Count)"
+    Write-Host "Saved connections: $(@($store.profiles).Count)"
+    # An update starts this once after installing: the older backups go then.
+    Remove-PSTermOldUpdateBackups -Root $Root
     exit 0
 }
 
@@ -243,9 +281,15 @@ if ($profileFolder -ne (Join-Path $Root 'Profiles') -and -not (Test-Path -Litera
 try { $form = New-PSTermMainWindow -Root $Root }
 catch {
     # A connection list another program holds, say. Starting with an empty one would begin a new list in its place.
-    [void](Show-PSTermMessage -Theme (New-PSTermChromeTheme -Mode Dark) -Title 'PSTerm' -Level Warning -Message "PSTerm cannot start:`r`n`r`n$($_.Exception.Message)")
+    [void](Show-PSTermMessage -Theme (New-PSTermChromeTheme -Mode Dark) -Title 'PSTerm' -Level Warning -Message "PSTerm could not start:`r`n`r`n$($_.Exception.Message)")
     exit 1
 }
+
+[void]$startMarks.AddRange(@('window', $startClock.Elapsed.TotalSeconds)); $startClock.Restart()
+# The next handler runs once the window is on screen with its list filled.
+$form.Add_Shown({
+    [void]$startMarks.AddRange(@('list', $startClock.Elapsed.TotalSeconds)); $startClock.Restart()
+}.GetNewClosure())
 
 # An error in one handler should cost that action, not the window and every open
 # session with it. Record it where it can be found - there is no console to read it
@@ -268,7 +312,7 @@ $errorState = [pscustomobject]@{ LastDialog = [datetime]::MinValue }
         $errorState.LastDialog = [datetime]::Now
         try {
             [void][System.Windows.Forms.MessageBox]::Show(
-                "Something went wrong:`r`n`r`n$($e.Exception.Message)`r`n`r`nDetails were written to:`r`n$logPath",
+                "PSTerm ran into a problem and could not finish what it was doing.`r`n`r`n$($e.Exception.Message)`r`n`r`nDetails are in:`r`n$logPath",
                 'PSTerm', [System.Windows.Forms.MessageBoxButtons]::OK,
                 [System.Windows.Forms.MessageBoxIcon]::Warning)
         }
@@ -279,7 +323,7 @@ $errorState = [pscustomobject]@{ LastDialog = [datetime]::MinValue }
 # A profile folder shared with another PC: its master password is asked for once, before anything connects.
 $form.Add_Shown({ Request-PSTermUnlock -State $form.Tag }.GetNewClosure())
 
-# Last time's sessions, when Settings asks for them; after the unlock, so their saved logins can be read.
+# Last time's sessions, when Settings asks for them; after the unlock, so their saved passwords can be read.
 $form.Add_Shown({ Restore-PSTermLastSessions -State $form.Tag }.GetNewClosure())
 
 if ($Connect) {
@@ -293,7 +337,7 @@ if ($Connect) {
             New-PSTermSessionTab -State $state -Profile $profile | Out-Null
         }
         else {
-            Set-PSTermStatusMessage -State $state -Message "Could not interpret '$Connect'." -Level Warning
+            Set-PSTermStatusMessage -State $state -Message "Could not read '$Connect' after -Connect. Use user@host, host:port or COM3." -Level Warning
         }
     }.GetNewClosure())
 }
@@ -329,8 +373,11 @@ public static extern int GetConsoleProcessList(int[] processList, int count);
 # PSTerm.lnk beside this script starts PSTerm by double-click, also where cmd is disabled; and the daily look
 # for a newer version. Both after the window is up, so neither delays it.
 $form.Add_Shown({
+    [void]$startMarks.AddRange(@('unlock and reopen', $startClock.Elapsed.TotalSeconds)); $startClock.Restart()
     Update-PSTermFolderShortcut -Root $Root
     Start-PSTermUpdateCheck -State $form.Tag
+    [void]$startMarks.AddRange(@('shortcut', $startClock.Elapsed.TotalSeconds))
+    Write-PSTermStartLog -Marks $startMarks.ToArray() -Root $Root
     # The first start for this Windows user: offer shortcuts, since a .ps1 cannot be started by double-click.
     if (Test-PSTermShortcutOffer -Root $Root) { Show-PSTermShortcutDialog -State $form.Tag -FirstStart }
 }.GetNewClosure())

@@ -33,6 +33,7 @@ $suites = @(
     @{ Name = 'Plugins';     Path = Join-Path $PSScriptRoot 'Run-PluginTests.ps1' }
     @{ Name = 'Rollout';     Path = Join-Path $PSScriptRoot 'Run-RolloutTests.ps1' }
     @{ Name = 'Transfer';    Path = Join-Path $PSScriptRoot 'Run-TransferTests.ps1' }
+    @{ Name = 'Tftp';        Path = Join-Path $PSScriptRoot 'Run-TftpTests.ps1' }
     # Builds the windows at several display scalings; needs a desktop.
     @{ Name = 'Display';     Path = Join-Path $PSScriptRoot 'Run-DpiTests.ps1' }
     # Builds and drives the real window, so it needs a desktop and an STA thread.

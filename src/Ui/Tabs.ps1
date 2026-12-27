@@ -44,6 +44,16 @@ function Update-PSTermTabActivity {
     }
 }
 
+function Get-PSTermListedTabs {
+    <# The tabs that are kept as sessions (those with a connection), in tab order. #>
+    param([Parameter(Mandatory)]$State)
+
+    foreach ($item in @($State.TabStrip.Items)) {
+        $tab = @($State.Tabs | Where-Object { $_.Item -eq $item }) | Select-Object -First 1
+        if ($tab -and $tab.Profile) { $tab }
+    }
+}
+
 function Get-PSTermOpenSessionList {
     <#
     .SYNOPSIS
@@ -52,9 +62,8 @@ function Get-PSTermOpenSessionList {
     #>
     param([Parameter(Mandatory)]$State)
 
-    foreach ($item in @($State.TabStrip.Items)) {
-        $tab = @($State.Tabs | Where-Object { $_.Item -eq $item }) | Select-Object -First 1
-        if (-not $tab -or -not $tab.Profile) { continue }
+    foreach ($tab in @(Get-PSTermListedTabs -State $State)) {
+        $item = $tab.Item
         $id = [string]$tab.Profile.id
         if ($id -and (Get-PSTermProfileById -Store $State.Store -Id $id)) { $entry = [pscustomobject]@{ id = $id } }
         else {
@@ -74,29 +83,43 @@ function Get-PSTermOpenSessionList {
     }
 }
 
-function Restore-PSTermLastSessions {
-    <# Open the sessions that were open when PSTerm was last closed, if Settings asks for that. #>
-    param([Parameter(Mandatory)]$State)
+function Open-PSTermSessionEntries {
+    <#
+    .SYNOPSIS
+        Open kept sessions (the form of Get-PSTermOpenSessionList), with their tab groups, after the tabs
+        that are open. For the reopening at start, and for workspaces.
+    .OUTPUTS
+        Tabs (one per entry, $null where none was opened), Opened, Missing (the names of saved connections
+        that no longer exist), Failed, and Why (the last error).
+    #>
+    param([Parameter(Mandatory)]$State, [AllowEmptyCollection()][AllowNull()][object[]]$Entry)
 
-    $settings = Import-PSTermSettings -Root $State.Root
-    if (-not $settings.reopenSessions) { return }
+    $all = @($Entry)
+    $tabs = New-Object object[] $all.Count
+    $missing = New-Object System.Collections.Generic.List[string]
     $opened = 0
     $failed = 0
     $why = ''
     $groups = [ordered]@{}
-    foreach ($entry in @($settings.lastSessions)) {
-        if (-not $entry) { continue }
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        $one = $all[$i]
+        if (-not $one) { continue }
         try {
             $profile = $null
-            if ($entry.PSObject.Properties['id'] -and $entry.id) { $profile = Get-PSTermProfileById -Store $State.Store -Id ([string]$entry.id) }
-            elseif ($entry.PSObject.Properties['profileJson'] -and $entry.profileJson) { $profile = Merge-PSTermProfileDefaults -Profile ([string]$entry.profileJson | ConvertFrom-Json) }
+            $saved = [bool]($one.PSObject.Properties['id'] -and $one.id)
+            if ($saved) {
+                $profile = Get-PSTermProfileById -Store $State.Store -Id ([string]$one.id)
+                if (-not $profile) { $missing.Add($(if ($one.PSObject.Properties['name'] -and $one.name) { [string]$one.name } else { 'a deleted connection' })) }
+            }
+            elseif ($one.PSObject.Properties['profileJson'] -and $one.profileJson) { $profile = Merge-PSTermProfileDefaults -Profile ([string]$one.profileJson | ConvertFrom-Json) }
             if ($profile) {
-                [void](New-PSTermSessionTab -State $State -Profile $profile -Temporary:(-not ($entry.PSObject.Properties['id'] -and $entry.id)))
+                [void](New-PSTermSessionTab -State $State -Profile $profile -Temporary:(-not $saved))
+                $tabs[$i] = $State.Tabs[$State.Tabs.Count - 1]
                 $opened++
-                if ($entry.PSObject.Properties['groupKey'] -and $entry.groupKey) {
-                    $key = [string]$entry.groupKey
-                    if (-not $groups.Contains($key)) { $groups[$key] = [pscustomobject]@{ Entry = $entry; Items = (New-Object System.Collections.Generic.List[object]) } }
-                    $groups[$key].Items.Add($State.Tabs[$State.Tabs.Count - 1].Item)
+                if ($one.PSObject.Properties['groupKey'] -and $one.groupKey) {
+                    $key = [string]$one.groupKey
+                    if (-not $groups.Contains($key)) { $groups[$key] = [pscustomobject]@{ Entry = $one; Items = (New-Object System.Collections.Generic.List[object]) } }
+                    $groups[$key].Items.Add($tabs[$i].Item)
                 }
             }
         }
@@ -104,14 +127,27 @@ function Restore-PSTermLastSessions {
     }
     foreach ($key in $groups.Keys) {
         try {
-            $one = $groups[$key]
+            $group = $groups[$key]
             $colour = $null
-            try { $colour = [System.Drawing.ColorTranslator]::FromHtml([string]$one.Entry.groupColour) } catch { }
-            $made = New-PSTermTabGroup -State $State -Items $one.Items.ToArray() -Title ([string]$one.Entry.group) -Colour $colour
-            if ($made -and $one.Entry.PSObject.Properties['groupCollapsed'] -and [bool]$one.Entry.groupCollapsed) { $State.TabStrip.SetCollapsed($made, $true) }
+            try { $colour = [System.Drawing.ColorTranslator]::FromHtml([string]$group.Entry.groupColour) } catch { }
+            $made = New-PSTermTabGroup -State $State -Items $group.Items.ToArray() -Title ([string]$group.Entry.group) -Colour $colour
+            if ($made -and $group.Entry.PSObject.Properties['groupCollapsed'] -and [bool]$group.Entry.groupCollapsed) { $State.TabStrip.SetCollapsed($made, $true) }
         }
         catch { }
     }
+    [pscustomobject]@{ Tabs = $tabs; Opened = $opened; Missing = @($missing); Failed = $failed; Why = $why }
+}
+
+function Restore-PSTermLastSessions {
+    <# Open the sessions that were open when PSTerm was last closed, if Settings asks for that. #>
+    param([Parameter(Mandatory)]$State)
+
+    $settings = Import-PSTermSettings -Root $State.Root
+    if (-not $settings.reopenSessions) { return }
+    $result = Open-PSTermSessionEntries -State $State -Entry @($settings.lastSessions)
+    $failed = $result.Failed
+    $why = $result.Why
+    $opened = $result.Opened
     if ($failed) { Set-PSTermStatusMessage -State $State -Message "$failed session$(if ($failed -ne 1) { 's' }) from last time could not be opened again: $why" -Level Warning; return }
     if ($opened) {
         $State.TabStrip.SelectedIndex = 0
@@ -127,6 +163,7 @@ function Set-PSTermMouseOptions {
     $Terminal.CopyOnSelect = [bool]$Settings.copyOnSelect
     $Terminal.KeepReadable = (-not $Settings.PSObject.Properties['keepReadable']) -or [bool]$Settings.keepReadable
     $Terminal.ShowLineTimes = [bool]$Settings.showLineTimes
+    $Terminal.AnnounceOutput = [bool]($Settings.PSObject.Properties['announceOutput'] -and $Settings.announceOutput)
     $action = [PSTerm.Render.RightClickAction]::CopyOrPaste
     if (-not [Enum]::TryParse([string]$Settings.rightClick, $true, [ref]$action)) { $action = [PSTerm.Render.RightClickAction]::CopyOrPaste }
     $Terminal.RightClick = $action
@@ -437,9 +474,7 @@ function Add-PSTermSerialSubmenu {
     if (-not $backend) { return }
 
     $parent = $Menu.Items.Add('Serial line')
-    $parent.DropDown.Renderer = $Menu.Renderer
-    $parent.DropDown.BackColor = $State.Theme.Surface
-    $parent.DropDown.ForeColor = $State.Theme.Text
+    Set-PSTermSubMenu -Menu $Menu -Item $parent -Theme $State.Theme
     foreach ($rate in 9600, 19200, 38400, 57600, 115200) {
         $r = $rate
         $entry = $parent.DropDownItems.Add("$r baud")
@@ -448,6 +483,9 @@ function Add-PSTermSerialSubmenu {
     }
     $other = $parent.DropDownItems.Add('Other speed...')
     $other.Add_Click({ Read-PSTermSerialSpeed -State $State -Tab $Tab }.GetNewClosure())
+    $detect = $parent.DropDownItems.Add('Detect speed')
+    $detect.ToolTipText = 'For garbled text: sends Enter at each common speed and keeps the one that answers in readable text. If none does, the speed stays as it is. Not while the device waits for a yes: Enter accepts it.'
+    $detect.Add_Click({ Start-PSTermBaudDetection -State $State -Tab $Tab }.GetNewClosure())
     [void]$parent.DropDownItems.Add('-')
     $dtr = $parent.DropDownItems.Add('DTR')
     $dtr.Checked = [bool]$backend.Settings.DtrEnable
@@ -459,6 +497,119 @@ function Add-PSTermSerialSubmenu {
     [void]$parent.DropDownItems.Add('-')
     $break = $parent.DropDownItems.Add('Send break')
     $break.Add_Click({ $backend.SendBreakAsync(300); Set-PSTermStatusMessage -State $State -Message 'Break sent.' }.GetNewClosure())
+}
+
+function Start-PSTermBaudDetection {
+    <#
+    .SYNOPSIS
+        "Detect speed": try the common speeds on the tab's serial line and keep the one that answers in text.
+    .DESCRIPTION
+        The work is done in the core on a thread of its own (BaudDetector.cs). Meanwhile what the line
+        brings reaches neither the screen nor the log, and typing is ignored.
+    .PARAMETER NoDialog
+        For the tests: return the running job without showing the progress window.
+    #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [switch]$NoDialog)
+    $backend = Get-PSTermSerialBackend -Tab $Tab
+    if (-not $backend) { return }
+    try { $job = [PSTerm.Automation.BaudDetectionJob]::Start($Tab.Session) }
+    catch {
+        Set-PSTermStatusMessage -State $State -Message $_.Exception.GetBaseException().Message -Level Warning
+        return
+    }
+    if ($NoDialog) { return $job }
+    $port = [string]$backend.Settings.PortName
+    Show-PSTermBaudProgress -State $State -Job $job -Port $port
+    Complete-PSTermBaudDetection -State $State -Tab $Tab -Result $job.Result -Port $port
+}
+
+function Show-PSTermBaudProgress {
+    <# The speed being tried, with Cancel. Closes itself when the detection has ended. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Job, [Parameter(Mandatory)][string]$Port)
+
+    $theme = $State.Theme
+    $shell = New-PSTermDialogShell -State $State -Title 'Detect speed' -Width 460 -Height 170 -OkText 'Close' -CancelText 'Cancel'
+    $form = $shell.Form; $scale = $shell.Scale
+    $shell.Ok.Visible = $false
+    $shell.Tips.SetTip($shell.Cancel, 'Stop, and put the speed back as it was.')
+
+    $title = New-Object System.Windows.Forms.Label
+    $title.Dock = 'Top'; $title.Height = [int]($form.Font.Height * 1.8); $title.AutoEllipsis = $true
+    $title.Text = "Sending Enter on $Port at each common speed"
+    $line = New-Object System.Windows.Forms.Label
+    $line.Dock = 'Top'; $line.Height = [int]($form.Font.Height * 1.8); $line.ForeColor = $theme.TextMuted; $line.Tag = 'muted'
+    $line.Text = 'Starting...'
+    $track = New-Object System.Windows.Forms.Panel
+    $track.Dock = 'Top'; $track.Height = [int](12 * $scale); $track.BackColor = $theme.Field; $track.Tag = 'progress-track'
+    $fill = New-Object System.Windows.Forms.Panel
+    $fill.Dock = 'Left'; $fill.Width = 0; $fill.BackColor = $theme.Accent; $fill.Tag = 'progress-fill'
+    $track.Controls.Add($fill)
+    $gap = New-Object System.Windows.Forms.Panel; $gap.Dock = 'Top'; $gap.Height = [int](10 * $scale)
+    $above = New-Object System.Windows.Forms.Panel; $above.Dock = 'Top'; $above.Height = [int](10 * $scale)
+    $shell.Body.Controls.Add($line)
+    $shell.Body.Controls.Add($gap)
+    $shell.Body.Controls.Add($track)
+    $shell.Body.Controls.Add($above)
+    $shell.Body.Controls.Add($title)
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 100
+    $timer.Add_Tick({
+        if ($Job.Done) { $timer.Stop(); $form.DialogResult = 'OK'; $form.Close(); return }
+        if ($Job.Cancelled) { $line.Text = 'Canceling...'; return }
+        if ($Job.Step -gt 0) {
+            $line.Text = "Trying $($Job.CurrentRate) baud ($($Job.Step) of $($Job.Steps))..."
+            $fill.Width = [int]($track.ClientSize.Width * $Job.Step / [double]$Job.Steps)
+        }
+    }.GetNewClosure())
+
+    $shell.Cancel.DialogResult = 'None'
+    $shell.Cancel.Add_Click({ $Job.Cancel() }.GetNewClosure())
+    $form.Add_FormClosing({
+        param($s, $e)
+        # The line is given back before the window goes.
+        if (-not $Job.Done) { $Job.Cancel(); $e.Cancel = $true }
+    }.GetNewClosure())
+    $timer.Start()
+    try { [void](Show-PSTermDialogShell -Shell $shell -State $State) }
+    finally { $timer.Dispose() }
+}
+
+function Complete-PSTermBaudDetection {
+    <# Say how the detection ended, and offer to save a speed that differs from the saved connection's. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, $Result, [Parameter(Mandatory)][string]$Port)
+
+    if (-not $Result) { return }
+    Update-PSTermStatus -State $State
+    if (-not $Result.Found) {
+        if ($Result.Cancelled) { Set-PSTermStatusMessage -State $State -Message "Speed detection canceled; $Port is back at $($Result.OldRate) baud." }
+        elseif ($Result.Error) { Set-PSTermStatusMessage -State $State -Message "Speed detection stopped: $($Result.Error) $Port stays at $($Result.OldRate) baud." -Level Warning }
+        else {
+            Set-PSTermStatusMessage -State $State -Message "No speed gave a readable answer; $Port is back at $($Result.OldRate) baud." -Level Warning
+            [void](Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Detect speed' -Level Warning `
+                -Message "No speed gave a readable answer, so $Port is back at $($Result.OldRate) baud.`r`n`r`nCheck that the device is on, that the cable is in its console port, and that the data bits, parity and stop bits fit.")
+        }
+        return
+    }
+
+    $rate = [int]$Result.Rate
+    $Tab.BaudRate = $rate
+    $found = "$Port answers at $rate baud. Press Enter for a fresh prompt."
+    Set-PSTermStatusMessage -State $State -Message $found
+
+    if ($Tab.Temp) { return }
+    $stored = Get-PSTermProfileById -Store $State.Store -Id ([string]$Tab.Profile.id)
+    if (-not $stored -or [int]$stored.serial.baudRate -eq $rate) { return }
+    $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Detect speed' -Buttons YesNo -YesText 'Save' -NoText 'Not now' `
+        -Message "$Port answers at $rate baud. The saved connection '$($stored.name)' says $($stored.serial.baudRate).`r`n`r`nSave $rate baud to it?"
+    if ($answer -ne 'Yes') { return }
+    $stored.serial.baudRate = $rate
+    $Tab.Profile.serial.baudRate = $rate
+    try {
+        Save-PSTermProfiles -Root $State.Root -Store $State.Store
+        Set-PSTermStatusMessage -State $State -Message "$found Saved to '$($stored.name)'."
+    }
+    catch { Set-PSTermStatusMessage -State $State -Message "The speed could not be saved: $($_.Exception.Message)" -Level Warning }
 }
 
 # =============================================================================
@@ -660,6 +811,7 @@ function Start-PSTermAutoReconnect {
         if ($Tab.Session) { try { $Tab.Session.Dispose() } catch { } }
         if ($Tab.Logger) { try { $Tab.Logger.Close() } catch { } }
         $Tab.Session = $null; $Tab.Logger = $null
+        try { $Tab.Control.Terminal.ResetRemoteModes() } catch { }
         try { $Tab.Control.Feed("`r`n  --- Reconnecting (attempt $Attempt of 12)... ---`r`n") } catch { }
         Update-PSTermStatus -State $State
         Start-PSTermConnection -State $State -Tab $Tab
@@ -731,7 +883,7 @@ function New-PSTermStartPage {
     $title.Font = New-PSTermFont -Relative 1.5
     $title.AutoSize = $true
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = 'Type where to connect in the bar above and press Enter, or double-click a connection in the list.'
+    $hint.Text = 'Type where to connect in the Connect to box and press Enter, or double-click a connection in the list.'
     $hint.Tag = 'muted'
     $hint.AutoSize = $true
     $hint.Margin = New-Object System.Windows.Forms.Padding(3, [int](4 * $Scale), 3, [int](14 * $Scale))
@@ -756,7 +908,7 @@ function New-PSTermStartPage {
         $button
     }.GetNewClosure()
     [void](& $add $rows[0] 'New connection...' { Invoke-PSTermNewConnection -State $State }.GetNewClosure())
-    [void](& $add $rows[0] 'Scan the network...' { Show-PSTermNetworkScan -State $State }.GetNewClosure())
+    [void](& $add $rows[0] 'Scan network for SSH...' { Show-PSTermNetworkScan -State $State }.GetNewClosure())
     [void](& $add $rows[0] 'Import...' { param($sender, $e) Show-PSTermImportMenu -State $State -Location ($sender.PointToScreen((New-Object System.Drawing.Point(0, $sender.Height)))) }.GetNewClosure())
 
     $column.Controls.AddRange(@($title, $hint, $rows[0], $rows[1]))
@@ -1041,20 +1193,20 @@ function Add-PSTermLayoutItems {
     }
     [void]$Items.Add('-')
     $more = ($paneHost.PaneCount -lt [PSTerm.Layout.PaneTree]::MaxPanes)
-    $right = $Items.Add('Split this pane to the right')
+    $right = $Items.Add('Split pane to the right')
     $right.ToolTipText = 'Make room for one more pane beside this one.'
     $right.Enabled = $more
     $right.Add_Click({ Add-PSTermSplitPane -State $State -Edge Right -Index $PaneIndex }.GetNewClosure())
-    $below = $Items.Add('Split this pane downwards')
+    $below = $Items.Add('Split pane down')
     $below.ToolTipText = 'Make room for one more pane under this one.'
     $below.Enabled = $more
     $below.Add_Click({ Add-PSTermSplitPane -State $State -Edge Bottom -Index $PaneIndex }.GetNewClosure())
-    $close = $Items.Add('Close this pane')
+    $close = $Items.Add('Close pane')
     $close.ToolTipText = 'Take this pane out of the view. Its session stays open as a tab.'
     $close.Enabled = ($paneHost.PaneCount -gt 1)
     $close.Add_Click({ Remove-PSTermPane -State $State -Index $PaneIndex }.GetNewClosure())
     $equal = $Items.Add('Equal sizes')
-    $equal.ToolTipText = 'Give every pane the same room again. A double click on a gap does that for the two panes beside it.'
+    $equal.ToolTipText = 'Give every pane the same room again. A double-click on a gap does that for the two panes beside it.'
     $equal.Enabled = ($paneHost.PaneCount -gt 1)
     $equal.Add_Click({ $State.PaneHost.EqualisePanes() }.GetNewClosure())
     [void]$Items.Add('-')
@@ -1085,6 +1237,9 @@ function Show-PSTermLayoutMenu {
     # A picture of each layout, the one in use framed (menus leave the margin out by default).
     $menu.ShowImageMargin = $true
     Add-PSTermLayoutItems -State $State -Items $menu.Items
+    # A layout and what is in it are saved together as a workspace.
+    [void]$menu.Items.Add('-')
+    Add-PSTermWorkspaceSubmenu -State $State -Menu $menu
     $menu.Show($Location)
 }
 
@@ -1103,7 +1258,7 @@ function Close-PSTermTab {
 
     if ($tab -and -not $tab.Closed -and -not $Force) {
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
-            -Title 'Close session' -Buttons YesNo -YesText 'Close' -NoText 'Keep open' `
+            -Title 'Close tab' -Buttons YesNo -YesText 'Close' -NoText 'Keep open' `
             -Message "'$($item.Title)' is still connected. Close it?"
         if ($answer -ne 'Yes') { return }
     }
@@ -1139,8 +1294,8 @@ function Close-PSTermTabs {
         if ($tab -and -not $tab.Closed) { $live++ }
     }
     if ($live -gt 0) {
-        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Close sessions' -Buttons YesNo -YesText 'Close them' -NoText 'Keep open' `
-            -Message "$live session(s) are still connected. Close them?"
+        $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form -Title 'Close tabs' -Buttons YesNo -YesText 'Close them' -NoText 'Keep open' `
+            -Message "$(Format-PSTermCount $live 'session is' 'sessions are') still connected. Close $(if ($live -eq 1) { 'it' } else { 'them' })?"
         if ($answer -ne 'Yes') { return }
     }
     foreach ($i in ($Indexes | Sort-Object -Descending)) { Close-PSTermTab -State $State -Index $i -Force }
@@ -1171,16 +1326,16 @@ function Show-PSTermTabContext {
     [void](Add-PSTermMenuItem $menu 'Rename tab...' { Invoke-PSTermRenameTab -State $State -Tab $tab }.GetNewClosure() 'Change this tab''s title. The connection keeps its name.')
     Add-PSTermTabGroupMenu -State $State -Menu $menu -Item $item
 
-    $mark = $menu.Items.Add('Mark')
-    $mark.ToolTipText = 'Colour the tab to flag how important it is.'
+    $mark = $menu.Items.Add('Tab color')
+    $mark.ToolTipText = 'Color the tab to flag how important it is.'
     $mark.DropDown.Renderer = $menu.Renderer
     $mark.DropDown.BackColor = $State.Theme.Surface
     $mark.DropDown.ForeColor = $State.Theme.Text
-    $none = $mark.DropDownItems.Add('No mark')
+    $none = $mark.DropDownItems.Add('No color')
     $none.Add_Click({ Set-PSTermTabMark -State $State -Tab $tab -Name '' }.GetNewClosure())
     foreach ($name in $script:PSTermMarkColours.Keys) {
         $colourName = $name
-        $entry = $mark.DropDownItems.Add($colourName)
+        $entry = $mark.DropDownItems.Add((Get-PSTermMarkLabel -Name $colourName))
         $swatch = New-Object System.Drawing.Bitmap(14, 14)
         $g = [System.Drawing.Graphics]::FromImage($swatch)
         $g.Clear($script:PSTermMarkColours[$colourName]); $g.Dispose()
@@ -1275,7 +1430,7 @@ function New-PSTermTabGroup {
 function Invoke-PSTermNewTabGroup {
     <# Ask for a name and put a tab in a group of its own. #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Item)
-    $answer = Show-PSTermInputDialog -State $State -Title 'New tab group' -Prompt 'Name for the group (it may stay empty):' -Tip 'The tabs of a group stand together in the row, behind a coloured chip. A click on the chip folds them away.'
+    $answer = Show-PSTermInputDialog -State $State -Title 'New tab group' -Prompt 'Name for the group (it may stay empty):' -Tip 'The tabs of a group stand together in the row, behind a colored chip. A click on the chip folds them away.'
     if (-not $answer) { return }
     [void](New-PSTermTabGroup -State $State -Items @($Item) -Title $answer.Value.Trim())
 }
@@ -1319,7 +1474,7 @@ function Add-PSTermTabGroupMenu {
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Menu, [Parameter(Mandatory)]$Item)
 
     $parent = $Menu.Items.Add('Tab group')
-    $parent.ToolTipText = 'Put this tab in a named, coloured group that can be folded away.'
+    $parent.ToolTipText = 'Put this tab in a named, colored group that can be folded away.'
     $parent.DropDown.Renderer = $Menu.Renderer
     $parent.DropDown.BackColor = $State.Theme.Surface
     $parent.DropDown.ForeColor = $State.Theme.Text
@@ -1352,7 +1507,7 @@ function Show-PSTermGroupContext {
     $menu = New-PSTermMenu -Theme $State.Theme
     [void](Add-PSTermMenuItem $menu $(if ($Group.Collapsed) { 'Show the tabs' } else { 'Fold the tabs away' }) { $State.TabStrip.SetCollapsed($Group, -not $Group.Collapsed) }.GetNewClosure())
     [void](Add-PSTermMenuItem $menu 'Rename group...' { Invoke-PSTermRenameTabGroup -State $State -Group $Group }.GetNewClosure())
-    $colour = $menu.Items.Add('Colour')
+    $colour = $menu.Items.Add('Color')
     Add-PSTermGroupSwatchItems -Parent $colour -Menu $menu -Theme $State.Theme -Current $Group.Colour -OnPick { param($picked) $Group.Colour = $picked; $State.TabStrip.Invalidate() }.GetNewClosure()
     [void]$menu.Items.Add('-')
     [void](Add-PSTermMenuItem $menu 'Ungroup' { $State.TabStrip.Ungroup($Group) }.GetNewClosure() 'Take the tabs out of the group. They stay open.')
@@ -1468,10 +1623,15 @@ function Confirm-PSTermClose {
 
     $live = @($State.Tabs | Where-Object { -not $_.Closed })
     # A restart after an update has been agreed to already.
-    if ($live.Count -gt 0 -and -not $State.RestartRequested) {
+    $sending = $(if ($State.PSObject.Properties['Tftp'] -and $State.Tftp -and $State.Tftp.Server) { $State.Tftp.Server.ActiveCount } else { 0 })
+    if (($live.Count -gt 0 -or $sending -gt 0) -and -not $State.RestartRequested) {
+        $what = @(
+            if ($live.Count -gt 0) { "$(Format-PSTermCount $live.Count 'session is' 'sessions are') still connected." }
+            if ($sending -gt 0) { "The TFTP server is sending $(Format-PSTermCount $sending 'file')." }
+        ) -join ' '
         $answer = Show-PSTermMessage -Theme $State.Theme -Owner $State.Form `
             -Title 'Exit' -Buttons YesNo -YesText 'Exit' -NoText 'Stay' `
-            -Message "$($live.Count) session(s) are still connected. Exit PSTerm?"
+            -Message "$what Exit PSTerm?"
         if ($answer -ne 'Yes') { return $false }
     }
 

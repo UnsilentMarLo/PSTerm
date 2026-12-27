@@ -45,6 +45,24 @@ namespace PSTerm.Render
         public Color Selection = Color.FromArgb(47, 79, 127);
         public Color Success = Color.FromArgb(108, 223, 108);
         public bool IsDark = true;
+        /// <summary>Text on the Selection colour; empty means the ordinary Text.</summary>
+        public Color SelectionText = Color.Empty;
+        /// <summary>The colours are those of a Windows contrast theme.</summary>
+        public bool IsHighContrast;
+
+        public Color OnSelection { get { return SelectionText.IsEmpty ? Text : SelectionText; } }
+
+        /// <summary>
+        /// The outline of a button, a drop-down or a text box. In a light theme Border is too faint to find a
+        /// control by (about 1.3:1), so it is the outline of an empty check box, at least 3:1.
+        /// </summary>
+        public Color ControlOutline { get { return IsDark ? Border : ThemedCheckBox.Outline(this, false); } }
+
+        /// <summary>The same with the pointer over the control, or the focus on it.</summary>
+        public Color ControlOutlineHover
+        {
+            get { return IsHighContrast ? Accent : IsDark ? BorderStrong : ThemedCheckBox.Outline(this, true); }
+        }
     }
 
     // =========================================================================
@@ -213,7 +231,7 @@ namespace PSTerm.Render
             bool isSelected = (e.State & DrawItemState.Selected) != 0 && !isEditArea;
 
             Color back = isSelected ? _theme.Selection : _theme.Field;
-            Color fore = Enabled ? _theme.Text : _theme.TextDisabled;
+            Color fore = !Enabled ? _theme.TextDisabled : isSelected ? _theme.OnSelection : _theme.Text;
 
             // Windows redraws the closed box by itself when the choice or the focus changes, with an area
             // that follows its own button width: it must not paint into ours.
@@ -346,7 +364,7 @@ namespace PSTerm.Render
             }
 
             g.SmoothingMode = SmoothingMode.None;
-            Color border = (_hover || _dropped || Focused) ? _theme.BorderStrong : _theme.Border;
+            Color border = (_hover || _dropped || Focused) ? _theme.ControlOutlineHover : _theme.ControlOutline;
             using (Pen pen = new Pen(border))
                 g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
         }
@@ -393,6 +411,105 @@ namespace PSTerm.Render
                 e.Graphics.DrawRectangle(pen, 0, 0, button.Width - 1, button.Height - 1);
             TextRenderer.DrawText(e.Graphics, button.Text, button.Font, button.ClientRectangle, theme.TextDisabled,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    // =========================================================================
+    // Text box outline
+    // =========================================================================
+
+    /// <summary>
+    /// Paints the one-pixel frame of a FixedSingle text box in a colour of the theme. Windows draws that frame
+    /// in a dark grey of its own, which no property changes, so it would not match the buttons and drop-downs
+    /// beside it.
+    /// </summary>
+    public static class TextBoxOutlines
+    {
+        private static readonly ConditionalWeakTable<TextBox, Painter> Painters = new ConditionalWeakTable<TextBox, Painter>();
+
+        /// <summary>Outline a box in a colour, or leave its frame to Windows again (Color.Empty).</summary>
+        public static void Set(TextBox box, Color line, Color disabled)
+        {
+            if (box == null) return;
+            Painter painter;
+            if (!Painters.TryGetValue(box, out painter))
+            {
+                if (line.IsEmpty) return;
+                painter = new Painter(box);
+                Painters.Add(box, painter);
+            }
+            painter.Use(line, disabled);
+        }
+
+        /// <summary>The colour a box is outlined in; empty when its frame is the one of Windows.</summary>
+        public static Color LineOf(TextBox box)
+        {
+            Painter painter;
+            return box != null && Painters.TryGetValue(box, out painter) ? painter.Line : Color.Empty;
+        }
+
+        private sealed class Painter : NativeWindow
+        {
+            private const int WM_NCPAINT = 0x0085;
+            private const int PRF_NONCLIENT = 0x0002;
+            private const int RDW_INVALIDATE = 0x0001;
+            private const int RDW_FRAME = 0x0400;
+
+            [DllImport("user32.dll")] private static extern IntPtr GetWindowDC(IntPtr hwnd);
+            [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+            [DllImport("user32.dll")] private static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr region, int flags);
+
+            private readonly TextBox _box;
+            public Color Line = Color.Empty;
+            private Color _disabled = Color.Empty;
+
+            public Painter(TextBox box)
+            {
+                _box = box;
+                // A box gets a new window when, for one, its password characters are switched.
+                box.HandleCreated += delegate { Attach(); };
+                box.HandleDestroyed += delegate { ReleaseHandle(); };
+                if (box.IsHandleCreated) Attach();
+            }
+
+            private void Attach()
+            {
+                ReleaseHandle();
+                AssignHandle(_box.Handle);
+            }
+
+            public void Use(Color line, Color disabled)
+            {
+                Line = line;
+                _disabled = disabled;
+                if (_box.IsHandleCreated) RedrawWindow(_box.Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_FRAME);
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                base.WndProc(ref m);
+                if (Line.IsEmpty) return;
+                // An edit control draws a one-pixel frame itself while painting, so it is outlined after that too.
+                if (m.Msg == WM_NCPAINT || m.Msg == NativeTheme.WM_PAINT)
+                {
+                    IntPtr hdc = GetWindowDC(Handle);
+                    if (hdc == IntPtr.Zero) return;
+                    try { Draw(hdc); }
+                    finally { ReleaseDC(Handle, hdc); }
+                }
+                else if (m.Msg == NativeTheme.WM_PRINT && m.WParam != IntPtr.Zero && (m.LParam.ToInt64() & PRF_NONCLIENT) != 0)
+                {
+                    Draw(m.WParam);
+                }
+            }
+
+            private void Draw(IntPtr hdc)
+            {
+                if (_box.BorderStyle != BorderStyle.FixedSingle || _box.Width < 2 || _box.Height < 2) return;
+                using (Graphics g = Graphics.FromHdc(hdc))
+                using (Pen pen = new Pen(_box.Enabled ? Line : _disabled))
+                    g.DrawRectangle(pen, 0, 0, _box.Width - 1, _box.Height - 1);
+            }
         }
     }
 
@@ -465,9 +582,44 @@ namespace PSTerm.Render
             {
                 using (SolidBrush brush = new SolidBrush(hover ? theme.FieldHover : theme.Field))
                     g.FillRectangle(brush, box);
-                using (Pen pen = new Pen(hover ? theme.BorderStrong : theme.Border))
+                using (Pen pen = new Pen(enabled ? Outline(theme, hover) : theme.Border))
                     g.DrawRectangle(pen, box.Left, box.Top, box.Width - 1, box.Height - 1);
             }
+        }
+
+        /// <summary>
+        /// An empty box is seen by its outline alone, so the outline keeps a contrast of at least 3:1 against what is
+        /// around it (more under the pointer). A light theme gives buttons, drop-downs and text boxes the same one.
+        /// </summary>
+        internal static Color Outline(ControlTheme theme, bool hover)
+        {
+            double needed = hover ? 4.5 : 3.0;
+            Color line = theme.BorderStrong;
+            for (int step = 1; step <= 20; step++)
+            {
+                if (Contrast(line, theme.Surface) >= needed && Contrast(line, theme.Background) >= needed &&
+                    Contrast(line, theme.Field) >= needed) break;
+                line = TerminalPalette.Blend(theme.Text, theme.BorderStrong, step / 20.0);
+            }
+            return line;
+        }
+
+        /// <summary>The WCAG contrast ratio of two colours, 1 to 21.</summary>
+        private static double Contrast(Color a, Color b)
+        {
+            double x = Relative(a), y = Relative(b);
+            return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05);
+        }
+
+        private static double Relative(Color c)
+        {
+            return 0.2126 * Linear(c.R) + 0.7152 * Linear(c.G) + 0.0722 * Linear(c.B);
+        }
+
+        private static double Linear(byte channel)
+        {
+            double v = channel / 255.0;
+            return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -568,7 +720,7 @@ namespace PSTerm.Render
             // The base renderer picks a system colour here, which is what made
             // the highlighted item unreadable.
             if (!e.Item.Enabled) e.TextColor = _theme.TextDisabled;
-            else if (e.Item.Selected) e.TextColor = _theme.Text;
+            else if (e.Item.Selected) e.TextColor = _theme.OnSelection;
             else e.TextColor = _theme.Text;
             base.OnRenderItemText(e);
         }
@@ -584,20 +736,22 @@ namespace PSTerm.Render
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
         {
             Rectangle r = e.ImageRectangle;
+            // In a contrast theme the highlight is the accent: a mark in it would not be seen on a highlighted row.
+            Color mark = _theme.IsHighContrast && e.Item.Selected ? _theme.OnSelection : _theme.Accent;
             // An item with a picture (the layouts) is marked by a frame round the picture instead.
             ToolStripMenuItem pictured = e.Item as ToolStripMenuItem;
             if (pictured != null && pictured.Image != null)
             {
-                using (Pen frame = new Pen(_theme.Accent, 2f))
+                using (Pen frame = new Pen(mark, 2f))
                     e.Graphics.DrawRectangle(frame, r.X - 3, r.Y - 3, r.Width + 5, r.Height + 5);
                 return;
             }
-            IconFont.Draw(e.Graphics, "\uE73E", "v", r, e.Item.Enabled ? _theme.Accent : _theme.TextDisabled, r.Height * 0.8f);
+            IconFont.Draw(e.Graphics, "\uE73E", "v", r, e.Item.Enabled ? mark : _theme.TextDisabled, r.Height * 0.8f);
         }
 
         protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
         {
-            e.ArrowColor = _theme.TextMuted;
+            e.ArrowColor = _theme.IsHighContrast && e.Item.Selected ? _theme.OnSelection : _theme.TextMuted;
             base.OnRenderArrow(e);
         }
     }
@@ -620,6 +774,10 @@ namespace PSTerm.Render
         public override Color ImageMarginGradientEnd { get { return _theme.Surface; } }
         public override Color SeparatorDark { get { return _theme.Border; } }
         public override Color SeparatorLight { get { return _theme.Border; } }
+        // Behind a marked item's picture: without these it is the system's light blue box.
+        public override Color CheckBackground { get { return _theme.Field; } }
+        public override Color CheckSelectedBackground { get { return _theme.Selection; } }
+        public override Color CheckPressedBackground { get { return _theme.Selection; } }
     }
 
     // =========================================================================
@@ -760,7 +918,7 @@ namespace PSTerm.Render
             if (header) text = FitPath(text, width);
 
             TextRenderer.DrawText(g, text, Font, new Rectangle(left, r.Top, width, r.Height),
-                header ? _theme.TextMuted : _theme.Text, Flags | TextFormatFlags.EndEllipsis);
+                header ? _theme.TextMuted : selected ? _theme.OnSelection : _theme.Text, Flags | TextFormatFlags.EndEllipsis);
         }
 
         // A folder path that does not fit loses its first parts, not its last: those say which folder it is.

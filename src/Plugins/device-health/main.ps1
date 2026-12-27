@@ -22,7 +22,7 @@ $trouble = @($ports | Where-Object { $_.Status -match 'err-?disabled|faulty|susp
 $notes = @()
 if ($cpu -and $cpu.Cpu5m -ge $CpuWarnPercent) { $notes += "processor $($cpu.Cpu5m)%" }
 if ($mem -and $mem.UsedPercent -ge $MemWarnPercent) { $notes += "memory $($mem.UsedPercent)%" }
-if ($trouble -gt 0) { $notes += "$trouble port(s) in trouble" }
+if ($trouble -gt 0) { $notes += "$trouble port$(if ($trouble -ne 1) { 's' }) in trouble" }
 
 [pscustomobject][ordered]@{
     Device     = $device

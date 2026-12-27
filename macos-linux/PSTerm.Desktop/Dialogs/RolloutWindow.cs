@@ -37,10 +37,10 @@ public sealed class RolloutWindow : Window
     private readonly ComboBox _enable = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBox _atOnce = Kit.Text(null, "How many devices are changed at the same time, after the canary devices.");
     private readonly TextBox _canary = Kit.Text(null, "The first devices of the table go alone. The others are only touched when every canary device came out clean. 0 = no canary.");
-    private readonly TextBox _minutes = Kit.Text(null, "The device is told to reload in this many minutes before the first line. Every 20 lines of a device add a minute, so the timer outlasts the change itself. It is cancelled only when the change is confirmed good.");
+    private readonly TextBox _minutes = Kit.Text(null, "The device is told to reload in this many minutes before the first line. Every 20 lines of a device add a minute, so the timer outlasts the change itself. It is canceled only when the change is confirmed good.");
     private readonly CheckBox _safe = new() { Content = "Rollback timer on each device", IsChecked = true };
     private readonly CheckBox _verify = new() { Content = "Check by logging in again", IsChecked = true };
-    private readonly CheckBox _save = new() { Content = "Save the configuration afterwards", IsChecked = false };
+    private readonly CheckBox _save = new() { Content = "Save the configuration afterward", IsChecked = false };
 
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
     private readonly ComboBox _view = new() { Width = 150, ItemsSource = new List<string> { "Plan", "Plan lines", "Results", "Devices" }, SelectedIndex = 0 };
@@ -67,7 +67,8 @@ public sealed class RolloutWindow : Window
     public RolloutWindow(Func<ProfileStore> store)
     {
         _store = store;
-        Kit.Style(this, "Rollout", 1100, 700);
+        // Tall enough that the safety switches under the options show without scrolling.
+        Kit.Style(this, "Rollout", 1100, 780);
         MinWidth = 880;
         MinHeight = 560;
         var t = ChromeTheme.Current;
@@ -77,7 +78,7 @@ public sealed class RolloutWindow : Window
         ToolTip.SetTip(_login, "A saved credential for the user name and password.");
         ToolTip.SetTip(_enable, "A saved credential holding the enable password.");
         ToolTip.SetTip(_safe, "Before anything is changed the device is told to take the change back by itself unless it is confirmed: \"reload in N\" on a Cisco device, a commit with a timer on VyOS and Junos. A device with no such timer (NX-OS, EOS) needs this switched off. Turning it off is recorded in the audit log.");
-        ToolTip.SetTip(_verify, "After the change, open a second session to the device. Only if that works is the rollback timer cancelled.");
+        ToolTip.SetTip(_verify, "After the change, open a second session to the device. Only if that works is the rollback timer canceled.");
         ToolTip.SetTip(_save, "Write the configuration to the device (write memory) once the change is confirmed good.");
         _template.TextChanged += (_, _) => Invalidate();
         _values.TextChanged += (_, _) => Invalidate();

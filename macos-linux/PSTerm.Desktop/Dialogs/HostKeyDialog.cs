@@ -36,8 +36,9 @@ public sealed class HostKeyDialog : Window
         if (lines.Count == 0) lines.Add("(the fingerprint could not be read)");
         ToolTip.SetTip(_always, "Turns on 'Accept new host keys automatically' for this connection, so this question is not asked again. A host key that later CHANGES is still refused.");
 
-        var trust = new Button { Content = "Trust and connect", IsDefault = true, Classes = { "chrome" }, MinWidth = 150, Height = ChromeTheme.RowHeight };
-        var cancel = new Button { Content = "Cancel", IsCancel = true, Classes = { "chrome" }, MinWidth = 96, Height = ChromeTheme.RowHeight };
+        var trust = new Button { Content = "Trust and connect", Classes = { "chrome" }, MinWidth = 150, Height = ChromeTheme.RowHeight };
+        // Cancel is what Enter presses: trusting a key takes a click (or Tab to the button).
+        var cancel = new Button { Content = "Cancel", IsDefault = true, IsCancel = true, Classes = { "chrome" }, MinWidth = 96, Height = ChromeTheme.RowHeight };
         trust.Click += (_, _) => Choose(_always.IsChecked == true ? "Always" : "Trust");
         cancel.Click += (_, _) => Choose("Reject");
 

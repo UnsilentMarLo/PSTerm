@@ -118,6 +118,34 @@ namespace PSTerm.Automation
         /// expression: a saved copy leaves them out, so two copies differ only where the configuration did.
         /// </summary>
         public string VolatileConfigPattern = @"^(Building configuration|Current configuration\s*:|! Last configuration change|! NVRAM config last updated|! No configuration change since|ntp clock-period)";
+        /// <summary>Parts of a configuration line that are different at every look (re-encrypted passwords), one regular expression; a saved copy shows a placeholder instead. Empty when there are none.</summary>
+        public string VolatileValuePattern = "";
+
+        /// <summary>"none" for a driver that only reads: its sessions are read-only and no configuration is ever sent. Empty otherwise.</summary>
+        public string ConfigChanges = "";
+        /// <summary>Added to the user name at login (RouterOS "+ct": no colors, no terminal detection). Empty otherwise.</summary>
+        public string LoginSuffix = "";
+
+        /// <summary>
+        /// For a prompt of two lines (LANCOM LCOS: "root@name:/", then "> "): what the upper one looks like.
+        /// PromptPattern is then about the lower line only, the upper one is left out of a command's output,
+        /// and Prompt gives both. Empty for a prompt of one line.
+        /// </summary>
+        public string PromptHeaderPattern = "";
+        /// <summary>A pager the built-in forms do not cover; the unfinished last line is matched. Empty when not needed.</summary>
+        public string ExtraPagerPattern = "";
+        /// <summary>What a configuration listing must contain, so that an error text is never kept as a configuration. Empty: not checked.</summary>
+        public string ConfigMarkerPattern = "";
+        /// <summary>
+        /// A command matching GuardedPattern goes out only after the answer to GuardCommand matched GuardPattern
+        /// (LCOS LX: old versions restart on readscript). Otherwise it is refused with GuardMessage.
+        /// </summary>
+        public string GuardedPattern = "";
+        public string GuardCommand = "";
+        public string GuardPattern = "";
+        public string GuardMessage = "";
+
+        public bool IsLookOnly { get { return string.Equals(ConfigChanges, "none", StringComparison.OrdinalIgnoreCase); } }
     }
 
     public sealed class CommandResult
@@ -156,8 +184,12 @@ namespace PSTerm.Automation
         private readonly List<string> _sent = new List<string>();
         private volatile bool _readOnly;
         private readonly Regex _noise, _prompt, _user, _privileged, _config, _pager, _error, _confirm, _yesNo, _passwordPrompt, _userPrompt;
+        private readonly Regex _header, _extraPager, _guarded, _guard;
+        private bool _guardPassed;
         // ssh's own question for a key file; its path may hold a colon, so it is not the device's password prompt.
         private static readonly Regex _passphrasePrompt = new Regex(@"Enter passphrase for key '[^']*':\s*$", RegexOptions.IgnoreCase, MatchTimeout);
+        // A question for a one-time code, which only a person with their token or phone can answer.
+        private static readonly Regex _secondFactorPrompt = new Regex(@"(verification code|one[- ]time (password|passcode|code)|passcode|token code|OTP)[^:\r\n]*:\s*$", RegexOptions.IgnoreCase, MatchTimeout);
         /// <summary>The passphrase of the SSH key file, when one is saved.</summary>
         public string KeyPassphrase;
 
@@ -208,6 +240,15 @@ namespace PSTerm.Automation
             _userPrompt = new Regex(_driver.UserNamePromptPattern, o, MatchTimeout);
             _readOnlyAllow = new Regex(_driver.ReadOnlyPattern, o, MatchTimeout);
             _readOnlyDeny = new Regex(_driver.ReadOnlyDenyPattern, RegexOptions.IgnoreCase, MatchTimeout);
+            if (_driver.PromptHeaderPattern.Length > 0) _header = new Regex(_driver.PromptHeaderPattern, o, MatchTimeout);
+            if (_driver.ExtraPagerPattern.Length > 0) _extraPager = new Regex(_driver.ExtraPagerPattern, o, MatchTimeout);
+            if (_driver.GuardedPattern.Length > 0)
+            {
+                _guarded = new Regex(_driver.GuardedPattern, o, MatchTimeout);
+                _guard = new Regex(_driver.GuardPattern, o, MatchTimeout);
+            }
+
+            _readOnly = _driver.IsLookOnly;
 
             _backend.DataReceived += OnData;
             _backend.Closed += OnClosed;
@@ -262,8 +303,25 @@ namespace PSTerm.Automation
             }
         }
 
-        /// <summary>The prompt the device is showing (or last showed).</summary>
-        public string Prompt { get { return EffectivePrompt(); } }
+        /// <summary>The prompt the device is showing (or last showed), with its upper line when it has two.</summary>
+        public string Prompt
+        {
+            get
+            {
+                string prompt = EffectivePrompt();
+                if (_header == null || prompt.Length == 0) return prompt;
+                lock (_gate)
+                {
+                    for (int i = _lines.Count - 1; i >= 0 && i >= _lines.Count - 4; i--)
+                    {
+                        string line = _lines[i].Trim();
+                        if (line.Length == 0) continue;
+                        return Hit(_header, line) ? line + " " + prompt : prompt;
+                    }
+                }
+                return prompt;
+            }
+        }
 
         /// <summary>User, Privileged, Config or Unknown, from the prompt.</summary>
         public string Mode
@@ -383,7 +441,7 @@ namespace PSTerm.Automation
 
         private int Seq { get { lock (_gate) { return _seq; } } }
 
-        private bool PendingIsPager { get { lock (_gate) { return _assembler.PendingIsPager; } } }
+        private bool PendingIsPager { get { lock (_gate) { return _assembler.PendingIsPager || (_extraPager != null && Hit(_extraPager, _assembler.Pending)); } } }
 
         /// <summary>
         /// Wait until the device is showing a prompt and has gone quiet. Returns false
@@ -523,6 +581,14 @@ namespace PSTerm.Automation
                     sentPassphrase = true; secretSeq = Seq; secretTick = Environment.TickCount; Write(KeyPassphrase + "\r"); WaitForChange(300); continue;
                 }
 
+                // A second factor: asked after the password was sent, or with words no password prompt has.
+                // Sending the password again would count as a failed attempt at the login server.
+                if (!enableAsked && Hit(_secondFactorPrompt, pending) && (sentPassword || !Hit(_passwordPrompt, pending)))
+                {
+                    if (sentPassword && Seq == secretSeq) { WaitForChange(200); continue; }
+                    return "The device asks for a second factor (a one-time code), which a script cannot answer. Open the connection in a tab and log in there.";
+                }
+
                 if (Hit(_passwordPrompt, pending))
                 {
                     // A password the device has not answered yet is not a refusal. Checking it against a
@@ -612,9 +678,24 @@ namespace PSTerm.Automation
             {
                 CommandResult refused = new CommandResult();
                 refused.Command = command;
-                refused.Error = "% Refused: this session is read-only and only sends commands that look at the device.";
+                refused.Error = _driver.IsLookOnly
+                    ? "% Refused: PSTerm's driver for this kind of device (" + _driver.Name + ") only reads. Make changes in a tab."
+                    : "% Refused: this session is read-only and only sends commands that look at the device.";
                 lock (_sent) { _sent.Add("(refused) " + command); }
                 return refused;
+            }
+            if (_guarded != null && !_guardPassed && Hit(_guarded, command))
+            {
+                CommandResult look = Invoke(_driver.GuardCommand, 30000);
+                _guardPassed = look.Succeeded && Hit(_guard, look.Text);
+                if (!_guardPassed)
+                {
+                    CommandResult held = new CommandResult();
+                    held.Command = command;
+                    held.Error = "% Refused: " + _driver.GuardMessage;
+                    lock (_sent) { _sent.Add("(refused) " + command); }
+                    return held;
+                }
             }
             lock (_sent) { _sent.Add(command); }
             int first;
@@ -638,9 +719,16 @@ namespace PSTerm.Automation
 
                 // The first line is the prompt with the command echoed after it.
                 if (output.Count > 0) output.RemoveAt(0);
+                // The upper line of a two-line prompt, and the empty line a device puts before it, end the output.
+                if (_header != null)
+                {
+                    int n = output.Count;
+                    while (n > 0 && output[n - 1].Trim().Length == 0) n--;
+                    if (n > 0 && Hit(_header, output[n - 1].Trim())) output.RemoveRange(n - 1, output.Count - n + 1);
+                }
 
                 result.Lines = output.ToArray();
-                result.Prompt = EffectivePrompt();
+                result.Prompt = Prompt;
             }
 
             foreach (string line in result.Lines)

@@ -2,5 +2,6 @@ The TextFSM templates and the index file in this folder are the work of the ntc-
 https://github.com/networktocode/ntc-templates, release v9.4.0 (2026-11-19). Copyright 2015 Jason Edelman, Network to Code, LLC.
 They are licensed under the Apache License, Version 2.0 (the file LICENSE next to this one) and are included unchanged.
 
-PSTerm only reads them. To update them, replace the files in this folder with those of a newer release.
+They are kept in ntc.zip, one file instead of almost a thousand: folders copy, move and update much faster that way.
+PSTerm only reads them. To update them, pack the templates and the index of a newer release into ntc.zip.
 A template of your own can be used without being listed here: ConvertFrom-PSTermTextFsm -TemplatePath <file> -Text <text>.

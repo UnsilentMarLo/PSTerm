@@ -8,7 +8,7 @@ Test-Case 'changed host key: ssh''s real warning is read (host, key type, new fi
     # The text is what OpenSSH 10.2 printed against a server whose key had been replaced (the path is a Windows one).
     $text = Get-Content -Raw (Join-Path $PSScriptRoot 'hostkey-changed.txt')
     $i = ConvertFrom-PSTermHostKeyChangedError -Text $text
-    Assert-True ($null -ne $i) 'not recognised'
+    Assert-True ($null -ne $i) 'not recognized'
     Assert-Equal '[192.168.1.9]:2222' $i.Pattern
     Assert-Equal 'ED25519' $i.KeyType
     Assert-Equal 'SHA256:naCbX6iO3q7bXDfXiTBnMSQWrewZ+GxelSnL/a9SPwc' $i.NewFingerprint 'the full stop after the fingerprint is not part of it'

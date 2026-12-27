@@ -32,6 +32,38 @@ public sealed record ChromeTheme
     /// <summary>The light on a background tab that has printed something.</summary>
     public Color Activity { get; private init; }
 
+    /// <summary>The outline of a button, a drop-down, a field or a check box (Windows: ControlOutline). In a
+    /// light theme Border is too faint to find a control by (about 1.3:1), so it is at least 3:1 there.</summary>
+    public Color ControlOutline => IsDark ? Border : Outline(3.0);
+    /// <summary>The same with the pointer over a field.</summary>
+    public Color ControlOutlineHover => IsDark ? BorderStrong : Outline(4.5);
+
+    /// <summary>BorderStrong, taken towards Text until it stands out from what it lies on
+    /// (ThemedCheckBox.Outline on Windows: 133, 138, 147 in the light theme).</summary>
+    private Color Outline(double needed)
+    {
+        Color line = BorderStrong;
+        for (int step = 1; step <= 20; step++)
+        {
+            if (Contrast(line, Surface) >= needed && Contrast(line, Background) >= needed && Contrast(line, Field) >= needed) break;
+            line = Blend(Text, BorderStrong, step / 20.0);
+        }
+        return line;
+    }
+
+    /// <summary>The WCAG contrast ratio of two colors, 1 to 21.</summary>
+    public static double Contrast(Color a, Color b)
+    {
+        static double Linear(byte channel)
+        {
+            double v = channel / 255.0;
+            return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+        }
+        static double Relative(Color c) => 0.2126 * Linear(c.R) + 0.7152 * Linear(c.G) + 0.0722 * Linear(c.B);
+        double x = Relative(a), y = Relative(b);
+        return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05);
+    }
+
     public static readonly ChromeTheme Dark = new()
     {
         IsDark = true,
@@ -87,6 +119,9 @@ public sealed record ChromeTheme
         ("Purple", Color.FromRgb(164, 108, 222)),
         ("Grey", Color.FromRgb(142, 150, 164)),
     };
+
+    /// <summary>A mark color's name as shown; the connection file keeps the name as it is above.</summary>
+    public static string ColourLabel(string name) => name == "Grey" ? "Gray" : name;
 
     // ---- the user's own colours (Set-PSTermOwnColours) -------------------------
 
@@ -164,6 +199,13 @@ public sealed record ChromeTheme
             r["PSTerm.FieldHover"] = new SolidColorBrush(theme.FieldHover);
             r["PSTerm.Border"] = new SolidColorBrush(theme.Border);
             r["PSTerm.BorderStrong"] = new SolidColorBrush(theme.BorderStrong);
+            r["PSTerm.ControlOutline"] = new SolidColorBrush(theme.ControlOutline);
+            r["PSTerm.ControlOutlineHover"] = new SolidColorBrush(theme.ControlOutlineHover);
+            // Avalonia's own buttons, drop-downs, fields and check boxes: their faint outlines only in the light theme.
+            foreach (var (keys, colour) in new[] { (OutlineKeys, theme.ControlOutline), (OutlineHoverKeys, theme.ControlOutlineHover) })
+                foreach (string key in keys)
+                    if (theme.IsDark) r.Remove(key);
+                    else r[key] = new SolidColorBrush(colour);
             r["PSTerm.Text"] = new SolidColorBrush(theme.Text);
             r["PSTerm.TextMuted"] = new SolidColorBrush(theme.TextMuted);
             r["PSTerm.TextDisabled"] = new SolidColorBrush(theme.TextDisabled);
@@ -177,6 +219,18 @@ public sealed record ChromeTheme
         }
         Changed?.Invoke();
     }
+
+    private static readonly string[] OutlineKeys =
+    {
+        "ButtonBorderBrush", "ToggleButtonBorderBrush", "ComboBoxBorderBrush", "TextControlBorderBrush",
+        "CheckBoxCheckBackgroundStrokeUnchecked", "RadioButtonOuterEllipseStroke",
+    };
+
+    private static readonly string[] OutlineHoverKeys =
+    {
+        "ButtonBorderBrushPointerOver", "ToggleButtonBorderBrushPointerOver", "ComboBoxBorderBrushPointerOver", "TextControlBorderBrushPointerOver",
+        "CheckBoxCheckBackgroundStrokeUncheckedPointerOver", "RadioButtonOuterEllipseStrokePointerOver",
+    };
 
     // ---- sizes ----------------------------------------------------------------
     // The Windows layout is derived from the UI font's line height (Segoe UI 9 pt: 15-16 px at 100 percent).

@@ -29,6 +29,7 @@ public sealed class TransferWindow : Window
     {
         _job = job;
         Kit.Style(this, job.Sending ? "Sending a file" : "Receiving a file", 520, 190);
+        Height = double.NaN;
         MinHeight = 0;
         SizeToContent = SizeToContent.Height;
         CanResize = false;
@@ -81,7 +82,7 @@ public sealed class TransferWindow : Window
         var p = _job.Progress;
         string text = p.Message.Length > 0 ? p.Message : Transfers.FormatBytes(p.Bytes) + (p.Total >= 0 ? " of " + Transfers.FormatBytes(p.Total) : "");
         if (p.Retries > 0) text += "   (" + p.Retries + " block" + (p.Retries != 1 ? "s" : "") + " repeated)";
-        if (_cancelling) text = "Cancelling...";
+        if (_cancelling) text = "Canceling...";
         _line.Text = text;
         if (p.Total > 0)
         {

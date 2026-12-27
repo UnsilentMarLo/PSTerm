@@ -190,11 +190,12 @@ public static class SharedFile
         }
     }
 
-    /// <summary>Keep a copy of a file that could not be understood, before it is written over.</summary>
-    public static void KeepUnreadable(string path)
+    /// <summary>Keep a copy of a file that could not be understood, before it is written over.
+    /// False when the copy could not be made.</summary>
+    public static bool KeepUnreadable(string path)
     {
-        try { File.Copy(path, path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture), true); }
-        catch (Exception) { }
+        try { File.Copy(path, path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture), true); return true; }
+        catch (Exception) { return false; }
     }
 
     /// <summary>What tells that a file was written since it was last looked at.</summary>

@@ -268,6 +268,9 @@ function New-PSTermRolloutPlan {
             if ($prof) {
                 if ($prof.type -eq 'Serial') { $itemWarnings.Add('A serial console: it can be open in one place only, so a tab holding the port has to be closed first.') }
                 if ($prof.type -eq 'Shell') { $itemProblems.Add('A local shell is not a device.') }
+                $look = $null
+                try { $look = Get-PSTermDriver -Name (Get-PSTermProfilePreset -Profile $prof -Default 'cisco-ios') -Root $Root } catch { }
+                if ($look -and $look.IsLookOnly) { $itemProblems.Add("'$($prof.name)' is set up as $($look.Name), which PSTerm only reads: it cannot send configuration to it. Leave it out of the rollout.") }
                 if ($used.ContainsKey([string]$prof.id)) { $itemProblems.Add("The connection '$($prof.name)' is already in row $($used[[string]$prof.id]).") }
                 else {
                     $used[[string]$prof.id] = $index

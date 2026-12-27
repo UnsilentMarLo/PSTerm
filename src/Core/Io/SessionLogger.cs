@@ -34,7 +34,7 @@ namespace PSTerm.Io
 
     public sealed class SessionLoggerOptions
     {
-        /// <summary>Path template. Supports {host}, {session}, {user}, {port},
+        /// <summary>Path template. Supports {host}, {session}, {folder}, {user}, {port},
         /// {date}, {time} and {datetime}.</summary>
         public string PathTemplate;
         public LogFormat Format = LogFormat.PlainText;
@@ -112,6 +112,20 @@ namespace PSTerm.Io
             @"(pass(word|phrase|code)|secret|\bpin\b|token|verification code|one-time|\botp\b)[^:\r\n]*:\s*$",
             RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
+        /// <summary>
+        /// Whether a line waits for something that must not be read back, such as a password, a PIN or
+        /// a one-time code: it ends with the prompt (asterisks typed after it are allowed). Used to keep
+        /// a screen reader from speaking what is typed there. Stricter than the log's own test, which
+        /// would rather mask too much: at a command line that only mentions a password this is false.
+        /// </summary>
+        public static bool IsPasswordPrompt(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            line = line.TrimEnd(' ', '*', '\t');
+            try { return SecretPrompt.IsMatch(line.ToLowerInvariant()); }
+            catch (RegexMatchTimeoutException) { return true; }
+        }
+
         public string Path { get { return _path; } }
         public bool IsOpen { get { return _stream != null; } }
 
@@ -164,8 +178,19 @@ namespace PSTerm.Io
 
             if (tokens != null)
             {
+                string folder;
+                if (tokens.TryGetValue("folder", out folder))
+                {
+                    string path = FolderForPath(folder);
+                    // A connection in no folder leaves no empty step behind (which at the start of a path
+                    // would turn it into a network path).
+                    if (path.Length == 0) sb.Replace("{folder}\\", "").Replace("{folder}/", "");
+                    sb.Replace("{folder}", path);
+                }
+
                 foreach (KeyValuePair<string, string> kv in tokens)
                 {
+                    if (kv.Key == "folder") continue;
                     string value = SanitiseForPath(kv.Value);
                     sb.Replace("{" + kv.Key + "}", value);
                 }
@@ -183,6 +208,17 @@ namespace PSTerm.Io
             }
 
             return result;
+        }
+
+        // "Customer/Site" becomes one subfolder per part; each part is made safe on its own, so "..\x" or a
+        // drive letter in a folder name cannot lead out of the log folder.
+        private static string FolderForPath(string folder)
+        {
+            if (string.IsNullOrEmpty(folder)) return "";
+            List<string> parts = new List<string>();
+            foreach (string part in folder.Split(new char[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries))
+                if (part.Trim().Length > 0) parts.Add(SanitiseForPath(part.Trim()));
+            return string.Join(System.IO.Path.DirectorySeparatorChar.ToString(), parts.ToArray());
         }
 
         private static string SanitiseForPath(string value)

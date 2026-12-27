@@ -57,7 +57,7 @@ public sealed class UpdateWindow : Window
         _later.IsCancel = true;
         _later.Click += (_, _) => Close();
         (why == null ? _install : page ? open : _later).IsDefault = true;
-        var buttons = Kit.Row(_install, open, _later);
+        var buttons = Kit.Row(_later, open, _install);
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
 
         var body = new DockPanel { Margin = new Thickness(16) };

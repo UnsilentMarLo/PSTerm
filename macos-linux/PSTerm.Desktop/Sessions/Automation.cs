@@ -60,6 +60,37 @@ public static class PasteGuard
         return found;
     }
 
+    private static readonly (Regex Rx, string What)[] OddKinds =
+    {
+        (new Regex("[\u2018\u2019\u201A\u201C\u201D\u201E]"), "curly quotes"),
+        (new Regex("[\u2013\u2014\u2212]"), "a long dash instead of a hyphen"),
+        (new Regex("[\u00A0\u202F\u2007]"), "a non-breaking space"),
+        (new Regex("[\u200B-\u200F\u2060\u00AD\uFEFF\u202A-\u202E\u2066-\u2069]"), "an invisible character"),
+    };
+
+    public static bool HasOddCharacters(string text) => OddKinds.Any(k => k.Rx.IsMatch(text));
+
+    /// <summary>What to say about a paste: the risky lines, and lines with characters that look like
+    /// ordinary ones but are not (documents and chat programs put them in). "" when there is nothing.</summary>
+    public static string PasteWarning(string? text, int show = 4)
+    {
+        var parts = new List<string>();
+        string risky = Warning(text, show);
+        if (risky.Length > 0) parts.Add(risky);
+        var odd = new List<string>();
+        int number = 0;
+        foreach (string line in Regex.Split(text ?? "", "\r\n|\n|\r"))
+        {
+            number++;
+            var found = OddKinds.Where(k => k.Rx.IsMatch(line)).Select(k => k.What).ToList();
+            if (found.Count > 0) odd.Add("  line " + number + ": " + string.Join(", ", found));
+        }
+        if (odd.Count > 0)
+            parts.Add("Some characters are not the ones they look like, and a device may refuse or misread them:\n"
+                + string.Join("\n", odd.Take(show)) + (odd.Count > show ? "\n  and " + (odd.Count - show) + " more lines" : ""));
+        return string.Join("\n\n", parts);
+    }
+
     /// <summary>The sentence to add to a send question, or "" when nothing looks risky.</summary>
     public static string Warning(string? text, int show = 4)
     {
@@ -67,7 +98,7 @@ public static class PasteGuard
         if (found.Count == 0) return "";
         var lines = found.Take(show).Select(f => "  line " + f.Line + ": " + f.Text + "  (" + f.Why + ")");
         string more = found.Count > show ? "\n  and " + (found.Count - show) + " more" : "";
-        return "Careful - this contains commands that can interrupt service:\n" + string.Join("\n", lines) + more;
+        return "This paste contains commands that can interrupt service:\n" + string.Join("\n", lines) + more;
     }
 }
 
@@ -81,6 +112,8 @@ public sealed class Snippet
     public string Name = "";
     public string Text = "";
 }
+
+public enum PinAction { Pin, Unpin, Left, Right }
 
 public static class Snippets
 {
@@ -151,6 +184,39 @@ public static class Snippets
         new Snippet { Name = "Day 0: name and management address", Text = "! A switch out of its box: a name and an address to reach it by.\nhostname {{hostname}}\ninterface Vlan1\n ip address {{address}} {{mask}}\n no shutdown\nexit\nip default-gateway {{gateway}}" },
         new Snippet { Name = "Label this connection", Text = "! {{name}} ({{host}})" },
     }.Select(Identified).ToList();
+
+    /// <summary>The snippets that have a button on the snippet bar, in the order of the buttons
+    /// (Get-PSTermPinnedSnippets). <paramref name="pinned"/>: their ids, from the settings.</summary>
+    public static List<Snippet> Pinned(IReadOnlyList<Snippet> snippets, IEnumerable<string> pinned)
+    {
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<Snippet>();
+        foreach (string id in pinned)
+            if (!string.IsNullOrEmpty(id) && taken.Add(id) && snippets.FirstOrDefault(s => s.Id == id) is { } snippet) result.Add(snippet);
+        return result;
+    }
+
+    /// <summary>The ids of the buttons after pinning, unpinning or moving one (Edit-PSTermSnippetPins).
+    /// <paramref name="existing"/>: the ids of the snippets there are, so that a button moves past one whose
+    /// snippet is not there (that one's pin is kept).</summary>
+    public static List<string> EditPins(IEnumerable<string> pinned, string id, PinAction action, IEnumerable<string>? existing = null)
+    {
+        var list = pinned.Where(x => !string.IsNullOrEmpty(x)).Distinct(StringComparer.Ordinal).ToList();
+        if (action == PinAction.Pin) { if (!list.Contains(id)) list.Add(id); }
+        else if (action == PinAction.Unpin) list.Remove(id);
+        else
+        {
+            var there = existing?.ToHashSet(StringComparer.Ordinal);
+            var shown = list.Where(x => there == null || there.Contains(x)).ToList();
+            int at = shown.IndexOf(id), to = at + (action == PinAction.Left ? -1 : 1);
+            if (at >= 0 && to >= 0 && to < shown.Count)
+            {
+                int a = list.IndexOf(id), b = list.IndexOf(shown[to]);
+                (list[a], list[b]) = (list[b], list[a]);
+            }
+        }
+        return list;
+    }
 
     /// <summary>The saved snippets (a few examples the first time). A file that cannot be read is kept
     /// aside, so the next save cannot destroy it.</summary>
