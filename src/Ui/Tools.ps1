@@ -882,7 +882,7 @@ function Show-PSTermSnippetManager {
     $textBox.Height = [int](190 * $scale)
     [void](Add-PSTermField $right 'Commands' $textBox $theme -Tip 'One command per line. A line starting with ! is a comment and is not sent. {{name}} marks a value that is asked for when the snippet is used; {{name}} and {{host}} are filled in from the connection. Lines starting with @ wait or type for you: @wait <pattern>, @timeout <seconds>, @sleep <seconds>, @secret <credential name>, @type <text>.' -Tips $shell.Tips)
 
-    $onBar = New-PSTermCheckField 'Show as a button on the snippet bar' $false
+    $onBar = New-PSTermCheckField 'Show as button on snippet bar' $false
     [void](Add-PSTermField $right '' $onBar $theme -Tip 'The snippet gets a button under the terminal. One click sends it the same way as from the Snippets menu.' -Tips $shell.Tips)
 
     $hint = New-Object System.Windows.Forms.Label
@@ -1079,7 +1079,12 @@ function Show-PSTermBroadcastDialog {
 
     $entries = @()
     $i = 0
-    foreach ($tab in @($State.Tabs)) { $entries += [pscustomobject]@{ Id = [string]$i; Tab = $tab }; $i++ }
+    # The tabs of a workspace that is out of sight are left out: nothing is sent to what cannot be seen.
+    $elsewhere = @(if ($State.PSObject.Properties['WorkspaceSets']) { foreach ($set in @($State.WorkspaceSets.Values)) { $set.Items } })
+    foreach ($tab in @($State.Tabs)) {
+        if ($elsewhere -contains $tab.Item) { continue }
+        $entries += [pscustomobject]@{ Id = [string]$i; Tab = $tab }; $i++
+    }
 
     $hint = New-Object System.Windows.Forms.Label
     $hint.Text = "Check the tabs that should receive the line. It is typed into each of them and run, exactly as written. A tab that is not connected, or is waiting for a password, is skipped."
@@ -1263,7 +1268,7 @@ function Invoke-PSTermImportCsv {
     $notesBox = Add-PSTermField $grid 'Notes column' (New-PSTermComboField -Items $columns -Value $guess.Notes) $theme -Tip 'The column copied into the connection''s notes.' -Tips $tips
     $groupBox = Add-PSTermField $grid 'Subfolders by' (New-PSTermComboField -Items $columns -Value $guess.Folder) $theme -Tip 'Sort the connections into a subfolder per value of this column, for example one folder per switch model. Choose the empty entry for none.' -Tips $tips
     $folderBox = Add-PSTermField $grid 'Into folder' (New-PSTermComboField -Items (Get-PSTermAllFolderPaths -Store $State.Store) -Value $Folder -Editable) $theme -Tip 'The folder the imported connections go into. A new name creates it. New connections start from that folder''s default settings.' -Tips $tips
-    $stripBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remove the prefix length from addresses (10.0.0.5/24 -> 10.0.0.5)' $true) $theme -Tip 'NetBox and most IPAM exports write addresses with their subnet mask length, which ssh cannot use.' -Tips $tips
+    $stripBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remove prefix length from addresses (10.0.0.5/24 -> 10.0.0.5)' $true) $theme -Tip 'NetBox and most IPAM exports write addresses with their subnet mask length, which ssh cannot use.' -Tips $tips
 
     # A read-only box without scroll bars: a ListBox would bring a white system scroll
     # bar into a dark dialog, and a preview this short does not need one.
@@ -1341,7 +1346,7 @@ function Select-PSTermImportFolder {
         -Tip 'The folder the imported connections go into: one that exists, or a new name to create it. (top level): not in a folder. New connections take that folder''s default settings.'
     $keep = $null
     if ($subfolders.Count) {
-        $keep = Add-PSTermField $grid '' (New-PSTermCheckField "Keep the $(Format-PSTermCount $subfolders.Count 'subfolder') from $Source" $true) $theme -Tips $shell.Tips `
+        $keep = Add-PSTermField $grid '' (New-PSTermCheckField "Keep $(Format-PSTermCount $subfolders.Count 'subfolder') from $Source" $true) $theme -Tips $shell.Tips `
             -Tip 'On: the folders of the source are made inside the chosen folder. Off: every connection goes straight into the chosen folder.'
     }
     $hint = New-Object System.Windows.Forms.Label
@@ -1480,7 +1485,7 @@ function Invoke-PSTermImportNetBox {
         $queryBox = Add-PSTermField $grid 'Filter' (New-PSTermTextField $values.Query) $theme -Tip 'Optional, as NetBox writes it in a URL: site=ams1&role=switch&status=active. Empty reads every device.' -Tips $tips
         $groupBox = Add-PSTermField $grid 'Subfolders by' (New-PSTermComboField -Items @($groups.Keys) -Value (@($groups.Keys | Where-Object { $groups[$_] -eq $values.Group })[0])) $theme -Tip 'Sort the devices into a folder per site, per role, or per site and then role.' -Tips $tips
         $folderBox = Add-PSTermField $grid 'Into folder' (New-PSTermComboField -Items (Get-PSTermAllFolderPaths -Store $State.Store) -Value $values.Folder -Editable) $theme -Tip 'The folder the devices go into. A new name creates it.' -Tips $tips
-        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember the address and token (encrypted)' $remembered) $theme -Tip 'Keeps them in the same encrypted store as passwords, so the next import needs only a click. Uncheck to forget them.' -Tips $tips
+        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember address and token (encrypted)' $remembered) $theme -Tip 'Keeps them in the same encrypted store as passwords, so the next import needs only a click. Uncheck to forget them.' -Tips $tips
 
         $hint = New-Object System.Windows.Forms.Label
         $hint.Dock = 'Fill'
@@ -1632,7 +1637,7 @@ function Show-PSTermBackupCompare {
     $folderBox.Add_Leave({ & $loadDevices }.GetNewClosure())
     $folderBox.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; & $loadDevices } }.GetNewClosure())
     $browse.Add_Click({
-        $path = Select-PSTermFolder -Owner $shell.Form -Title 'The folder with the saved configurations (a subfolder per device)' -Current $folderBox.Text.Trim()
+        $path = Select-PSTermFolder -Owner $shell.Form -Title 'Folder with saved configurations (a subfolder per device)' -Current $folderBox.Text.Trim()
         if ($path) { $folderBox.Text = $path; & $loadDevices }
     }.GetNewClosure())
     $copy.Add_Click({ if ($view.Text) { try { [System.Windows.Forms.Clipboard]::SetText($view.Text) } catch { } } }.GetNewClosure())
@@ -2044,6 +2049,8 @@ function Switch-PSTermProfileFolder {
     $default = Join-Path $State.Root 'Profiles'
     $text = $Folder.Trim().Trim('"')
     $new = if ($text) { [System.IO.Path]::Combine($State.Root, [System.Environment]::ExpandEnvironmentVariables($text)) } else { $default }
+    # The workspaces belong to the folder being left too: back to the standard tabs.
+    if (Get-PSTermWorkspaceId -State $State) { Switch-PSTermWorkspaceView -State $State -Id '' }
     # What is folded and how wide the list is belong to the folder being left.
     Save-PSTermWindowLayout -State $State
     if (-not (Test-Path -LiteralPath $new)) { New-Item -ItemType Directory -Path $new -Force -ErrorAction Stop | Out-Null }
@@ -2065,6 +2072,8 @@ function Switch-PSTermProfileFolder {
     $State.Collapsed.Clear()
     foreach ($tag in @($settings.collapsedFolders)) { if ($tag) { $State.Collapsed[[string]$tag] = $true } }
     $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
+    Set-PSTermToolbar -State $State -Settings $settings
+    Set-PSTermWorkspaceSidebar -State $State -Visible ([bool]$settings.workspaceSidebar)
     # The keys and the split view of the profile switched to, not the one left.
     $State.KeyMap = $null
     $layout = $(if (Get-PSTermLayoutSpec -Layout ([string]$settings.paneLayout)) { [string]$settings.paneLayout } else { 'Single' })
@@ -2324,10 +2333,17 @@ function Show-PSTermSettings {
         -Tip 'The baud rate used when a detected port is opened. Cisco consoles use 9600.'
     $dnsDomain = Add-PSTermField $general 'DNS domain' (New-PSTermTextField ([string]$settings.dnsDomain)) $theme -Tips $shell.Tips `
         -Tip 'Added to short host names (sw1 becomes sw1.corp.example) when connecting and when checking names in DNS, for connections and folders that set no domain of their own. Empty: Windows'' own DNS search list.'
-    $reopen = Add-PSTermField $general '' (New-PSTermCheckField 'Open the sessions again that were open when PSTerm closed' ([bool]$settings.reopenSessions)) $theme -Tips $shell.Tips `
+    $reopen = Add-PSTermField $general '' (New-PSTermCheckField 'Reopen sessions that were open when PSTerm closed' ([bool]$settings.reopenSessions)) $theme -Tips $shell.Tips `
         -Tip 'PSTerm remembers which tabs were open when you close it, and connects them again at the next start. Passwords are not kept with them.'
     $updates = Add-PSTermField $general '' (New-PSTermCheckField 'Check for updates once a day' ([bool]$settings.checkForUpdates)) $theme -Tips $shell.Tips `
         -Tip 'Asks GitHub whether there is a newer release of PSTerm and shows an Update button beside Menu when there is. Nothing but the question is sent. Menu > Check for updates asks at any time.'
+
+    $quickBar = Add-PSTermField $general '' (New-PSTermCheckField 'Show Connect to bar at top' ([bool]$settings.showQuickBar)) $theme -Tips $shell.Tips `
+        -Tip 'The box that connects to what is typed in it. Without it the Menu button moves into the toolbar; the key for the box still brings it up while you type.'
+    $wsSidebar = Add-PSTermField $general '' (New-PSTermCheckField 'Show workspace list beside terminals' ([bool]$settings.workspaceSidebar)) $theme -Tips $shell.Tips `
+        -Tip 'A list of your workspaces on the right: double-click one to switch to its tabs.'
+    $toolbarButton = & $addButton $general 'Toolbar' 'Customize...' 'Arrange the toolbar: its rows, what each shows, and which buttons are where, commands from the menu included. Applies at once.'
+    $toolbarButton.Add_Click({ Show-PSTermToolbarDialog -State $State }.GetNewClosure())
 
     & $addHeading $general 'Your files'
     $folderRow = New-PSTermPickRow -Control (New-PSTermTextField $folderNow) -Button 'Browse...'
@@ -2336,7 +2352,7 @@ function Show-PSTermSettings {
     $folderBox.AccessibleName = 'Profile folder'
     $shell.Tips.SetTip($folderRow.Controls[1], 'Pick a folder.')
     $folderRow.Controls[1].Add_Click({
-        $path = Select-PSTermFolder -Owner $shell.Form -Title 'The folder for connections, credentials, settings and snippets' -Current $folderBox.Text.Trim()
+        $path = Select-PSTermFolder -Owner $shell.Form -Title 'Folder for connections, credentials, settings and snippets' -Current $folderBox.Text.Trim()
         if ($path) { $folderBox.Text = $path }
     }.GetNewClosure())
     $master = & $addButton $general 'Master password' 'Set up...' 'Lets every PC that uses the same profile folder read the saved passwords. Applies at once, to the profile folder in use now.'
@@ -2377,15 +2393,15 @@ function Show-PSTermSettings {
         -Tip 'Copy the selection, or paste: as in Windows Terminal - with text selected a right-click copies it, without, it pastes. Copy the selection and paste it in: as in PuTTY or SecureCRT, the selected text is typed straight into the terminal. Paste: always paste. Show a menu: Copy, Paste, Select all, Find and more.'
     $copySelect = Add-PSTermField $terminal '' (New-PSTermCheckField 'Copy text as soon as it is selected' ([bool]$settings.copyOnSelect)) $theme -Tips $shell.Tips `
         -Tip 'Puts the selected text on the clipboard when you let go of the mouse button, without Ctrl+C.'
-    $readable = Add-PSTermField $terminal '' (New-PSTermCheckField 'Keep text readable on the background' ((-not $settings.PSObject.Properties['keepReadable']) -or [bool]$settings.keepReadable)) $theme -Tips $shell.Tips `
+    $readable = Add-PSTermField $terminal '' (New-PSTermCheckField 'Keep text readable on background' ((-not $settings.PSObject.Properties['keepReadable']) -or [bool]$settings.keepReadable)) $theme -Tips $shell.Tips `
         -Tip 'A device can send text in a color that is almost the background, black on a dark terminal for example, so lines seem to be missing until you select them. With this on, such text is lightened or darkened until it can be read. Colors that already read well are not touched.'
     $lineTimes = Add-PSTermField $terminal '' (New-PSTermCheckField 'Show when each line arrived' ([bool]$settings.showLineTimes)) $theme -Tips $shell.Tips `
         -Tip 'The time at the right end of a line, where the line leaves room, once for each second of output.'
     $announce = Add-PSTermField $terminal '' (New-PSTermCheckField 'Announce new output to screen readers' ([bool]($settings.PSObject.Properties['announceOutput'] -and $settings.announceOutput))) $theme -Tips $shell.Tips `
         -Tip 'For Narrator, NVDA and the like: new output of the terminal you are typing in is read out, at most once a second. Password prompts are never announced.'
-    $widthChoices = @('Fit the window', '80', '132', '160', '200', '250')
-    $columns = Add-PSTermField $terminal 'Width (columns)' (New-PSTermComboField -Items $widthChoices -Value $(if ((ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) -gt 0) { [string](ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) } else { 'Fit the window' }) -Editable) $theme -Tips $shell.Tips `
-        -Tip 'How many columns the device is told the terminal has, for connections and folders that set none. Fit the window: as many as fit, changing with the window. A number (20 to 500) keeps long lines from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways.'
+    $widthChoices = @('Fit window', '80', '132', '160', '200', '250')
+    $columns = Add-PSTermField $terminal 'Width (columns)' (New-PSTermComboField -Items $widthChoices -Value $(if ((ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) -gt 0) { [string](ConvertTo-PSTermColumns -Text ([string]$settings.terminalColumns)) } else { 'Fit window' }) -Editable) $theme -Tips $shell.Tips `
+        -Tip 'How many columns the device is told the terminal has, for connections and folders that set none. Fit window: as many as fit, changing with the window. A number (20 to 500) keeps long lines from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways.'
 
     # Every colour box on both colour pages, by its settings key.
     $rows = [ordered]@{}
@@ -2610,6 +2626,8 @@ function Show-PSTermSettings {
     $settings.highlightKeywords = $highlight.Checked
     $settings.checkForUpdates = $updates.Checked
     $settings.reopenSessions = $reopen.Checked
+    $settings.showQuickBar = $quickBar.Checked
+    $settings.workspaceSidebar = $wsSidebar.Checked
     $settings.dnsDomain = $chosen.Dns
     $settings.keyBindings = $chosen.Keys
     # Keys of snippets this window did not list (another PC's file, say) are kept.
@@ -2638,6 +2656,8 @@ function Show-PSTermSettings {
 
     $State.Theme = New-PSTermChromeTheme -Mode $settings.theme -Settings $settings
     Apply-PSTermTheme -State $State
+    Set-PSTermToolbar -State $State -Settings $settings
+    Set-PSTermWorkspaceSidebar -State $State -Visible ([bool]$settings.workspaceSidebar)
     Update-PSTermHighlights -State $State
     Update-PSTermTerminalOptions -State $State
     if ($State.PSObject.Properties['KeyMap']) { $State.KeyMap = $null }
@@ -2674,7 +2694,7 @@ function Add-PSTermProfileMenu {
     $add.Add_Click({ Add-PSTermProfileEntry -State $State }.GetNewClosure())
     $others = @($list | Where-Object { $_.Folder -and -not $_.Current })
     if ($others.Count) {
-        $remove = $item.DropDownItems.Add('Take off the list')
+        $remove = $item.DropDownItems.Add('Take off list')
         $remove.ToolTipText = 'The folder and its files stay as they are.'
         $remove.DropDown.Renderer = $Menu.Renderer
         $remove.DropDown.BackColor = $State.Theme.Surface

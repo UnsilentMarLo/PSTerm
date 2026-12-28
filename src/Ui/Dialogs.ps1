@@ -251,7 +251,8 @@ function Get-PSTermEditorValues {
     $phrase = Get-PSTermCredentialById -Store $Store -Id ([string]$p.ssh.passphraseCredentialId)
     @{
         type = [string]$p.type
-        device = [string](@($DriverList | Where-Object { $_.Name -eq $preset } | Select-Object -First 1 | ForEach-Object { $_.Description }))
+        device = $(if ([string]$p.type -eq 'Shell' -and -not ($p.PSObject.Properties['devicePreset'] -and $p.devicePreset)) { $script:PSTermNotADevice }
+            else { [string](@($DriverList | Where-Object { $_.Name -eq $preset } | Select-Object -First 1 | ForEach-Object { $_.Description })) })
         sshPort = [string]$p.ssh.port; sshKey = [string]$p.ssh.identityFile; sshJump = [string]$p.ssh.proxyJump
         advCert = [string]$p.ssh.certificateFile; advOnly = [string][bool]$p.ssh.identitiesOnly; advRsa = [string][bool]$p.ssh.rsaSha1
         advPassphrase = $(if ($phrase) { [string]$phrase.name } else { '(ask me)' })
@@ -275,7 +276,7 @@ function Get-PSTermEditorValues {
         termFore = [string]$p.terminal.foreground; termBack = [string]$p.terminal.background; termCursor = [string]$p.terminal.cursor
         termHighlight = $(if ($p.terminal.highlight) { [string]$p.terminal.highlight } else { '(default)' })
         dnsDomain = $(if ($p.PSObject.Properties['dnsDomain']) { [string]$p.dnsDomain } else { '' })
-        termColumns = $(if (-not $p.terminal.PSObject.Properties['columns'] -or -not $p.terminal.columns) { '(default)' } elseif ($p.terminal.columns -eq 'Fit') { 'Fit the window' } else { [string]$p.terminal.columns })
+        termColumns = $(if (-not $p.terminal.PSObject.Properties['columns'] -or -not $p.terminal.columns) { '(default)' } elseif ($p.terminal.columns -eq 'Fit') { 'Fit window' } else { [string]$p.terminal.columns })
         termFont = [string]$p.terminal.fontFamily; termFontSize = [string]$p.terminal.fontSize
         termScrollback = [string]$p.terminal.scrollback; termAltEscape = [string][bool]$p.terminal.altSendsEscape
         termCtrlC = [string][bool]$p.terminal.ctrlCAbort
@@ -588,7 +589,15 @@ function Invoke-PSTermEditProfile {
     $presetLabels = @($driverList | ForEach-Object { [string]$_.Description })
     $currentPreset = Get-PSTermProfilePreset -Profile $Profile
     $currentLabel = [string](@($driverList | Where-Object { $_.Name -eq $currentPreset } | Select-Object -First 1 | ForEach-Object { $_.Description }))
-    $presetBox = Add-PSTermField $general 'Device type' (New-PSTermComboField -Items $presetLabels -Value $currentLabel) $theme -Tip 'The kind of device this is. Plugins, rollouts and scripts use it to know the prompts, the pager and the commands to save or to undo a change. Cisco IOS / IOS XE is the default.'
+    # A local shell has one choice more, and it is the default there.
+    $notADevice = $script:PSTermNotADevice
+    $ciscoLabel = [string](@($driverList | Where-Object { $_.Name -eq 'cisco-ios' } | Select-Object -First 1 | ForEach-Object { $_.Description }))
+    if ([string]$Profile.type -eq 'Shell') {
+        $presetLabels = @($notADevice) + $presetLabels
+        if (-not ($Profile.PSObject.Properties['devicePreset'] -and $Profile.devicePreset)) { $currentLabel = $notADevice }
+    }
+    $typeShown = @{ Type = [string]$Profile.type }
+    $presetBox = Add-PSTermField $general 'Device type' (New-PSTermComboField -Items $presetLabels -Value $currentLabel) $theme -Tip 'The kind of device this is. Plugins, rollouts and scripts use it to know the prompts, the pager and the commands to save or to undo a change. Cisco IOS / IOS XE is the default, except for a Shell (a program on this PC), which is none. With a Cisco type, Ctrl+C also sends Cisco''s stop key.'
     $dnsBox = Add-PSTermField $general 'DNS domain' (New-PSTermTextField ([string]$(if ($Profile.PSObject.Properties['dnsDomain']) { $Profile.dnsDomain } else { '' }))) $theme -Tip 'Added to a short host name when connecting and when checking names: host sw1 with domain site.example connects to sw1.site.example. Empty: the folder''s domain, else the one in Settings, else Windows'' own DNS search list. Set it on a folder to give all its connections their site''s domain.'
 
     # ---- per-transport panels ------------------------------------------
@@ -614,11 +623,11 @@ function Invoke-PSTermEditProfile {
     $sshKeepAlive= Add-PSTermField $sshGrid 'Keep-alive (s)'(New-PSTermTextField $Profile.ssh.keepAliveSeconds) $theme -Tip 'Send a keep-alive this often so idle sessions are not dropped. 0 turns it off.'
     $sshAccept   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Accept new host keys automatically' ([bool]$Profile.ssh.autoAcceptHostKey)) $theme -Tip "Trust a device's host key the first time without asking. A key that later CHANGES is still refused, because that is what someone intercepting the connection looks like. Switched on for a folder, it holds for every connection in it and in its subfolders."
     $sshOwnKey   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Keep this connection''s host key separately' ([bool]($Profile.ssh.PSObject.Properties['ownHostKey'] -and $Profile.ssh.ownHostKey))) $theme -Tip 'Remember the host key under this connection instead of under the address (ssh HostKeyAlias). For networks that reuse addresses, such as several customers'' 192.168.1.1: each connection has its own key, and a changed key is still noticed. When you switch this on, you are asked about the key once more.'
-    $sshAgent    = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Forward the SSH agent' ([bool]$Profile.ssh.forwardAgent)) $theme -Tip 'Let the device use your SSH agent for onward connections.'
+    $sshAgent    = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Forward SSH agent' ([bool]$Profile.ssh.forwardAgent)) $theme -Tip 'Let the device use your SSH agent for onward connections.'
     $sshCompress = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Enable compression' ([bool]$Profile.ssh.compression)) $theme -Tip 'Compress the connection. Helps on slow links, costs CPU on fast ones.'
     $sshLegacy   = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Allow legacy ciphers and key exchange (older equipment)' ([bool]$Profile.ssh.allowLegacyAlgorithms)) $theme -Tip 'Older switches only offer algorithms that current OpenSSH disables. Turn this on for such a device. The SSH advanced page allows exactly the algorithms one device needs, which is safer than this blanket list.'
 
-    $sshReconnect = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, then less often, for about ten minutes. It does not try again after a refused login or after you log out.'
+    $sshReconnect = Add-PSTermField $sshGrid '' (New-PSTermCheckField 'Reconnect automatically if connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, then less often, for about ten minutes. It does not try again after a refused login or after you log out.'
 
     $telnetGrid = New-PSTermFieldGrid
     $telnetHost = Add-PSTermField $telnetGrid 'Host' (New-PSTermTextField $Profile.telnet.host) $theme -Tip 'The device''s IP address or host name.'
@@ -634,7 +643,7 @@ function Invoke-PSTermEditProfile {
     $telnetBin  = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Request 8-bit binary mode (needed for UTF-8)' ([bool]$Profile.telnet.binary)) $theme -Tip 'Ask for 8-bit clean transmission, needed for anything outside plain ASCII.'
     $telnetKeep = Add-PSTermField $telnetGrid 'Keep-alive (s)' (New-PSTermTextField $Profile.telnet.keepAliveSeconds) $theme -Tip 'Send a no-op this often to hold idle sessions open. 0 turns it off.'
 
-    $telnetReconnect = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Reconnect automatically if the connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, then less often, for about ten minutes. It does not try again after a refused login or after you log out.'
+    $telnetReconnect = Add-PSTermField $telnetGrid '' (New-PSTermCheckField 'Reconnect automatically if connection drops' ([bool]$Profile.autoReconnect)) $theme -Tip 'Open the connection again by itself when it is lost, for example while the device reloads: after 10 seconds, then less often, for about ten minutes. It does not try again after a refused login or after you log out.'
 
     $serialGrid = New-PSTermFieldGrid
     $serialPorts = @($script:PSTermAutoPortText) + @([PSTerm.Backends.SerialBackend]::GetPortNames())
@@ -646,7 +655,7 @@ function Invoke-PSTermEditProfile {
     $serialFlow = Add-PSTermField $serialGrid 'Flow control' (New-PSTermComboField -Items @([enum]::GetNames([System.IO.Ports.Handshake]) | ForEach-Object { Get-PSTermValueLabel $_ }) -Value (Get-PSTermValueLabel $Profile.serial.handshake)) $theme -Tip 'None for console cables.'
     $serialDtr  = Add-PSTermField $serialGrid '' (New-PSTermCheckField 'Assert DTR (most USB console adapters need this)' ([bool]$Profile.serial.dtrEnable)) $theme -Tip 'Raise the DTR line. Many USB console adapters stay silent without it.'
     $serialRts  = Add-PSTermField $serialGrid '' (New-PSTermCheckField 'Assert RTS' ([bool]$Profile.serial.rtsEnable)) $theme -Tip 'Raise the RTS line, which some devices require.'
-    $serialReconnect = Add-PSTermField $serialGrid '' (New-PSTermCheckField 'Reopen the port automatically if the adapter is unplugged' ([bool]$Profile.serial.reconnect)) $theme -Tip 'If the cable is pulled and plugged back in, carry on in the same tab.'
+    $serialReconnect = Add-PSTermField $serialGrid '' (New-PSTermCheckField 'Reopen port automatically if adapter is unplugged' ([bool]$Profile.serial.reconnect)) $theme -Tip 'If the cable is pulled and plugged back in, carry on in the same tab.'
 
     # An adapter Windows cannot use does not show in the list of ports: say why. Looked up only when the
     # serial page is shown, on a worker thread, so the window opens at once.
@@ -774,12 +783,12 @@ function Invoke-PSTermEditProfile {
     $termPreview = New-PSTermTerminalPreview -Font (New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)) -Scale $scale
     [void](Add-PSTermField $termGrid 'Preview' $termPreview $theme)
     $termHighlight = Add-PSTermField $termGrid 'Highlight keywords' (New-PSTermComboField -Items @('(default)', 'On', 'Off') -Value $ownValues.termHighlight) $theme -Tip 'Paint words such as down, err-disabled and % Invalid input in color. (default): the folder''s choice, else the one in Settings.'
-    $termColumns = Add-PSTermField $termGrid 'Width (columns)' (New-PSTermComboField -Items @('(default)', 'Fit the window', '80', '132', '160', '200', '250') -Value $ownValues.termColumns -Editable) $theme -Tip 'How many columns the device is told the terminal has. Fit the window: as many as fit, changing with the window. A number keeps long lines (show running-config, wide tables) from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways. (default): the folder''s, else the one in Settings.'
+    $termColumns = Add-PSTermField $termGrid 'Width (columns)' (New-PSTermComboField -Items @('(default)', 'Fit window', '80', '132', '160', '200', '250') -Value $ownValues.termColumns -Editable) $theme -Tip 'How many columns the device is told the terminal has. Fit window: as many as fit, changing with the window. A number keeps long lines (show running-config, wide tables) from wrapping; when it is wider than the window, Shift + mouse wheel scrolls sideways. (default): the folder''s, else the one in Settings.'
     $termFont = Add-PSTermField $termGrid 'Font' (New-PSTermComboField -Items (Get-PSTermAvailableMonospaceFonts) -Value ([string]$Profile.terminal.fontFamily) -Editable) $theme -Tip 'A fixed-width font for the terminal.'
     $termFontSize = Add-PSTermField $termGrid 'Font size' (New-PSTermTextField $Profile.terminal.fontSize) $theme -Tip 'Font size in points.'
     $termScrollback = Add-PSTermField $termGrid 'Scrollback lines' (New-PSTermTextField $Profile.terminal.scrollback) $theme -Tip 'How many lines are kept to scroll back through.'
     $termAltEscape = Add-PSTermField $termGrid '' (New-PSTermCheckField 'Alt sends Escape (meta key)' ([bool]$Profile.terminal.altSendsEscape)) $theme -Tip 'Alt+key sends Escape then the key, which is what Emacs-style editing on a device expects.'
-    $termCtrlC = Add-PSTermField $termGrid '' (New-PSTermCheckField 'Ctrl+C also stops a running ping (sends Ctrl+Shift+6)' ([bool]$Profile.terminal.ctrlCAbort)) $theme -Tip 'Cisco devices stop a ping, a traceroute or a long listing with Ctrl+Shift+6, not Ctrl+C. With this on, Ctrl+C sends both while a command is still printing. At a prompt it stays a plain Ctrl+C.'
+    $termCtrlC = Add-PSTermField $termGrid '' (New-PSTermCheckField 'Ctrl+C also stops a running ping (sends Ctrl+Shift+6)' ([bool]$Profile.terminal.ctrlCAbort)) $theme -Tip 'Cisco devices stop a ping, a traceroute or a long listing with Ctrl+Shift+6, not Ctrl+C. With this on, Ctrl+C sends both while a command is still printing. At a prompt it stays a plain Ctrl+C. Only for connections whose device type is a Cisco one; every other type always gets a plain Ctrl+C.'
 
     $backspaceHint = New-PSTermLabel -Text "Tip: if Backspace prints ^H or ~ on a device, switch it to the other setting." -Theme $theme
     $backspaceHint.Tag = 'muted'; $backspaceHint.ForeColor = $theme.TextMuted
@@ -795,7 +804,7 @@ function Invoke-PSTermEditProfile {
     $logAppend = Add-PSTermField $logGrid '' (New-PSTermCheckField 'Append rather than overwrite' ([bool]$Profile.logging.append)) $theme -Tip 'Add to an existing log file instead of starting it again.'
     $logRotate = Add-PSTermField $logGrid 'Roll over at (bytes, 0 = never)' (New-PSTermTextField $Profile.logging.maxBytes) $theme -Tip 'Start a new log file once this size is reached. 0 never rolls over.'
     $logFollowOwn = if ($Profile.logging.PSObject.Properties['useFolder']) { [bool]$Profile.logging.useFolder } else { $true }
-    $logFollow = Add-PSTermField $logGrid '' (New-PSTermCheckField 'Use the folder''s log settings when logging is off here' $logFollowOwn) $theme -Tip 'When a folder above has logging on, its connections write logs the way the folder says, also ones that were there before. Uncheck to leave this connection out. Logging switched on here always uses the settings on this page.'
+    $logFollow = Add-PSTermField $logGrid '' (New-PSTermCheckField 'Use folder''s log settings when logging is off here' $logFollowOwn) $theme -Tip 'When a folder above has logging on, its connections write logs the way the folder says, also ones that were there before. Uncheck to leave this connection out. Logging switched on here always uses the settings on this page.'
     if ($FolderMode) { $logFollow.Visible = $false }
     $logFromFolder = New-PSTermLabel -Text '' -Theme $theme
     $logFromFolder.Tag = 'muted'
@@ -827,7 +836,7 @@ function Invoke-PSTermEditProfile {
     $credNames = $loginNames
     $currentCred = Get-PSTermCredentialById -Store $State.Store -Id ([string]$Profile.autoEnable.credentialId)
     $enableCred = Add-PSTermField $enableGrid 'Credential' (New-PSTermComboField -Items $credNames -Value $(if ($currentCred) { [string]$currentCred.name } else { '(none)' })) $theme -Tip 'The saved credential whose password answers the enable prompt. Manage them with Credentials on the toolbar.'
-    $enableUser = Add-PSTermField $enableGrid '' (New-PSTermCheckField 'The device asks for the credential''s user name first' ([bool]$Profile.autoEnable.useUsername)) $theme -Tip 'Check this when the device asks for a user name before the enable password. Leave it off for the usual password-only enable.'
+    $enableUser = Add-PSTermField $enableGrid '' (New-PSTermCheckField 'Device asks for credential''s user name first' ([bool]$Profile.autoEnable.useUsername)) $theme -Tip 'Check this when the device asks for a user name before the enable password. Leave it off for the usual password-only enable.'
     $manageCreds = New-Object System.Windows.Forms.Button
     $manageCreds.Text = 'Manage credentials'
     $manageCreds.Height = $rowHeight
@@ -978,6 +987,18 @@ function Invoke-PSTermEditProfile {
     # Show only the panel for the selected transport.
     $updateVisibility = {
         $selected = [string]$typeBox.SelectedItem
+        # The device type follows the type while it is still at the default of the one before.
+        if ($selected -ne $typeShown.Type) {
+            if ($selected -eq 'Shell') {
+                $presetBox.Items.Insert(0, $notADevice)
+                if ([string]$presetBox.SelectedItem -eq $ciscoLabel) { $presetBox.SelectedItem = $notADevice }
+            }
+            elseif ($typeShown.Type -eq 'Shell') {
+                if ([string]$presetBox.SelectedItem -eq $notADevice) { $presetBox.SelectedItem = $ciscoLabel }
+                $presetBox.Items.Remove($notADevice)
+            }
+            $typeShown.Type = $selected
+        }
         $sshGrid.Visible    = ($selected -eq 'SSH')
         $telnetGrid.Visible = ($selected -eq 'Telnet')
         $serialGrid.Visible = ($selected -eq 'Serial')
@@ -996,6 +1017,26 @@ function Invoke-PSTermEditProfile {
     & $updateVisibility
 
     Set-PSTermFormTheme -Control $dialog -Theme $theme
+
+    # The size above is a starting point. With the font and the scaling of this screen it may not hold all the
+    # page names or the whole first page: the window takes what they need, as far as the screen allows.
+    $dialog.Add_Shown({
+        $first = $dialogPages[0].Page
+        $first.PerformLayout()
+        $wide = [Math]::Max(0, $pageStrip.RowWidth - $pageStrip.ClientSize.Width)
+        $tall = [Math]::Max(0, $first.DisplayRectangle.Height - $first.ClientSize.Height)
+        if (-not ($wide -or $tall)) { return }
+        $area = [System.Windows.Forms.Screen]::FromControl($dialog).WorkingArea
+        $width = [Math]::Min($dialog.Width + $wide, $area.Width)
+        $height = [Math]::Min($dialog.Height + $tall, $area.Height)
+        $left = $dialog.Left - [int](($width - $dialog.Width) / 2)
+        $top = $dialog.Top - [int](($height - $dialog.Height) / 2)
+        if ($area.IntersectsWith($dialog.Bounds)) {
+            $left = [Math]::Max($area.Left, [Math]::Min($left, $area.Right - $width))
+            $top = [Math]::Max($area.Top, [Math]::Min($top, $area.Bottom - $height))
+        }
+        $dialog.SetBounds($left, $top, $width, $height)
+    }.GetNewClosure())
 
     # A saved login replaces the typed user name and password. The SSH and Telnet pages share the choice.
     $applyLogin = {
@@ -1221,7 +1262,8 @@ function Invoke-PSTermEditProfile {
     }
     $Profile.type = [string]$typeBox.SelectedItem
     $pickedPreset = [string](@($driverList | Where-Object { $_.Description -eq [string]$presetBox.SelectedItem } | Select-Object -First 1 | ForEach-Object { $_.Name }))
-    $Profile | Add-Member -NotePropertyName devicePreset -NotePropertyValue $(if ($pickedPreset -and $pickedPreset -ne 'cisco-ios') { $pickedPreset } else { '' }) -Force
+    # "No name" means the default: Cisco IOS, and for a shell no network device, so a shell names Cisco IOS.
+    $Profile | Add-Member -NotePropertyName devicePreset -NotePropertyValue $(if ($pickedPreset -and ($Profile.type -eq 'Shell' -or $pickedPreset -ne 'cisco-ios')) { $pickedPreset } else { '' }) -Force
     $Profile | Add-Member -NotePropertyName dnsDomain -NotePropertyValue ($dnsBox.Text.Trim().Trim('.')) -Force
     $Profile.autoReconnect = $(if ($Profile.type -eq 'SSH') { [bool]$sshReconnect.Checked } elseif ($Profile.type -eq 'Telnet') { [bool]$telnetReconnect.Checked } else { $false })
 
@@ -1293,7 +1335,7 @@ function Invoke-PSTermEditProfile {
     $Profile.terminal.cursor = Format-PSTermColorText -Text $termCursor.Text
     $Profile.terminal.highlight = $(if ($termHighlight.SelectedIndex -gt 0) { [string]$termHighlight.SelectedItem } else { '' })
     $columnsText = $termColumns.Text.Trim()
-    $columnsValue = $(if ($columnsText -eq 'Fit the window') { 'Fit' } elseif (ConvertTo-PSTermColumns -Text $columnsText) { [string](ConvertTo-PSTermColumns -Text $columnsText) } else { '' })
+    $columnsValue = $(if ($columnsText -eq 'Fit window') { 'Fit' } elseif (ConvertTo-PSTermColumns -Text $columnsText) { [string](ConvertTo-PSTermColumns -Text $columnsText) } else { '' })
     if ($Profile.terminal.PSObject.Properties['columns']) { $Profile.terminal.columns = $columnsValue }
     else { $Profile.terminal | Add-Member -NotePropertyName columns -NotePropertyValue $columnsValue }
     $Profile.terminal.fontFamily = $termFont.Text.Trim()
@@ -1468,14 +1510,18 @@ function Show-PSTermCommandPalette {
     $keySettings = Import-PSTermSettings -Root $State.Root
     $keyOf = { param($action, $fallback) $text = Get-PSTermKeyText -Settings $keySettings -Action $action; $(if ($text) { $text } else { $fallback }) }
     Add-Command 'New connection...'      'Save a new connection'       { Invoke-PSTermNewConnection -State $State }.GetNewClosure()
+    Add-Command 'Customize toolbar...' 'Choose toolbar buttons' { Show-PSTermToolbarDialog -State $State }.GetNewClosure()
+    Add-Command 'Undo connection list change' 'Take back last list change' { Invoke-PSTermUndo -State $State }.GetNewClosure()
+    Add-Command 'Redo connection list change' 'Do undone change again'            { Invoke-PSTermUndo -State $State -Redo }.GetNewClosure()
+    Add-Command 'Restore connections from a backup...' 'Go back to an earlier saved list' { Show-PSTermRestoreBackup -State $State }.GetNewClosure()
     Add-Command 'New folder...'          'Keep connections together in a folder' { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure()
-    Add-Command 'Edit connection...'     'Of this tab, or the one selected in the list' {
+    Add-Command 'Edit connection...'     'Of this tab, or selected in list' {
         $t = Get-PSTermActiveTab -State $State
         $saved = $(if ($t -and -not $t.Temp) { Get-PSTermProfileById -Store $State.Store -Id ([string]$t.Profile.id) })
         if ($saved) { [void](Invoke-PSTermEditProfile -State $State -Profile $saved) } else { Invoke-PSTermEditSelected -State $State }
     }.GetNewClosure()
-    Add-Command 'Duplicate tab'          (& $keyOf 'duplicate' 'A second session to the same device') { $t = Get-PSTermActiveTab -State $State; if ($t) { [void](New-PSTermSessionTab -State $State -Profile $t.Profile -Temporary:([bool]$t.Temp)) } }.GetNewClosure()
-    Add-Command 'Rename tab...'          'Only the title of this tab'    { $t = Get-PSTermActiveTab -State $State; if ($t) { Invoke-PSTermRenameTab -State $State -Tab $t } }.GetNewClosure()
+    Add-Command 'Duplicate tab'          (& $keyOf 'duplicate' 'Second session to same device') { $t = Get-PSTermActiveTab -State $State; if ($t) { [void](New-PSTermSessionTab -State $State -Profile $t.Profile -Temporary:([bool]$t.Temp)) } }.GetNewClosure()
+    Add-Command 'Rename tab...'          'Only this tab''s title'    { $t = Get-PSTermActiveTab -State $State; if ($t) { Invoke-PSTermRenameTab -State $State -Tab $t } }.GetNewClosure()
     Add-Command 'Broadcast...'           'Send lines to several tabs'    { Show-PSTermBroadcastDialog -State $State }.GetNewClosure()
     Add-Command 'Snippets...'            'Send a saved block of commands' { Show-PSTermSnippetMenu -State $State -Location ([System.Windows.Forms.Cursor]::Position) }.GetNewClosure()
     Add-Command 'Scratchpad'             'Write lines and send them one by one' { Show-PSTermScratchpad -State $State }.GetNewClosure() -Words 'notepad command window send lines'
@@ -1490,14 +1536,14 @@ function Show-PSTermCommandPalette {
     Add-Command 'Layout: two side by side' (& $keyOf 'layoutcolumns' 'Split view')                { Set-PSTermPaneLayout -State $State -Layout Columns }.GetNewClosure()
     Add-Command 'Layout: two, one above the other' (& $keyOf 'layoutrows' 'Split view')           { Set-PSTermPaneLayout -State $State -Layout Rows }.GetNewClosure()
     Add-Command 'Layout: four'           (& $keyOf 'layoutgrid' 'Four tabs at once')              { Set-PSTermPaneLayout -State $State -Layout Grid }.GetNewClosure()
-    Add-Command 'Next pane'              (& $keyOf 'nextpane' 'In the split view')                { Select-PSTermNextPane -State $State }.GetNewClosure()
+    Add-Command 'Next pane'              (& $keyOf 'nextpane' 'In split view')                { Select-PSTermNextPane -State $State }.GetNewClosure()
     Add-Command 'Layout: three side by side' 'Split view'                                   { Set-PSTermPaneLayout -State $State -Layout Columns3 }.GetNewClosure()
     Add-Command 'Layout: six'            'Split view, three by two'                              { Set-PSTermPaneLayout -State $State -Layout Grid6 }.GetNewClosure()
     Add-Command 'Layout: nine'           'Split view, three by three'                            { Set-PSTermPaneLayout -State $State -Layout Grid9 }.GetNewClosure()
-    Add-Command 'Split pane to the right' (& $keyOf 'splitright' 'One more pane beside this one') { Add-PSTermSplitPane -State $State -Edge Right }.GetNewClosure()
+    Add-Command 'Split pane right' (& $keyOf 'splitright' 'One more pane beside this one') { Add-PSTermSplitPane -State $State -Edge Right }.GetNewClosure()
     Add-Command 'Split pane down'   (& $keyOf 'splitdown' 'One more pane under this one')    { Add-PSTermSplitPane -State $State -Edge Bottom }.GetNewClosure()
-    Add-Command 'Close pane'             (& $keyOf 'closepane' 'The session stays open as a tab') { Remove-PSTermPane -State $State }.GetNewClosure()
-    Add-Command 'Snippet buttons: show or hide' 'A bar of pinned snippets under the terminal' { Switch-PSTermSnippetBar -State $State }.GetNewClosure()
+    Add-Command 'Close pane'             (& $keyOf 'closepane' 'Session stays open as a tab') { Remove-PSTermPane -State $State }.GetNewClosure()
+    Add-Command 'Snippet buttons: show or hide' 'Bar of pinned snippets under terminal' { Switch-PSTermSnippetBar -State $State }.GetNewClosure()
     foreach ($entry in @(Get-PSTermWorkspaceCommands -State $State)) { Add-Command $entry.Title $entry.Hint $entry.Action }
     Add-Command 'Settings'               'Default user, profile folder' { Show-PSTermSettings -State $State }.GetNewClosure()
     Add-Command 'Terminal settings'      'Colors, paste, highlighting' { Show-PSTermSettings -State $State -Page Terminal }.GetNewClosure()
@@ -1516,9 +1562,9 @@ function Show-PSTermCommandPalette {
     if ($current) {
         foreach ($entry in (Get-PSTermWatchEntries -State $State -Tab $current)) { Add-Command $(if ($entry.Checked) { "Stop: $($entry.Text.ToLowerInvariant().TrimEnd('.'))" } else { $entry.Text }) 'This tab' $entry.Action }
         Add-Command 'Show or hide line times' 'All tabs' { Switch-PSTermLineTimes -State $State }.GetNewClosure()
-        Add-Command 'Copy the last command''s output' (& $keyOf 'copyoutput' 'This tab') { Copy-PSTermCommandOutput -State $State -Tab $current }.GetNewClosure()
-        Add-Command 'Scroll to the command before'    (& $keyOf 'prevcommand' 'This tab') { Move-PSTermToCommand -State $State -Tab $current }.GetNewClosure()
-        Add-Command 'Scroll to the command after'     (& $keyOf 'nextcommand' 'This tab') { Move-PSTermToCommand -State $State -Tab $current -Newer }.GetNewClosure()
+        Add-Command 'Copy last command''s output' (& $keyOf 'copyoutput' 'This tab') { Copy-PSTermCommandOutput -State $State -Tab $current }.GetNewClosure()
+        Add-Command 'Scroll to command before'    (& $keyOf 'prevcommand' 'This tab') { Move-PSTermToCommand -State $State -Tab $current }.GetNewClosure()
+        Add-Command 'Scroll to command after'     (& $keyOf 'nextcommand' 'This tab') { Move-PSTermToCommand -State $State -Tab $current -Newer }.GetNewClosure()
         foreach ($entry in (Get-PSTermLogEntries -State $State -Tab $current | Where-Object { $_.Enabled })) {
             Add-Command $entry.Text 'This tab' $entry.Action
         }
@@ -1526,12 +1572,12 @@ function Show-PSTermCommandPalette {
     Add-Command 'Copy selection'         'Ctrl+Shift+C'                { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.CopySelection() } }.GetNewClosure()
     Add-Command 'Paste'                  'Ctrl+Shift+V'                { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.PasteClipboard() } }.GetNewClosure()
     Add-Command 'Select all'             ''                            { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.SelectAll() } }.GetNewClosure()
-    Add-Command 'Reset terminal'         'Clear the screen and modes'  { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.ResetTerminal() } }.GetNewClosure()
-    Add-Command 'Stop the running snippet' 'One that waits for the device' { Stop-PSTermSnippetRun -State $State }.GetNewClosure()
+    Add-Command 'Reset terminal'         'Clear screen and modes'  { $t = Get-PSTermActiveTab -State $State; if ($t) { $t.Control.ResetTerminal() } }.GetNewClosure()
+    Add-Command 'Stop running snippet' 'One waiting for device' { Stop-PSTermSnippetRun -State $State }.GetNewClosure()
     Add-Command 'Send break'             'Serial only'                 { Invoke-PSTermSendBreak -State $State }.GetNewClosure()
     $serialTab = Get-PSTermActiveTab -State $State
     if (-not (Test-PSTermDeviceCopyPossible -Tab $serialTab)) {
-        Add-Command 'Copy a file to the device with SCP...' 'Cisco IOS, over SSH' { Start-PSTermDeviceCopy -State $State }.GetNewClosure()
+        Add-Command 'Copy file to device with SCP...' 'Cisco IOS, over SSH' { Start-PSTermDeviceCopy -State $State }.GetNewClosure()
     }
     if ($serialTab -and (Get-PSTermSerialBackend -Tab $serialTab)) {
         Add-Command 'Change the line speed...' 'This tab' { Read-PSTermSerialSpeed -State $State -Tab $serialTab }.GetNewClosure()
@@ -1546,21 +1592,21 @@ function Show-PSTermCommandPalette {
     Add-Command 'Compare backups...'     'Two saved configurations'     { Show-PSTermBackupCompare -State $State }.GetNewClosure()
     Add-Command 'Check names in DNS...'  'All SSH and Telnet connections' { Invoke-PSTermDnsCheck -State $State -Profiles @($State.Store.profiles) }.GetNewClosure()
     Add-Command 'TFTP server'            'Send firmware to a device'    { [void](Show-PSTermTftpServer -State $State) }.GetNewClosure()
-    Add-Command 'Import PuTTY sessions'  'From the registry'           { Invoke-PSTermImportPutty -State $State }.GetNewClosure()
+    Add-Command 'Import PuTTY sessions'  'From registry'           { Invoke-PSTermImportPutty -State $State }.GetNewClosure()
     Add-Command 'Import PuTTY .reg file...' 'Exported on another PC'    { Invoke-PSTermImportPutty -State $State -File }.GetNewClosure()
     Add-Command 'Import ssh_config hosts' 'From ~/.ssh/config'         { Invoke-PSTermImportSshConfig -State $State }.GetNewClosure()
-    Add-Command 'Import SecureCRT sessions...' 'Keeps the folders'           { Invoke-PSTermImportSecureCrt -State $State }.GetNewClosure()
+    Add-Command 'Import SecureCRT sessions...' 'Keeps folders'           { Invoke-PSTermImportSecureCrt -State $State }.GetNewClosure()
     Add-Command 'Import MobaXterm sessions...' 'From an export file'          { Invoke-PSTermImportMobaXterm -State $State }.GetNewClosure()
     Add-Command 'Import mRemoteNG connections...' 'From confCons.xml'     { Invoke-PSTermImportMRemoteNG -State $State }.GetNewClosure()
-    Add-Command 'Import from NetBox...'  'Devices through the API'     { Invoke-PSTermImportNetBox -State $State }.GetNewClosure()
-    Add-Command 'Import from LANCOM LMC...' 'Projects through the API'    { Invoke-PSTermImportLmc -State $State }.GetNewClosure()
+    Add-Command 'Import from NetBox...'  'Devices through API'     { Invoke-PSTermImportNetBox -State $State }.GetNewClosure()
+    Add-Command 'Import from LANCOM LMC...' 'Projects through API'    { Invoke-PSTermImportLmc -State $State }.GetNewClosure()
     Add-Command 'Scan network for SSH...' 'Find devices in an address range' { Show-PSTermNetworkScan -State $State }.GetNewClosure()
     Add-Command 'Switch between dark and light' 'Theme'               { Invoke-PSTermToggleTheme -State $State }.GetNewClosure()
     Add-Command 'Create shortcuts...'    'Desktop and Start menu'      { Show-PSTermShortcutDialog -State $State }.GetNewClosure()
     Add-Command 'Check for updates'      'Newer release of PSTerm'     { Invoke-PSTermUpdate -State $State }.GetNewClosure()
-    Add-Command 'Open the PSTerm folder' 'Profiles, logs and settings' { Start-Process explorer.exe $State.Root }.GetNewClosure()
+    Add-Command 'Open PSTerm folder' 'Profiles, logs and settings' { Start-Process explorer.exe $State.Root }.GetNewClosure()
     Add-Command 'About PSTerm'           'Version and license'         { Show-PSTermAbout -State $State }.GetNewClosure()
-    Add-Command 'Exit PSTerm'            'Close the window'            { $State.Form.Close() }.GetNewClosure() -Words 'quit'
+    Add-Command 'Exit PSTerm'            'Close window'            { $State.Form.Close() }.GetNewClosure() -Words 'quit'
 
     foreach ($profile in @($State.Store.profiles)) {
         $target = Get-PSTermProfileTarget -Profile $profile
@@ -1591,7 +1637,7 @@ function Show-PSTermCommandPalette {
     $queryFrame.Dock = 'Fill'
     $queryFrame.Font = New-PSTermFont -Relative 1.25
     $query = $queryFrame.Input
-    Set-PSTermPlaceholder -TextBox $query -Theme $theme -Text 'Type a command or connection'
+    Set-PSTermPlaceholder -TextBox $query -Theme $theme -Text 'Type a command or connection (Tab completes)'
     $query.AccessibleName = 'Type a command or connection'
     $queryFrame.ApplyTheme((New-PSTermControlTheme -Theme $theme))
     $queryHost = New-Object PSTerm.Render.ThemedPanel
@@ -1670,11 +1716,26 @@ function Show-PSTermCommandPalette {
         $filtered.Clear()
         # Every word must be there, in any order: "core sw" finds hq-core-sw01.
         $words = @($text -split '\s+' | Where-Object { $_ })
+        # A title that begins with the text comes first, then titles that hold every word, then the rest.
+        $ranked = @((New-Object System.Collections.Generic.List[psobject]), (New-Object System.Collections.Generic.List[psobject]), (New-Object System.Collections.Generic.List[psobject]))
         foreach ($command in $commands) {
             $all = "$($command.Title) $($command.Hint) $($command.Words)"
             $found = $true
-            foreach ($word in $words) { if (-not (Test-PSTermTextContains $all $word)) { $found = $false; break } }
-            if ($found) { $filtered.Add($command) }
+            $inTitle = $true
+            foreach ($word in $words) {
+                if (-not (Test-PSTermTextContains $all $word)) { $found = $false; break }
+                if (-not (Test-PSTermTextContains $command.Title $word)) { $inTitle = $false }
+            }
+            if (-not $found) { continue }
+            $rank = $(if ($text -and $command.Title.StartsWith($text, [System.StringComparison]::OrdinalIgnoreCase)) { 0 } elseif ($inTitle) { 1 } else { 2 })
+            $ranked[$rank].Add($command)
+        }
+        foreach ($group in $ranked) { $filtered.AddRange($group) }
+        # Nothing as typed: forgive a misspelling.
+        if ($filtered.Count -eq 0 -and $text) {
+            foreach ($command in $commands) {
+                if ([PSTerm.Render.FuzzyMatch]::Words("$($command.Title) $($command.Words)", $text)) { $filtered.Add($command) }
+            }
         }
         $list.BeginUpdate()
         $list.Items.Clear()
@@ -1754,9 +1815,21 @@ function Show-PSTermCommandPalette {
 
     $query.Add_TextChanged($refresh)
 
+    $query.Add_PreviewKeyDown({
+        param($sender, $e)
+        if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Tab -and -not $e.Control -and -not $e.Shift) { $e.IsInputKey = $true }
+    })
+
     $query.Add_KeyDown({
         param($sender, $e)
         switch ($e.KeyCode) {
+            ([System.Windows.Forms.Keys]::Tab) {
+                $e.SuppressKeyPress = $true
+                if ($list.SelectedIndex -ge 0 -and $list.SelectedIndex -lt $filtered.Count) {
+                    $query.Text = $filtered[$list.SelectedIndex].Title.TrimEnd('.')
+                    $query.SelectionStart = $query.Text.Length
+                }
+            }
             ([System.Windows.Forms.Keys]::Escape) { $e.SuppressKeyPress = $true; $palette.Close() }
             ([System.Windows.Forms.Keys]::Enter)  { $e.SuppressKeyPress = $true; & $invoke }
             ([System.Windows.Forms.Keys]::Down) {
@@ -1986,7 +2059,7 @@ function Close-PSTermFind {
 # =============================================================================
 
 function Show-PSTermMenu {
-    param([Parameter(Mandatory)]$State, $Anchor)
+    param([Parameter(Mandatory)]$State, $Anchor, $At)
 
     $menu = New-PSTermMenu -Theme $State.Theme
 
@@ -2004,6 +2077,11 @@ function Show-PSTermMenu {
     [void](Add-MenuItem 'New folder...' { Invoke-PSTermNewFolder -State $State -Parent '' }.GetNewClosure())
     [void](Add-MenuItem 'Credentials' { Show-PSTermCredentialManager -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Plugins' { Show-PSTermPluginDialog -State $State }.GetNewClosure())
+    $item = Add-MenuItem 'Undo change to the connection list' { Invoke-PSTermUndo -State $State }.GetNewClosure()
+    $item.Enabled = ((Get-PSTermHistoryCount -Root $State.Root) -gt 0)
+    $item = Add-MenuItem 'Redo' { Invoke-PSTermUndo -State $State -Redo }.GetNewClosure()
+    $item.Enabled = ((Get-PSTermHistoryCount -Root $State.Root -Redo) -gt 0)
+    [void](Add-MenuItem 'Restore connections from a backup...' { Show-PSTermRestoreBackup -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Compare backups...' { Show-PSTermBackupCompare -State $State }.GetNewClosure())
     [void](Add-MenuItem 'TFTP server' { [void](Show-PSTermTftpServer -State $State) }.GetNewClosure())
     Add-PSTermWorkspaceSubmenu -State $State -Menu $menu
@@ -2021,12 +2099,13 @@ function Show-PSTermMenu {
     Add-PSTermProfileMenu -Menu $menu -State $State
     [void](Add-MenuItem 'Switch between dark and light' { Invoke-PSTermToggleTheme -State $State }.GetNewClosure())
     Add-PSTermSnippetBarMenuItem -State $State -Menu $menu
-    [void](Add-MenuItem 'Open the PSTerm folder' { Start-Process explorer.exe $State.Root }.GetNewClosure())
+    [void](Add-MenuItem 'Customize toolbar...' { Show-PSTermToolbarDialog -State $State }.GetNewClosure())
+    [void](Add-MenuItem 'Open PSTerm folder' { Start-Process explorer.exe $State.Root }.GetNewClosure())
     [void](Add-MenuItem 'Check for updates' { Invoke-PSTermUpdate -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'About PSTerm' { Show-PSTermAbout -State $State }.GetNewClosure())
 
-    $menu.Show($Anchor, 0, $Anchor.Height)
+    if ($At) { $menu.Show($Anchor, $At) } else { $menu.Show($Anchor, 0, $Anchor.Height) }
 }
 
 function Show-PSTermNewSessionMenu {
@@ -2048,10 +2127,7 @@ function Show-PSTermNewSessionMenu {
     $barKeys = Get-PSTermKeyText -Settings (Import-PSTermSettings -Root $State.Root) -Action quickconnect
     $item = $menu.Items.Add('Type a destination')
     if ($barKeys) { $item.ShortcutKeyDisplayString = $barKeys }
-    $item.Add_Click({
-        $State.QuickBox.Focus() | Out-Null
-        $State.QuickBox.SelectAll()
-    }.GetNewClosure())
+    $item.Add_Click({ Enter-PSTermQuickBox -State $State }.GetNewClosure())
 
     $profiles = @($State.Store.profiles | Sort-Object { [string]$_.folder }, { [string]$_.name })
     if ($profiles.Count -gt 0) {

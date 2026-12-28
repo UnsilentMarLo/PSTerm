@@ -338,6 +338,82 @@ function Update-PSTermTree {
     Start-PSTermAddressLookup -State $State
 }
 
+function Set-PSTermTreeButtonFace {
+    <#
+    .SYNOPSIS
+        What one of the buttons under the connection list shows: its word, or its icon when the words
+        would not all fit.
+    #>
+    param([Parameter(Mandatory)][System.Windows.Forms.Button]$Button, [Nullable[bool]]$Icons)
+    $family = [PSTerm.Render.IconFont]::Family
+    if ($null -eq $Icons) { $Icons = [bool]($family -and $Button.Font.Name -eq $family) }
+    $name = [string]$Button.AccessibleName
+    if ($Icons -and $family) {
+        $code = @{ New = 0xE710; Folder = 0xE8F4; Edit = 0xE70F; Pin = 0xE718; Unpin = 0xE77A; Delete = 0xE74D; Save = 0xE74E; Rename = 0xE8AC }[$name]
+        if ($Button.Font.Name -ne $family) { $Button.Font = New-Object System.Drawing.Font($family, [float]$Button.Parent.Font.SizeInPoints) }
+        $Button.Text = [string][char]$code
+    }
+    else {
+        if ($Button.Font.Name -eq $family) { $Button.Font = $Button.Parent.Font }
+        $Button.Text = $name
+    }
+}
+
+function Update-PSTermTreeButtonFaces {
+    <# Words while each of them fits its button, icons for all of them once one would not. #>
+    param([Parameter(Mandatory)][System.Windows.Forms.TableLayoutPanel]$Row)
+    if ($Row.Controls.Count -eq 0 -or -not [PSTerm.Render.IconFont]::Family) { return }
+    $column = ($Row.ClientSize.Width - $Row.Padding.Horizontal) / $Row.Controls.Count
+    $icons = $false
+    foreach ($button in $Row.Controls) {
+        # A button takes 10 pixels beside its word, at any scaling; with less the word breaks in two and rides up.
+        $need = [System.Windows.Forms.TextRenderer]::MeasureText([string]$button.AccessibleName, $Row.Font).Width + 12 + $button.Margin.Horizontal
+        if ($need -gt $column) { $icons = $true }
+    }
+    foreach ($button in $Row.Controls) { Set-PSTermTreeButtonFace -Button $button -Icons $icons }
+}
+
+function Get-PSTermExportChoices {
+    <#
+    .SYNOPSIS
+        What can be exported besides everything: what is selected in the list (several connections, one, or a
+        folder), and the saved connection of the tab in front.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $listed = @()
+    if ($State.Tree.SelectedCount -gt 1) {
+        $ids = @((Get-PSTermTreeSelection -State $State).ProfileIds)
+        if ($ids.Count -gt 1) { [pscustomobject]@{ Text = "$($ids.Count) selected connections..."; Scope = 'Selection'; Target = ''; Ids = $ids } }
+        $listed = $ids
+    }
+    if (-not $listed.Count -or $listed.Count -eq 1) {
+        $info = Get-PSTermNodeInfo -Node $State.Tree.SelectedNode
+        if ($info -and $info.Kind -eq 'f') { [pscustomobject]@{ Text = "Folder '$($info.Value)'..."; Scope = 'Folder'; Target = $info.Value; Ids = @() } }
+        elseif ($info -and $info.Kind -eq 'p') {
+            $record = Get-PSTermProfileById -Store $State.Store -Id $info.Value
+            if ($record) { [pscustomobject]@{ Text = "Connection '$($record.name)'..."; Scope = 'Profile'; Target = [string]$info.Value; Ids = @() }; $listed = @([string]$info.Value) }
+        }
+    }
+    # An open connection counts without being clicked in the list first. One typed in is not in the list to export.
+    $tab = Get-PSTermActiveTab -State $State
+    if ($tab -and $tab.Profile -and -not $tab.Temp -and $listed -notcontains [string]$tab.Profile.id) {
+        $record = Get-PSTermProfileById -Store $State.Store -Id $tab.Profile.id
+        if ($record) { [pscustomobject]@{ Text = "Connection '$($record.name)' (the open tab)..."; Scope = 'Profile'; Target = [string]$record.id; Ids = @() } }
+    }
+}
+
+function Update-PSTermExportChoice {
+    <# Export has a drop-down arrow while there is something to choose; otherwise a click exports everything. #>
+    param([Parameter(Mandatory)]$State)
+
+    if (-not $State.PSObject.Properties['Ribbon'] -or -not $State.Ribbon -or -not $State.Tree) { return }
+    $export = $State.Ribbon.Find('export')
+    if (-not $export) { return }
+    $choice = (@(Get-PSTermExportChoices -State $State).Count -gt 0)
+    if ($export.DropDown -ne $choice) { $export.DropDown = $choice; $State.Ribbon.Relayout() }
+}
+
 function Update-PSTermTreeButtons {
     <#
     .SYNOPSIS
@@ -366,14 +442,21 @@ function Update-PSTermTreeButtons {
         $isFolder = [bool]($info -and $info.Kind -eq 'f')
         $allPinned = $isProfile -and (Test-PSTermPinned -Store $State.Store -Id $info.Value)
     }
+    Update-PSTermExportChoice -State $State
+    # The buttons are named in AccessibleName: what they show is a word, or an icon when the list is narrow.
     foreach ($control in $State.TreeHost.Parent.Controls) {
         if ($control -is [System.Windows.Forms.TableLayoutPanel]) {
             foreach ($button in $control.Controls) {
                 # A button that has nothing to act on is dimmed, whichever button it is.
-                switch ($button.Text) {
+                switch ($button.AccessibleName) {
                     { $_ -in @('Pin', 'Unpin') } {
                         $button.Enabled = $isProfile
-                        $button.Text = if ($allPinned) { 'Unpin' } else { 'Pin' }
+                        $name = if ($allPinned) { 'Unpin' } else { 'Pin' }
+                        if ($button.AccessibleName -ne $name) {
+                            $button.AccessibleName = $name
+                            Set-PSTermTreeButtonFace -Button $button
+                            $State.Tips.SetTip($button, $(if ($allPinned) { 'Unpin the selected connection: take it out of the Pinned list. With several selected: all of them.' } else { 'Pin the selected connection to the top of the list. With several selected: all of them.' }))
+                        }
                     }
                     'Edit' { $button.Enabled = ($isProfile -or $isFolder) }
                     'Delete' { $button.Enabled = ($isProfile -or $isFolder) }
@@ -745,7 +828,7 @@ function Add-PSTermSortMenu {
     $item.DropDown.BackColor = $State.Theme.Surface
     $item.DropDown.ForeColor = $State.Theme.Text
     if ($Folder) {
-        $entry = $item.DropDownItems.Add('Like the folder above')
+        $entry = $item.DropDownItems.Add('Like folder above')
         $entry.Checked = -not $sort.Own
         $entry.Add_Click({ Invoke-PSTermSetSort -State $State -Folder $Folder -By '' -Descending $false }.GetNewClosure())
     }
@@ -797,6 +880,8 @@ function Show-PSTermTreeContext {
         [void](Add-PSTermMenuItem $menu 'Expand all folders' { Set-PSTermAllFolders -State $State -Folded $false }.GetNewClosure() 'Open every folder in the list.')
         [void]$menu.Items.Add('-')
         Add-PSTermSortMenu -Menu $menu -State $State -Folder ''
+        if (Get-PSTermHistoryCount -Root $State.Root) { [void](Add-PSTermMenuItem $menu 'Undo last change' { Invoke-PSTermUndo -State $State }.GetNewClosure() 'Take back the last change to the connection list (Ctrl+Z).') }
+        if (Get-PSTermHistoryCount -Root $State.Root -Redo) { [void](Add-PSTermMenuItem $menu 'Redo' { Invoke-PSTermUndo -State $State -Redo }.GetNewClosure() 'Do the change that was undone again (Ctrl+Y).') }
         [void](Add-PSTermMenuItem $menu 'Add separator' { Invoke-PSTermAddSeparator -State $State -Folder '' }.GetNewClosure() 'A line at the end of the top level, with a label if you like. Sorting keeps to each side of a line.')
         [void]$menu.Items.Add('-')
         [void](Add-PSTermMenuItem $menu 'Scan network for SSH...' { Show-PSTermNetworkScan -State $State }.GetNewClosure() 'Find SSH servers in an address range and add the ones you select.')
@@ -958,7 +1043,7 @@ function Invoke-PSTermEditSelected {
 function Invoke-PSTermNewFolder {
     param([Parameter(Mandatory)]$State, [string]$Parent = '')
 
-    $answer = Show-PSTermInputDialog -State $State -Title 'New folder' -Prompt $(if ($Parent) { "Name of the new folder inside '$Parent':" } else { 'Name of the new folder:' }) `
+    $answer = Show-PSTermInputDialog -State $State -Title 'New folder' -Prompt $(if ($Parent) { "New folder name, inside '$Parent':" } else { 'New folder name:' }) `
         -Tip 'Use / to create several levels at once, for example Site A/Floor 2.'
     if (-not $answer -or -not $answer.Value.Trim()) { return }
     $path = Join-PSTermFolderPath -Segments @($Parent, ($answer.Value.Trim() -replace '\\', '/'))
@@ -1313,3 +1398,319 @@ function Show-PSTermSelectionMenu {
 # =============================================================================
 # Detected serial ports
 # =============================================================================
+
+# =============================================================================
+# Undo, redo and the kept copies of the connection list
+# =============================================================================
+
+function Invoke-PSTermUndo {
+    <# Undo the last change to the connection list, or with -Redo do it again, and say what that left. #>
+    param([Parameter(Mandatory)]$State, [switch]$Redo)
+
+    $before = @($State.Store.profiles).Count
+    try { $done = Undo-PSTermStore -Root $State.Root -Store $State.Store -Redo:$Redo }
+    catch {
+        Set-PSTermStatusMessage -State $State -Message "Not $(if ($Redo) { 'redone' } else { 'undone' }): $($_.Exception.Message)" -Level Warning
+        return
+    }
+    if (-not $done) {
+        Set-PSTermStatusMessage -State $State -Message "Nothing to $(if ($Redo) { 'redo' } else { 'undo' }) in the connection list."
+        return
+    }
+    Update-PSTermTree -State $State
+    $after = @($State.Store.profiles).Count
+    $count = $(if ($after -ne $before) { " Connections: $before before, $after now." } else { '' })
+    $word = $(if ($Redo) { 'Redone' } else { 'Undone' })
+    $back = $(if ($Redo) { 'Ctrl+Z in the list undoes it again.' } else { 'Ctrl+Y in the list redoes it.' })
+    Set-PSTermStatusMessage -State $State -Message "${word}: the last change to the connection list.$count $back"
+}
+
+function Get-PSTermFieldText {
+    <# A value of a connection as one line of text. #>
+    param($Value, [int]$Length = 60)
+    if ($null -eq $Value -or ($Value -is [string] -and $Value -eq '')) { return '(empty)' }
+    $text = $(if ($Value -is [string]) { $Value } elseif ($Value -is [bool]) { if ($Value) { 'on' } else { 'off' } } else { ConvertTo-Json -InputObject $Value -Depth 6 -Compress })
+    $text = $text -replace '\s+', ' '
+    if ($text.Length -gt $Length) { $text = $text.Substring(0, $Length - 3) + '...' }
+    $text
+}
+
+function Get-PSTermChangeText {
+    <# One difference between the list and a backup: what it is, and what has been chosen for it. #>
+    param([Parameter(Mandatory)]$Change)
+
+    $what = switch ($Change.Status) {
+        'missing' { if ($Change.Kind -eq 'Pin') { 'was pinned' } else { 'only in the backup (deleted since)' } }
+        'added' { if ($Change.Kind -eq 'Pin') { 'pinned since' } else { 'only in the list now (added since)' } }
+        default { $paths = @($Change.Fields | ForEach-Object { $_.Path }); "differs in $(($paths | Select-Object -First 3) -join ', ')$(if ($paths.Count -gt 3) { ", +$($paths.Count - 3)" })" }
+    }
+    $action = switch ($Change.Action) {
+        'keep' { '' }
+        'merge' { "take $(@($Change.Take).Count) of $(@($Change.Fields).Count) fields" }
+        'copy' { 'add as a copy' }
+        default { switch ($Change.Status) { 'missing' { 'restore' } 'added' { 'delete' } default { 'revert' } } }
+    }
+    [pscustomobject]@{ Text = "$($Change.Name)  -  $what"; Action = $action }
+}
+
+function Show-PSTermRestoreBackup {
+    <#
+    .SYNOPSIS
+        The kept copies of the connection list: what differs from the one chosen, and for each item whether
+        to take it over. Or the whole copy at once.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $shell = New-PSTermDialogShell -State $State -Title 'Connection list backups' -Width 860 -Height 560 -OkText 'Apply' -CancelText 'Close'
+    $scale = $shell.Scale
+    $theme = $State.Theme
+    $rowHeight = [int]($shell.Form.Font.Height * 1.6)
+
+    $backups = @(Get-PSTermProfileBackups -Root $State.Root | Select-Object -First 100)
+
+    $copies = New-Object PSTerm.Render.ThemedListBox
+    $copies.Dock = 'Left'
+    $copies.Width = [int](230 * $scale)
+    $copies.ItemHeight = $rowHeight
+    $copies.AccessibleName = 'Connection list copies, newest first'
+    foreach ($copy in $backups) {
+        # Counted from the text, which takes no time even for thousands of connections.
+        try { $count = @((Read-PSTermFileText -Path $copy.Path | ConvertFrom-Json).profiles).Count }
+        catch { $count = -1 }
+        $line = New-Object PSTerm.Render.ThemedListRow
+        $line.Text = '{0:yyyy-MM-dd  HH:mm:ss}' -f $copy.Time
+        $line.Note = $(if ($count -lt 0) { 'unreadable' } else { [string]$count })
+        [void]$copies.Items.Add($line)
+    }
+
+    $note = New-Object System.Windows.Forms.Label
+    $note.Dock = 'Top'
+    $note.Height = [int]($shell.Form.Font.Height * 2.6)
+
+    $items = New-Object PSTerm.Render.ThemedListBox
+    $items.Dock = 'Fill'
+    $items.ItemHeight = $rowHeight
+    $items.SelectionMode = 'MultiExtended'
+    $items.AccessibleName = 'Differences from chosen backup'
+
+    $detail = New-Object System.Windows.Forms.TextBox
+    $detail.Multiline = $true
+    $detail.ReadOnly = $true
+    $detail.ScrollBars = 'Vertical'
+    $detail.Dock = 'Bottom'
+    $detail.Height = [int](110 * $scale)
+    $detail.AccessibleName = 'Selected difference, field by field'
+
+    $choose = New-Object System.Windows.Forms.FlowLayoutPanel
+    $choose.Dock = 'Bottom'
+    $choose.Height = $shell.RowHeight + [int](10 * $scale)
+    $choose.WrapContents = $false
+    $buttons = @{}
+    foreach ($entry in @(
+            @('backup', 'Use backup', 'Make the selected items as they are in the backup: restore a deleted one, delete an added one, revert a changed one.'),
+            @('merge', 'Merge fields...', 'Choose which fields of the selected item to take from the backup.'),
+            @('copy', 'Add as copy', 'Keep the present connection and add the backup''s version beside it.'),
+            @('keep', 'Keep current', 'Leave the selected items as they are now.'))) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = $entry[1]
+        $b.Height = $shell.RowHeight
+        $b.Width = [System.Windows.Forms.TextRenderer]::MeasureText($entry[1], $shell.Form.Font).Width + [int](28 * $scale)
+        $b.Margin = New-Object System.Windows.Forms.Padding(0, [int](6 * $scale), [int](6 * $scale), 0)
+        $shell.Tips.SetTip($b, $entry[2])
+        $buttons[$entry[0]] = $b
+        $choose.Controls.Add($b)
+    }
+
+    $all = New-Object System.Windows.Forms.Button
+    $all.Text = 'Replace whole list...'
+    $all.Height = $shell.RowHeight
+    $all.Width = [System.Windows.Forms.TextRenderer]::MeasureText($all.Text, $shell.Form.Font).Width + [int](28 * $scale)
+    $shell.Tips.SetTip($all, 'Put the chosen copy in place of the whole list. Undo brings the present one back.')
+    $shell.Flow.Controls.Add($all)
+
+    # One object the handlers share.
+    $view = @{ Backup = $null; Rows = @() }
+    $picked = { @($items.SelectedIndices | ForEach-Object { $view.Rows[$_] } | Where-Object { $_ }) }.GetNewClosure()
+
+    $sync = {
+        $selected = @(& $picked)
+        $one = $(if ($selected.Count -eq 1) { $selected[0] })
+        $buttons.backup.Enabled = $selected.Count -gt 0
+        $buttons.keep.Enabled = $selected.Count -gt 0
+        $buttons.merge.Enabled = [bool]($one -and $one.Status -eq 'changed')
+        $buttons.copy.Enabled = [bool](@($selected | Where-Object { $_.Kind -eq 'Connection' -and $_.Backup }).Count)
+        $shell.Ok.Enabled = [bool](@($view.Rows | Where-Object { $_ -and $_.Action -ne 'keep' }).Count)
+        $detail.Text = $(if (-not $one) { if ($selected.Count) { "$($selected.Count) items selected." } else { '' } }
+            elseif ($one.Status -eq 'changed') { @($one.Fields | ForEach-Object { "$($_.Path):  now $(Get-PSTermFieldText $_.Current)   |   backup $(Get-PSTermFieldText $_.Backup)" }) -join "`r`n" }
+            elseif ($one.Kind -eq 'Connection') { $r = $(if ($one.Backup) { $one.Backup } else { $one.Current }); "$($r.type)  $($r.ssh.host)  folder: $(Get-PSTermFieldText $r.folder)" }
+            else { "$($one.Kind): $($one.Name)" })
+    }.GetNewClosure()
+
+    # The row of each difference says what it is and what is chosen for it.
+    $paint = {
+        for ($i = 0; $i -lt $view.Rows.Count; $i++) {
+            if (-not $view.Rows[$i]) { continue }
+            $shown = Get-PSTermChangeText -Change $view.Rows[$i]
+            $items.Items[$i].Text = $shown.Text
+            $items.Items[$i].Note = $shown.Action
+        }
+        $items.Invalidate()
+        & $sync
+    }.GetNewClosure()
+
+    $load = {
+        $view.Backup = $null
+        $view.Rows = @()
+        $items.Items.Clear()
+        if ($copies.SelectedIndex -lt 0) {
+            $note.Text = 'There are no copies yet. One is kept every time the connection list is saved.'
+            & $sync
+            return
+        }
+        try {
+            $view.Backup = Read-PSTermBackup -Path $backups[$copies.SelectedIndex].Path
+            $changes = @(Compare-PSTermStore -Current $State.Store -Backup $view.Backup)
+        }
+        catch { $note.Text = "That copy cannot be read: $($_.Exception.Message)"; $changes = @() }
+        $rows = New-Object System.Collections.Generic.List[object]
+        foreach ($group in @($changes | Group-Object Kind)) {
+            $head = New-Object PSTerm.Render.ThemedListRow
+            $head.Text = "$($group.Name)s"
+            $head.IsHeader = $true
+            [void]$items.Items.Add($head)
+            $rows.Add($null)
+            foreach ($change in @($group.Group | Sort-Object Name)) {
+                $line = New-Object PSTerm.Render.ThemedListRow
+                $line.Indented = $true
+                [void]$items.Items.Add($line)
+                $rows.Add($change)
+            }
+        }
+        $view.Rows = $rows.ToArray()
+        if ($view.Backup) {
+            $note.Text = $(if ($changes.Count) { "$(Format-PSTermCount $changes.Count 'difference' 'differences') between this copy and the list. Select items and choose what to do with them; nothing changes until Apply, and Undo takes it back." }
+                else { 'This copy is the same as the present list.' })
+        }
+        & $paint
+    }.GetNewClosure()
+
+    $set = {
+        param([string]$Action)
+        foreach ($change in @(& $picked)) {
+            if ($Action -eq 'copy' -and -not ($change.Kind -eq 'Connection' -and $change.Backup)) { continue }
+            $change.Action = $Action
+        }
+        & $paint
+    }.GetNewClosure()
+    $buttons.backup.Add_Click({ & $set 'backup' }.GetNewClosure())
+    $buttons.keep.Add_Click({ & $set 'keep' }.GetNewClosure())
+    $buttons.copy.Add_Click({ & $set 'copy' }.GetNewClosure())
+    $buttons.merge.Add_Click({
+        $one = @(& $picked)
+        if ($one.Count -ne 1) { return }
+        $take = Show-PSTermMergeDialog -State $State -Change $one[0]
+        if ($null -eq $take) { return }
+        $one[0].Take = @($take)
+        $one[0].Action = $(if (@($take).Count) { 'merge' } else { 'keep' })
+        & $paint
+    }.GetNewClosure())
+    $all.Add_Click({
+        if ($copies.SelectedIndex -lt 0 -or -not $view.Backup) { return }
+        $time = $backups[$copies.SelectedIndex].Time
+        $answer = Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Replace whole list' -Buttons YesNo -YesText 'Replace' -NoText 'Cancel' -Level Warning `
+            -Message ("Replace the whole connection list with the copy of {0:yyyy-MM-dd HH:mm:ss}?`r`n`r`nUndo brings the present list back." -f $time)
+        if ($answer -ne 'Yes') { return }
+        try {
+            Set-PSTermStoreBackup -State $State -Text (Read-PSTermFileText -Path $backups[$copies.SelectedIndex].Path)
+            Set-PSTermStatusMessage -State $State -Message ("Restored the connection list of {0:yyyy-MM-dd HH:mm:ss}. Ctrl+Z in the list brings the previous one back." -f $time)
+            $shell.Form.DialogResult = 'Abort'
+        }
+        catch { [void](Show-PSTermMessage -Theme $theme -Owner $shell.Form -Title 'Restore' -Level Warning -Message "That copy could not be restored: $($_.Exception.Message)") }
+    }.GetNewClosure())
+
+    $items.Add_SelectedIndexChanged($sync)
+    $items.Add_KeyDown({
+        param($sender, $e)
+        if ($e.Control -and $e.KeyCode -eq 'A') {
+            $e.SuppressKeyPress = $true
+            for ($i = 0; $i -lt $view.Rows.Count; $i++) { if ($view.Rows[$i]) { $sender.SetSelected($i, $true) } }
+        }
+    }.GetNewClosure())
+    $copies.Add_SelectedIndexChanged($load)
+
+    $right = New-Object PSTerm.Render.ThemedPanel
+    $right.Dock = 'Fill'
+    $right.Padding = New-Object System.Windows.Forms.Padding([int](12 * $scale), 0, 0, 0)
+    $right.Controls.Add($items)
+    $right.Controls.Add($note)
+    $right.Controls.Add($choose)
+    $right.Controls.Add($detail)
+    $shell.Body.Controls.Add($right)
+    $shell.Body.Controls.Add($copies)
+    Set-PSTermFormTheme -Control $shell.Form -Theme $theme
+    if ($copies.Items.Count) { $copies.SelectedIndex = 0 }
+    # The newest copy is usually the present list itself: start at the one before it.
+    if ($copies.Items.Count -gt 1 -and $view.Backup -and -not $view.Rows.Count) { $copies.SelectedIndex = 1 }
+    if (-not $view.Backup) { & $load }
+
+    try {
+        if ($shell.Form.ShowDialog($State.Form) -ne 'OK' -or -not $view.Backup) { return }
+        try {
+            $result = Restore-PSTermStoreItems -Root $State.Root -Store $State.Store -Backup $view.Backup -Change @($view.Rows | Where-Object { $_ })
+            Update-PSTermTree -State $State
+            $said = "Took over $(Format-PSTermCount $result.Done 'item' 'items') from the backup. Ctrl+Z in the list takes it back."
+            Set-PSTermStatusMessage -State $State -Message $said
+            if ($result.NoPassword.Count) {
+                [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Restore' -Level Warning `
+                    -Message "Passwords are not part of backups. Enter them again for: $($result.NoPassword -join ', ').")
+            }
+        }
+        catch { [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title 'Restore' -Level Warning -Message "The list was not changed: $($_.Exception.Message)") }
+    }
+    finally { $shell.Form.Dispose(); $shell.Tips.Dispose() }
+}
+
+function Show-PSTermMergeDialog {
+    <# Which fields of one changed item to take from the backup. Returns their paths, or $null when closed. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Change)
+
+    $shell = New-PSTermDialogShell -State $State -Title "Merge: $($Change.Name)" -Width 640 -Height 420 -OkText 'OK'
+    $panel = New-Object System.Windows.Forms.FlowLayoutPanel
+    $panel.Dock = 'Fill'
+    $panel.FlowDirection = 'TopDown'
+    $panel.WrapContents = $false
+    $panel.AutoScroll = $true
+
+    $intro = New-Object System.Windows.Forms.Label
+    $intro.Dock = 'Top'
+    $intro.Height = [int]($shell.Form.Font.Height * 2.4)
+    $intro.Text = 'Checked fields are taken from the backup; the others stay as they are now.'
+
+    $boxes = @(foreach ($field in @($Change.Fields)) {
+        $box = New-Object System.Windows.Forms.CheckBox
+        $box.AutoSize = $true
+        $box.Text = "$($field.Path):  now $(Get-PSTermFieldText $field.Current 40)   ->   backup $(Get-PSTermFieldText $field.Backup 40)"
+        $box.UseMnemonic = $false
+        $box.Tag = [string]$field.Path
+        $box.Checked = (@($Change.Take) -contains $field.Path)
+        $panel.Controls.Add($box)
+        $box
+    })
+    $shell.Body.Controls.Add($panel)
+    $shell.Body.Controls.Add($intro)
+    Set-PSTermFormTheme -Control $shell.Form -Theme $State.Theme
+    try {
+        if ($shell.Form.ShowDialog($State.Form) -ne 'OK') { return $null }
+        , @($boxes | Where-Object { $_.Checked } | ForEach-Object { [string]$_.Tag })
+    }
+    finally { $shell.Form.Dispose(); $shell.Tips.Dispose() }
+}
+
+function Set-PSTermStoreBackup {
+    <# Put a kept copy in place of the list, in a way that can itself be undone. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Text)
+    $current = $State.Store | ConvertTo-Json -Depth 8
+    Set-PSTermStoreText -Root $State.Root -Store $State.Store -Text $Text
+    Add-PSTermHistory -Path (Get-PSTermProfilePath -Root $State.Root) -Before $current
+    Update-PSTermTree -State $State
+}

@@ -226,7 +226,7 @@ function Show-PSTermTftpServer {
     $commandRow.Height = 6 * $command.Font.Height + [int](8 * $scale)
     $copy = $commandRow.Controls[1]
     $copy.Dock = 'Top'; $copy.Height = $shell.RowHeight
-    [void](Add-PSTermField $fields 'On the device' $commandRow $theme -Tips $shell.Tips -Tip 'Type this on the device (in its console or SSH session), then watch the transfer below.')
+    [void](Add-PSTermField $fields 'On device' $commandRow $theme -Tips $shell.Tips -Tip 'Type this on the device (in its console or SSH session), then watch the transfer below.')
     $fields.ResumeLayout()
 
     $status = New-Object System.Windows.Forms.Label
@@ -289,7 +289,7 @@ function Show-PSTermTftpServer {
     Update-PSTermTftpCommand -View $view
 
     $view.Browse.Add_Click({
-        $picked = Select-PSTermFolder -Owner $view.Form -Title 'Folder with the files the device may fetch' -Current $view.Folder.Text
+        $picked = Select-PSTermFolder -Owner $view.Form -Title 'Folder with files the device may fetch' -Current $view.Folder.Text
         if ($picked) { $view.Folder.Text = $picked; Update-PSTermTftpFiles -View $view; Update-PSTermTftpCommand -View $view }
     }.GetNewClosure())
     # Read when the box is left or Enter is pressed, not on every letter: a half-typed share name takes seconds to fail.

@@ -152,6 +152,7 @@ function Set-PSTermSecret {
     try {
         $secrets = Import-PSTermSecrets -Root $Root
         if ([string]::IsNullOrEmpty($Value)) {
+            if ($secrets.ContainsKey($Key)) { $script:PSTermRemovedSecrets["$(Get-PSTermSecretPath -Root $Root)`n$Key"] = $secrets[$Key] }
             $secrets.Remove($Key) | Out-Null
         }
         else {
@@ -203,6 +204,28 @@ function Test-PSTermSecretUnreadable {
     $secrets.ContainsKey($Key) -and $null -eq (Read-PSTermSecretEntry -Secrets $secrets -Key $Key)
 }
 
+# Entries removed during this run, still encrypted and only in memory, so that undoing a deletion in the
+# connection list brings the saved password back with it.
+$script:PSTermRemovedSecrets = @{}
+
+function Restore-PSTermSecrets {
+    <# Put back entries under these keys that were removed during this run. One that is there now is left alone. #>
+    param([Parameter(Mandatory)][string]$Root, [AllowEmptyCollection()][string[]]$Key)
+    $path = Get-PSTermSecretPath -Root $Root
+    $wanted = @($Key | Where-Object { $_ -and $script:PSTermRemovedSecrets.ContainsKey("$path`n$_") })
+    if (-not $wanted.Count) { return }
+    $lock = Lock-PSTermFile -Path $path
+    try {
+        $secrets = Import-PSTermSecrets -Root $Root
+        $changed = $false
+        foreach ($one in $wanted) {
+            if (-not $secrets.ContainsKey($one)) { $secrets[$one] = $script:PSTermRemovedSecrets["$path`n$one"]; $changed = $true }
+        }
+        if ($changed) { Save-PSTermSecrets -Root $Root -Secrets $secrets }
+    }
+    finally { if ($lock) { $lock.Dispose() } }
+}
+
 function Remove-PSTermSecret {
     param(
         [Parameter(Mandatory)][string]$Root,
@@ -212,6 +235,7 @@ function Remove-PSTermSecret {
     try {
         $secrets = Import-PSTermSecrets -Root $Root
         if ($secrets.ContainsKey($Key)) {
+            $script:PSTermRemovedSecrets["$(Get-PSTermSecretPath -Root $Root)`n$Key"] = $secrets[$Key]
             $secrets.Remove($Key) | Out-Null
             Save-PSTermSecrets -Root $Root -Secrets $secrets
         }

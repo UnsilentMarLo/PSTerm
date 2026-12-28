@@ -813,6 +813,8 @@ namespace PSTerm.Render
         {
             if (string.IsNullOrEmpty(text)) return;
             if (!isReply) _typedTick = Environment.TickCount;
+            // Printable text and the arrow keys put something on a command line; Enter and Ctrl keys do not.
+            if (!isReply && !InvokeRequired && (text[0] >= ' ' || text[0] == '\x1b')) NotePrompt();
             EventHandler<TerminalInputEventArgs> h = Input;
             if (h == null) return;
 
@@ -1986,17 +1988,45 @@ namespace PSTerm.Render
         /// </summary>
         public bool CtrlCAbort = true;
 
-        /// <summary>True when the last line is not a prompt: something is still printing.</summary>
+        // The prompt a command line was typed after, as the screen showed it when a key went out.
+        private string _typedAfter = "";
+
+        private static bool EndsLikePrompt(string line)
+        {
+            if (line.Length == 0) return false;
+            char last = line[line.Length - 1];
+            return last == '>' || last == '#' || last == '$' || last == '%' || last == ']' || last == ')';
+        }
+
+        /// <summary>Called as typed text goes out, before its echo: the line is still the bare prompt.</summary>
+        private void NotePrompt()
+        {
+            lock (_sync)
+            {
+                if (_term.IsAlternateScreen) return;
+                ScreenBuffer screen = _term.Screen;
+                string line = WholeLine(screen, screen.HistoryCount + _term.CursorY);
+                // Still on the line of the prompt noted before: what was typed there can end in ")" or ">" too.
+                if (_typedAfter.Length > 0 && line.StartsWith(_typedAfter, StringComparison.Ordinal)) return;
+                if (EndsLikePrompt(line)) _typedAfter = line;
+            }
+        }
+
+        /// <summary>
+        /// True when the cursor's line is neither a prompt nor a prompt with something typed after it:
+        /// something is still printing.
+        /// </summary>
         private bool CommandLooksRunning()
         {
             lock (_sync)
             {
                 if (_term.IsAlternateScreen) return false;
                 ScreenBuffer screen = _term.Screen;
-                string line = screen.GetLineText(screen.HistoryCount + _term.CursorY).TrimEnd();
+                int row = screen.HistoryCount + _term.CursorY;
+                string line = screen.GetLineText(row).TrimEnd();
+                if (_typedAfter.Length > 0 && WholeLine(screen, row).StartsWith(_typedAfter, StringComparison.Ordinal)) return false;
                 if (line.Length == 0) return true;
-                char last = line[line.Length - 1];
-                return !(last == '>' || last == '#' || last == '$' || last == '%' || last == ']' || last == ')');
+                return !EndsLikePrompt(line);
             }
         }
 

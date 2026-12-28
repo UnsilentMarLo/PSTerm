@@ -124,41 +124,62 @@ put on a share or a USB stick.
   terminal, serial break; saved credentials; import and export; the connection list
   and the theme. Every button and every field has a tooltip.
 - Tabs with a close button, a connection-state dot, a `+` that opens the connection
-  editor, and a **color mark** (right-click a tab) to flag how important it is.
+  editor, and a **color mark** (right-click a tab; named colors or any color) to flag how important it is.
+  It stays on that tab; tick *Also for new tabs of this connection* to save it with the connection.
+  A row that does not fit gets a scrollbar, and the mouse wheel scrolls it.
 - **Split view** (*Layout* on the toolbar, or right-click a tab): as many tabs on screen at once as
   you like, arranged freely. *Layout* offers ready-made arrangements with a picture each (two side by
   side or one above the other, three, four, six, nine, one large with two small ones) and *Split pane
-  to the right*, *Split pane down*, *Close pane* and *Equal sizes* to build your own. Pick up a pane
+  right*, *Split pane down*, *Close pane* and *Equal sizes* to build your own. Pick up a pane
   by its title bar, or a tab from the tab row, and put it down: the side of a pane makes room for it
-  there (a tinted area shows where), the middle of a pane swaps or replaces. Drag a tab along the row to
-  move it. Drag the gap between panes to give one more room (a double-click puts the two panes beside
+  there (a tinted area shows where), the middle of a pane swaps or replaces. A tab held over the tab row
+  shows what letting go will do, on the row and beside the pointer: a line where it moves to, or a frame
+  around the tab or group it joins. Drag the gap between panes to give one more room (a double-click puts the two panes beside
   it back to equal shares); with many panes the gap shows a line and the panes follow when you let go.
   A click on a tab puts it in the active pane, the one with the colored line; a click into a pane makes
-  its tab the current one, which the toolbar and the keys act on. The tabs on screen are gathered in the
-  tab row and framed as one group. The arrangement, with the gaps where you left them, is kept for the
+  its tab the current one, which the toolbar and the keys act on. Each title bar carries its tab's marks:
+  the group's name at the right on its color, and the tab color along the foot. The tabs on screen
+  are gathered in the
+  tab row. The arrangement, with the gaps where you left them, is kept for the
   next start, and *Settings > Keys* can put the layouts, splitting, closing and moving between panes
   on keys.
-- **Tab groups**, as a browser has them: right-click a tab > *Tab group* > *New group...* gives it a
-  name and a color, and other tabs can be added to the group from the same menu. The tabs of a group
-  stand together behind a colored chip with its name; a click on the chip folds them away (a tab in
-  front or on screen stays), a right-click on it renames, recolors, ungroups or closes the group. Drag
-  a tab between two tabs of a group to put it in, and out of the group to take it out. The groups, with
-  their names, colors and folds, are kept with the open sessions.
+- **Tab groups**, as a browser has them: drop a tab on the middle of another, or right-click a tab >
+  *Tab group* > *New group...* for a name and a color. The tabs of a group stand together behind its name,
+  under a line of its color; a click on the name folds them away (a tab in front or on screen stays), a
+  right-click on it renames, recolors, ungroups or closes the group. Drag a tab onto the group (or between
+  two of its tabs) to put it in, and out of it to take it out; drag the name to move the whole group. The
+  groups, with their names, colors and folds, are kept with the open sessions.
 - **Drag a connection onto the layout**: pick up a connection (or several, or a folder) in the session
   list and let go over the tab row (it opens as a tab between the tabs under the line that shows the
   place) or over a pane (a side of it makes a new pane there, the middle puts the connection in that
   pane; what was there stays open as a tab). A folder opens all its connections as a tab group named
   after it; right-click a folder > *Open all in a tab group* does the same without dragging.
-- **Workspaces**: save the open sessions with their tab groups and split layout under a name (*Menu >
-  Workspaces > Save as a workspace...*, also in the Layout menu and the command palette) and open them
-  again with a click. Opening one adds its sessions to what is open and closes nothing; more than ten
-  at once are asked about first. A workspace can be saved over, renamed and deleted. It holds which
-  connections it opens, not their settings, so a changed connection opens as it is now and a deleted one
-  is left out and named. A connection that was typed in is kept with its settings, without passwords or
-  the lines typed after connecting.
+- **Workspaces** are sets of tabs to switch between, for more sessions than one row can hold. The tabs you
+  start with are the *Standard* set. Switching to a workspace puts those out of sight, still connected, and
+  shows the workspace's own tabs, groups and split layout; switching back shows them as you left them. A
+  workspace with nothing open opens the sessions saved in it (more than ten at once are asked about
+  first). Make one from the open tabs (*Menu > Workspaces > Save as a workspace...*) or empty (*New
+  workspace...*) and save tabs into it later. *Menu > Workspaces > Show workspace list* puts a list
+  beside the terminals, resizable, with a context menu: switch, save the open tabs into it, close its
+  sessions, rename, delete. It shows how many sessions each set has open, with a dot for new output in one
+  that is out of sight. A workspace holds which connections it opens, not their settings, so a changed
+  connection opens as it is now and a deleted one is left out and named. A connection that was typed in is
+  kept with its settings, without passwords or the lines typed after connecting. At the next start the
+  Standard tabs are reopened.
 - The *Connect to* box: type `admin@switch1`, `host:2222`, `telnet ts1 2004`,
-  `COM3:115200` or `cmd` and press Enter.
-- Command palette on `Ctrl+Shift+P`.
+  `COM3:115200` or `cmd` and press Enter. Saved names and addresses that fit are suggested as you type,
+  also with a letter or two wrong; Tab or the arrows take one. *Settings* can turn the bar off.
+- Command palette on `Ctrl+Shift+P`. Tab completes, and a misspelled command is still found.
+- **The toolbar is yours**: *Menu > Customize toolbar...* (or right-click it) sets one to four rows, what
+  each row shows (icons, text, lines between areas, area names; what is off takes no room), and which
+  buttons stand where, in areas you can name, with a preview. Commands of the menu can be put on as well.
+- **Undo for the connection list**: `Ctrl+Z` and `Ctrl+Y` in the list, or the menu. Every saved version
+  is also copied to `Profiles\Backups`. *Menu > Restore connections from a backup...* shows what differs
+  between a copy and the list, and for each connection, folder, saved login, separator or pin you choose:
+  use the backup (put a deleted one back, delete an added one, revert a changed one), take single fields
+  from it, add it as a copy, or keep what is there. The whole list can also be replaced at once.
+  Undo takes either back. It also returns the saved passwords of what was deleted, until PSTerm is closed;
+  backups hold no passwords.
 - A connection list with **folders and subfolders**, a search box, a **Pinned** section,
   drag and drop (connections into folders, folders into folders, onto Pinned), a
   chevron that folds with one click, and right-click menus on folders, connections,
@@ -187,7 +208,7 @@ put on a share or a USB stick.
   with settings of its own passes on what it leaves empty), *Accept new host keys
   automatically*, the DNS domain, colors, highlighting and terminal width, and logging.
   A connection that does not log itself logs the way the nearest folder with logging
-  on says; uncheck *Use the folder's log settings when logging is off here* on its Logging page to leave one out. A folder's password is only used with that
+  on says; uncheck *Use folder's log settings when logging is off here* on its Logging page to leave one out. A folder's password is only used with that
   folder's user. The editor marks what comes **from folder** and what is the **same
   as folder**.
 - **Serial ports appear by themselves**: plug in a console cable and its COM port is
@@ -307,7 +328,7 @@ put on a share or a USB stick.
   exactly what will be typed before it is sent; a value that holds a line break is
   refused, so a value cannot add commands. `{{name}}` and `{{host}}` come from the tab.
 - **Snippet buttons**: an optional bar under the terminals with a button for each snippet you pin (check
-  *Show as a button on the snippet bar* in the snippet manager, or right-click the bar > *Add a button*).
+  *Show as button on snippet bar* in the snippet manager, or right-click the bar > *Add a button*).
   A click sends the snippet to the current tab exactly as the Snippets menu does, with the same
   questions, preview and warnings, and the keyboard stays in the terminal. Hover a button for its text;
   right-click it to edit, unpin or move it. Buttons that do not fit are behind *More*. The bar is off
@@ -470,6 +491,11 @@ file in a `Drivers` folder next to `PSTerm.ps1` adds a type or replaces a built-
 written and checked against a real ASAv 9.24 in Cisco Modeling Labs: login with a user name, enable, the
 pager, errors, the "save the configuration?" question (always answered no), the rollback timer and backups.
 
+A Shell connection (a program on this PC) is *Not a network device* unless you choose a type for it, for an
+`ssh` or `plink` command line to a switch. With a Cisco type, `Ctrl+C` also sends Cisco's stop key
+(`Ctrl+Shift+6`) while a command is still printing; with any other type it is a plain `Ctrl+C`. A Linux server
+over SSH counts as Cisco IOS until you say otherwise: untick *Ctrl+C also stops a running ping* for it.
+
 How a change is undone depends on the device, and the driver says which: IOS and the ASA are told to
 `reload in N` first; VyOS and Junos use a *commit with a timer* (`commit-confirm`, `commit confirmed`): the
 lines go into the candidate configuration, nothing is changed if a line is refused, and unless the
@@ -498,7 +524,7 @@ show version
 `@wait <pattern>` (a regular expression, matched against new output), `@timeout <seconds>` (for the waits after
 it; the default is 30), `@sleep <seconds>`, `@secret <credential name>` (types the saved secret, which is never
 shown) and `@type <text>` (no Enter). You see all of it before it starts; a directive that is not known is an
-error before anything is typed; a wait that runs out stops the snippet and says what it waited for. *Stop the
+error before anything is typed; a wait that runs out stops the snippet and says what it waited for. *Stop
 running snippet* is in the command palette.
 
 **Rollouts**
@@ -545,7 +571,7 @@ pseudo-console they run in changes control bytes, so use `scp` there. Checked ag
 XON/XOFF flow control is refused, because the driver would swallow bytes of the file; serial
 transfers themselves have not been tried on a real cable yet.
 
-*Transfer > Copy a file to the device with SCP...* is the way for an SSH connection to a Cisco IOS or
+*Transfer > Copy file to device with SCP...* is the way for an SSH connection to a Cisco IOS or
 IOS XE device: PSTerm checks the free space and that the SCP server is on, copies with the Windows
 `scp`, and compares the MD5 sum the device calculates with the file's. A file that is already there
 with the same sum is not sent again.
@@ -636,7 +662,7 @@ the above are present.
 | `Ctrl+Shift+Up` / `Ctrl+Shift+Down` | Previous / next command in the scrollback |
 | `Ctrl` + click | Open the web address under the mouse |
 | `F2` | Edit the selected connection or rename the folder |
-| `Ctrl+Shift+S` | Search the connection list (`Enter` opens the first hit, `Down` goes into the list, `Esc` clears) |
+| `Ctrl+Shift+S` | Search connection list (`Enter` opens the first hit, `Down` goes into the list, `Esc` clears) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+Shift+1`…`9` | Go to tab (in a terminal, `Ctrl+Shift+6` goes to the device instead: it is the Cisco stop key) |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy and paste |
@@ -667,6 +693,7 @@ non-breaking or invisible spaces from a document or a chat - even if it is a sin
 
 ```
 Profiles\profiles.json      saved connections
+Profiles\Backups\           earlier versions of them (the last 40, and one a day for 30 days)
 Profiles\settings.json      application settings
 Profiles\credentials.dat    encrypted passwords (this PC only, unless you set a master password)
 Profiles\snippets.json      snippets

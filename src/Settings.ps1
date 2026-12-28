@@ -444,6 +444,16 @@ function New-PSTermDefaultSettings {
         snippetButtons   = @()
         # How many tabs show at once: Single, Columns (two side by side), Rows (two, one above the other) or Grid (four).
         paneLayout       = 'Single'
+        # The Connect to bar above the toolbar. Without it its Menu button moves into the toolbar.
+        showQuickBar     = $true
+        # Toolbar buttons taken off it, and commands of the menu that were put on it (their keys).
+        # The toolbar as arranged by hand: its rows ({icons,text,areas,names,items}; "#Name" in items starts an
+        # area) and the buttons taken off it. Empty: the standard toolbar.
+        toolbarLayout    = @()
+        toolbarRemoved   = @()
+        # A list of the saved workspaces beside the terminals.
+        workspaceSidebar = $false
+        workspaceWidth   = 210
     }
 }
 
@@ -455,19 +465,19 @@ function Get-PSTermKeyActions {
     <# The commands that can be put on a key, in the order Settings lists them: Name, Label and the default keys. #>
     @(
         @{ Name = 'palette'; Label = 'Command palette'; Default = 'Ctrl+Shift+P' }
-        @{ Name = 'quickconnect'; Label = 'Go to the Connect to box'; Default = 'Ctrl+Shift+T' }
-        @{ Name = 'search'; Label = 'Search the connection list'; Default = 'Ctrl+Shift+S' }
+        @{ Name = 'quickconnect'; Label = 'Go to Connect to box'; Default = 'Ctrl+Shift+T' }
+        @{ Name = 'search'; Label = 'Search connection list'; Default = 'Ctrl+Shift+S' }
         @{ Name = 'newconnection'; Label = 'New connection'; Default = '' }
-        @{ Name = 'duplicate'; Label = 'Duplicate the tab'; Default = '' }
+        @{ Name = 'duplicate'; Label = 'Duplicate tab'; Default = '' }
         @{ Name = 'reconnect'; Label = 'Reconnect'; Default = 'Ctrl+Shift+R' }
-        @{ Name = 'closetab'; Label = 'Close the tab'; Default = 'Ctrl+Shift+W' }
+        @{ Name = 'closetab'; Label = 'Close tab'; Default = 'Ctrl+Shift+W' }
         @{ Name = 'nexttab'; Label = 'Next tab'; Default = 'Ctrl+Tab' }
         @{ Name = 'prevtab'; Label = 'Previous tab'; Default = 'Ctrl+Shift+Tab' }
         @{ Name = 'find'; Label = 'Find'; Default = 'Ctrl+Shift+F' }
-        @{ Name = 'clearscrollback'; Label = 'Clear the scrollback'; Default = 'Ctrl+Shift+L' }
-        @{ Name = 'prevcommand'; Label = 'Scroll to the command before'; Default = 'Ctrl+Shift+Up' }
-        @{ Name = 'nextcommand'; Label = 'Scroll to the command after'; Default = 'Ctrl+Shift+Down' }
-        @{ Name = 'copyoutput'; Label = 'Copy the last command''s output'; Default = '' }
+        @{ Name = 'clearscrollback'; Label = 'Clear scrollback'; Default = 'Ctrl+Shift+L' }
+        @{ Name = 'prevcommand'; Label = 'Scroll to command before'; Default = 'Ctrl+Shift+Up' }
+        @{ Name = 'nextcommand'; Label = 'Scroll to command after'; Default = 'Ctrl+Shift+Down' }
+        @{ Name = 'copyoutput'; Label = 'Copy last command''s output'; Default = '' }
         @{ Name = 'break'; Label = 'Send break'; Default = '' }
         @{ Name = 'broadcast'; Label = 'Broadcast'; Default = '' }
         @{ Name = 'snippets'; Label = 'Snippets menu'; Default = '' }
@@ -477,13 +487,13 @@ function Get-PSTermKeyActions {
         @{ Name = 'layoutrows'; Label = 'Layout: two, one above the other'; Default = '' }
         @{ Name = 'layoutgrid'; Label = 'Layout: four'; Default = '' }
         @{ Name = 'nextpane'; Label = 'Next pane'; Default = '' }
-        @{ Name = 'splitright'; Label = 'Split pane to the right'; Default = '' }
+        @{ Name = 'splitright'; Label = 'Split pane right'; Default = '' }
         @{ Name = 'splitdown'; Label = 'Split pane down'; Default = '' }
-        @{ Name = 'closepane'; Label = 'Close the pane'; Default = '' }
-        @{ Name = 'paneleft'; Label = 'Go to the pane on the left'; Default = '' }
-        @{ Name = 'paneright'; Label = 'Go to the pane on the right'; Default = '' }
-        @{ Name = 'paneup'; Label = 'Go to the pane above'; Default = '' }
-        @{ Name = 'panedown'; Label = 'Go to the pane below'; Default = '' }
+        @{ Name = 'closepane'; Label = 'Close pane'; Default = '' }
+        @{ Name = 'paneleft'; Label = 'Go to pane on left'; Default = '' }
+        @{ Name = 'paneright'; Label = 'Go to pane on right'; Default = '' }
+        @{ Name = 'paneup'; Label = 'Go to pane above'; Default = '' }
+        @{ Name = 'panedown'; Label = 'Go to pane below'; Default = '' }
         @{ Name = 'settings'; Label = 'Settings'; Default = '' }
     ) | ForEach-Object { [pscustomobject]$_ }
 }

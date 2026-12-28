@@ -54,14 +54,15 @@ function Show-PSTermTransferMenu {
     }
     [void]$menu.Items.Add('-')
     $cannot = Test-PSTermDeviceCopyPossible -Tab $tab
-    $copy = $menu.Items.Add('Copy a file to the device with SCP...')
+    $copy = $menu.Items.Add('Copy file to device with SCP...')
     $copy.Enabled = ($cannot -eq '')
     $copy.ToolTipText = $(if ($cannot) { $cannot } else { 'For Cisco IOS and IOS XE: checks the free space, copies the file and compares its MD5. PSTerm opens a connection of its own for it.' })
     $copy.Add_Click({ Start-PSTermDeviceCopy -State $State }.GetNewClosure())
     $tftp = $menu.Items.Add('TFTP server')
     $tftp.ToolTipText = 'Let a device fetch a file from this PC, for a firmware upgrade or ROMMON recovery. Read-only, one folder.'
     $tftp.Add_Click({ [void](Show-PSTermTftpServer -State $State) }.GetNewClosure())
-    $menu.Show([System.Windows.Forms.Control]$State.Form, $Location)
+    # The toolbar gives a place on the screen: shown against the window it would land that far off the button again.
+    $menu.Show($Location)
 }
 
 function Test-PSTermDeviceCopyPossible {
@@ -112,7 +113,7 @@ function Start-PSTermDeviceCopy {
         try { if ($dlg.ShowDialog($State.Form) -ne 'OK') { return }; $Path = $dlg.FileName } finally { $dlg.Dispose() }
     }
     if (-not $Destination) {
-        $answer = Show-PSTermInputDialog -State $State -Title 'Copy a file' -Prompt 'Where on the device (a file system, optionally with a folder):' -Value 'flash:'
+        $answer = Show-PSTermInputDialog -State $State -Title 'Copy a file' -Prompt 'Destination on device (a file system, optionally with a folder):' -Value 'flash:'
         if (-not $answer -or -not ([string]$answer.Value).Trim()) { return }
         $Destination = ([string]$answer.Value).Trim()
     }
@@ -256,7 +257,7 @@ function Start-PSTermTransfer {
             try { if ($dlg.ShowDialog($State.Form) -ne 'OK') { return $null }; $Path = $dlg.FileName; $overwrite = $true } finally { $dlg.Dispose() }
         }
         else {
-            $Path = Select-PSTermFolder -Owner $State.Form -Title 'Folder for the received files (an existing file is never overwritten)'
+            $Path = Select-PSTermFolder -Owner $State.Form -Title 'Folder for received files (an existing file is never overwritten)'
             if (-not $Path) { return $null }
         }
     }

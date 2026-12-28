@@ -119,7 +119,7 @@ function Invoke-PSTermImportLmc {
         $keyBox = $keyPanel.Tag
         $groupBox = Add-PSTermField $grid 'Subfolders by' (New-PSTermComboField -Items @($groups.Keys) -Value (@($groups.Keys | Where-Object { $groups[$_] -eq $values.Group })[0])) $theme -Tip 'Below the project''s folder: a folder per site, per kind of device (routers, switches, access points), or both.' -Tips $tips
         $folderBox = Add-PSTermField $grid 'Into folder' (New-PSTermComboField -Items (Get-PSTermAllFolderPaths -Store $State.Store) -Value $values.Folder -Editable) $theme -Tip 'The folder the projects go into. A new name creates it.' -Tips $tips
-        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember the key (encrypted)' $remember) $theme -Tip 'Keeps it in the same encrypted store as passwords, so the next import needs only a click. Uncheck to forget it.' -Tips $tips
+        $rememberBox = Add-PSTermField $grid '' (New-PSTermCheckField 'Remember key (encrypted)' $remember) $theme -Tip 'Keeps it in the same encrypted store as passwords, so the next import needs only a click. Uncheck to forget it.' -Tips $tips
 
         $hint = New-Object System.Windows.Forms.Label
         $hint.Dock = 'Fill'

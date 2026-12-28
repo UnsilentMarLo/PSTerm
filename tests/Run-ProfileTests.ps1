@@ -2082,6 +2082,146 @@ Test-Case 'an unreadable credential file is copied aside before it can be overwr
         Assert-Equal 'Lab' $store.profiles[0].folder
         Assert-Equal 'sw7' (Get-PSTermScanKnown -Store $store -Found $found) 'it would be added twice'
     }
+
+# ------------------------------------------------------- undo and backups ---
+
+Write-Host "`nUndo and backups" -ForegroundColor Yellow
+
+# A list of its own, with this many connections saved.
+function New-HistoryStore {
+    param([int]$Count)
+    $folder = Join-Path $sandbox ('history-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path (Join-Path $folder 'Profiles') -Force | Out-Null
+    $list = Import-PSTermProfiles -Root $folder
+    $list.profiles = @()
+    for ($i = 1; $i -le $Count; $i++) {
+        $profile = ConvertFrom-PSTermQuickConnect -Text "admin@10.0.0.$i"
+        $profile.name = "sw$i"
+        $list.profiles = @($list.profiles) + $profile
+    }
+    Save-PSTermProfiles -Root $folder -Store $list
+    [pscustomobject]@{ Root = $folder; Store = $list }
+}
+
+Test-Case 'single items of a backup are taken over: restored, deleted, reverted, merged and copied, and one undo takes it back' {
+    $one = New-HistoryStore 4
+    $one.Store.profiles[0].folder = 'Lab/Core'
+    [void](Add-PSTermFolder -Store $one.Store -Path 'Lab/Core')
+    Save-PSTermProfiles -Root $one.Root -Store $one.Store
+    $backup = Read-PSTermBackup -Path (@(Get-PSTermProfileBackups -Root $one.Root)[0].Path)
+    Assert-Equal 0 @(Compare-PSTermStore -Current $one.Store -Backup $backup).Count 'a fresh copy differs'
+
+    # sw1 and its folder are deleted, sw2 and sw3 changed, sw5 added.
+    $one.Store.profiles = @($one.Store.profiles | Where-Object { $_.name -ne 'sw1' })
+    $one.Store.folders = @()
+    $sw2 = @($one.Store.profiles | Where-Object { $_.name -eq 'sw2' })[0]; $sw2.ssh.host = '192.0.2.2'; $sw2.ssh.user = 'other'
+    $sw3 = @($one.Store.profiles | Where-Object { $_.name -eq 'sw3' })[0]; $sw3.ssh.port = 2222
+    $new = ConvertFrom-PSTermQuickConnect -Text 'admin@10.0.0.5'; $new.name = 'sw5'
+    $one.Store.profiles = @($one.Store.profiles) + $new
+    Save-PSTermProfiles -Root $one.Root -Store $one.Store
+
+    $changes = @(Compare-PSTermStore -Current $one.Store -Backup $backup)
+    $of = { param($name, $kind = 'Connection') @($changes | Where-Object { $_.Name -eq $name -and $_.Kind -eq $kind })[0] }
+    Assert-Equal 'missing' (& $of 'sw1').Status
+    Assert-Equal 'added' (& $of 'sw5').Status
+    Assert-Equal 'changed' (& $of 'sw2').Status
+    Assert-Equal 'ssh.host,ssh.user' ((@((& $of 'sw2').Fields | ForEach-Object { $_.Path }) | Sort-Object) -join ',')
+
+    (& $of 'sw1').Action = 'backup'
+    (& $of 'sw5').Action = 'backup'
+    $merge = & $of 'sw2'; $merge.Action = 'merge'; $merge.Take = @('ssh.host')
+    (& $of 'sw3').Action = 'copy'
+    $result = Restore-PSTermStoreItems -Root $one.Root -Store $one.Store -Backup $backup -Change $changes
+    Assert-Equal 4 $result.Done
+    $now = Import-PSTermProfiles -Root $one.Root
+    $get = { param($name) @($now.profiles | Where-Object { $_.name -eq $name })[0] }
+    Assert-Equal 'sw1,sw2,sw3,sw3 (backup),sw4' ((@($now.profiles | ForEach-Object { $_.name }) | Sort-Object) -join ',')
+    Assert-Equal '10.0.0.2' (& $get 'sw2').ssh.host 'the merged field'
+    Assert-Equal 'other' (& $get 'sw2').ssh.user 'a field that was not taken changed'
+    Assert-Equal 2222 (& $get 'sw3').ssh.port 'the present one changed when a copy was added'
+    Assert-Equal 22 (& $get 'sw3 (backup)').ssh.port
+    Assert-True (@($now.folders | ForEach-Object { $_.path }) -contains 'Lab/Core') 'the folder of the restored connection is missing'
+
+    Assert-True (Undo-PSTermStore -Root $one.Root -Store $one.Store) 'nothing to undo'
+    Assert-Equal 'sw2,sw3,sw4,sw5' ((@($one.Store.profiles | ForEach-Object { $_.name }) | Sort-Object) -join ',') 'undo'
+}
+
+Test-Case 'deleting every connection can be undone and done again, on disk too' {
+    $one = New-HistoryStore 100
+    $one.Store.profiles = @()
+    Save-PSTermProfiles -Root $one.Root -Store $one.Store
+    Assert-Equal 0 @((Import-PSTermProfiles -Root $one.Root).profiles).Count 'not deleted'
+    Assert-True (Undo-PSTermStore -Root $one.Root -Store $one.Store) 'nothing to undo'
+    Assert-Equal 100 @($one.Store.profiles).Count 'undo, in the window'
+    Assert-Equal 100 @((Import-PSTermProfiles -Root $one.Root).profiles).Count 'undo, on disk'
+    Assert-True (Undo-PSTermStore -Root $one.Root -Store $one.Store -Redo) 'nothing to redo'
+    Assert-Equal 0 @((Import-PSTermProfiles -Root $one.Root).profiles).Count 'redo, on disk'
+}
+
+Test-Case 'undoing a deletion brings the saved password back with the connection' {
+    $one = New-HistoryStore 2
+    $first = $one.Store.profiles[0]
+    $first.credentialKey = Set-PSTermSecret -Root $one.Root -Key "profile:$($first.id)" -Value 'undo-test-value'
+    Save-PSTermProfiles -Root $one.Root -Store $one.Store
+    $key = [string]$first.credentialKey
+    $one.Store.profiles = @($one.Store.profiles | Select-Object -Skip 1)
+    Save-PSTermProfiles -Root $one.Root -Store $one.Store
+    Remove-PSTermSecret -Root $one.Root -Key $key
+    Assert-True (-not (Test-PSTermSecretSaved -Root $one.Root -Key $key)) 'the password was not removed'
+    [void](Undo-PSTermStore -Root $one.Root -Store $one.Store)
+    Assert-Equal 'undo-test-value' (Get-PSTermSecret -Root $one.Root -Key $key)
+}
+
+Test-Case 'undo takes back one edit at a time, and a new change ends what could be redone' {
+    $one = New-HistoryStore 2
+    $one.Store.profiles[0].name = 'renamed'
+    Save-PSTermProfiles -Root $one.Root -Store $one.Store
+    $one.Store.profiles[1].name = 'renamed too'
+    Save-PSTermProfiles -Root $one.Root -Store $one.Store
+    [void](Undo-PSTermStore -Root $one.Root -Store $one.Store)
+    Assert-Equal 'renamed|sw2' (@($one.Store.profiles | ForEach-Object { $_.name }) -join '|') 'the last edit only'
+    $one.Store.profiles[1].name = 'other'
+    Save-PSTermProfiles -Root $one.Root -Store $one.Store
+    Assert-Equal 0 (Get-PSTermHistoryCount -Root $one.Root -Redo) 'redo left after a new change'
+}
+
+Test-Case 'a save that changes nothing adds nothing to undo' {
+    $one = New-HistoryStore 1
+    $before = Get-PSTermHistoryCount -Root $one.Root
+    Save-PSTermProfiles -Root $one.Root -Store $one.Store
+    Assert-Equal $before (Get-PSTermHistoryCount -Root $one.Root)
+}
+
+Test-Case 'every saved version is copied to Backups, the one before the first change included' {
+    $one = New-HistoryStore 3
+    $one.Store.profiles = @($one.Store.profiles | Select-Object -First 1)
+    Save-PSTermProfiles -Root $one.Root -Store $one.Store
+    $copies = @(Get-PSTermProfileBackups -Root $one.Root)
+    Assert-True ($copies.Count -ge 2) "$($copies.Count) copies"
+    $counts = @($copies | ForEach-Object { @((Get-Content -Raw -LiteralPath $_.Path | ConvertFrom-Json).profiles).Count })
+    Assert-Equal 1 $counts[0] 'the newest'
+    Assert-Equal 3 $counts[1] 'the one before'
+}
+
+Test-Case 'old copies are thinned to the last forty and one a day' {
+    $one = New-HistoryStore 1
+    $folder = Get-PSTermBackupFolder -Path (Get-PSTermProfilePath -Root $one.Root)
+    Get-ChildItem -LiteralPath $folder | Remove-Item
+    foreach ($day in 1..40) {
+        $stamp = (Get-Date).AddDays(-$day).ToString('yyyyMMdd')
+        foreach ($n in 1..3) { Set-Content -LiteralPath (Join-Path $folder "profiles-$stamp-12000$n-000.json") -Value '{}' }
+    }
+    Backup-PSTermProfiles -Path (Get-PSTermProfilePath -Root $one.Root) -Text '{}'
+    $kept = @(Get-ChildItem -LiteralPath $folder -Filter 'profiles-*.json')
+    Assert-True ($kept.Count -le 70 -and $kept.Count -ge 40) "$($kept.Count) kept"
+}
+
+Test-Case 'a list file that cannot be read is replaced by the newest copy that can' {
+    $one = New-HistoryStore 4
+    Set-Content -LiteralPath (Get-PSTermProfilePath -Root $one.Root) -Value '{ "version": 2, "profiles": [ {' -NoNewline
+    $again = Import-PSTermProfiles -Root $one.Root -WarningAction SilentlyContinue
+    Assert-Equal 4 @($again.profiles).Count 'not taken from the backup'
+}
 }
 finally {
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue

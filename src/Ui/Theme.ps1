@@ -316,6 +316,10 @@ function Set-PSTermAppChrome {
             try { [PSTerm.Render.ThemedForm]::AppIcon = New-Object System.Drawing.Icon($iconPath) } catch { }
         }
     }
+    [PSTerm.Render.FocusCues]::Install()
+    # The button Enter presses is filled with the accent; a contrast theme keeps Windows' own marking of it.
+    [PSTerm.Render.ThemedForm]::PrimaryBack = $(if ($Theme.HighContrast) { [System.Drawing.Color]::Empty } else { $Theme.Accent })
+    [PSTerm.Render.ThemedForm]::PrimaryText = $Theme.AccentText
     # In a contrast theme the title bars are left to Windows.
     if ($Theme.HighContrast) { [PSTerm.Render.NativeTheme]::ApplyTitleBars($false, [System.Drawing.Color]::Empty, [System.Drawing.Color]::Empty) }
     else { [PSTerm.Render.NativeTheme]::ApplyTitleBars(($Theme.Mode -eq 'Dark'), $Theme.Surface, $Theme.Text) }
@@ -346,6 +350,19 @@ function Use-PSTermDarkScrollBars {
     $Control.Add_HandleCreated({ param($s, $e) try { [PSTerm.Render.NativeTheme]::UseDarkScrollBars($s) } catch { } })
 }
 
+function Use-PSTermThemedScrollBars {
+    <#
+    .SYNOPSIS
+        Give a control the application's own thin scroll bars, in the colours of the theme.
+    .DESCRIPTION
+        The system's bar takes no colours, so the thin one is laid over it. The dark system bar is still asked
+        for underneath: it is what shows for the instant before the thin one is in place.
+    #>
+    param([Parameter(Mandatory)][System.Windows.Forms.Control]$Control, [Parameter(Mandatory)]$Theme)
+    Use-PSTermDarkScrollBars -Control $Control -Theme $Theme
+    [PSTerm.Render.ScrollCover]::Attach($Control, (New-PSTermControlTheme -Theme $Theme))
+}
+
 function Set-PSTermFormTheme {
     <#
     .SYNOPSIS
@@ -372,7 +389,7 @@ function Set-PSTermFormTheme {
 
     # A panel that scrolls by itself (a long options list) has scroll bars of its own, with the same problem.
     if ($Control -is [System.Windows.Forms.ScrollableControl] -and $Control -isnot [System.Windows.Forms.Form] -and $Control.AutoScroll) {
-        Use-PSTermDarkScrollBars -Control $Control -Theme $Theme
+        Use-PSTermThemedScrollBars -Control $Control -Theme $Theme
     }
 
     switch ($true) {
@@ -380,6 +397,7 @@ function Set-PSTermFormTheme {
             # The frame themes its own text box and its hint.
             $Control.ApplyTheme($ControlTheme)
             $Control.Input.ForeColor = $Theme.Text
+            [PSTerm.Render.EditMenu]::Attach($Control.Input, $ControlTheme)
             return
         }
         ($Control -is [PSTerm.Render.RibbonBar]) {
@@ -388,6 +406,7 @@ function Set-PSTermFormTheme {
         }
         ($Control -is [PSTerm.Render.ThemedComboBox]) {
             $Control.ApplyTheme($ControlTheme)
+            if ($Control.DropDownStyle -ne 'DropDownList') { [PSTerm.Render.EditMenu]::Attach($Control, $ControlTheme) }
         }
         ($Control -is [PSTerm.Render.ThemedCheckBox]) {
             $Control.ApplyTheme($ControlTheme)
@@ -403,7 +422,7 @@ function Set-PSTermFormTheme {
         }
         ($Control -is [PSTerm.Render.ThemedListBox]) {
             $Control.ApplyTheme($ControlTheme)
-            Use-PSTermDarkScrollBars -Control $Control -Theme $Theme
+            Use-PSTermThemedScrollBars -Control $Control -Theme $Theme
             return
         }
         ($Control -is [System.Windows.Forms.TextBox]) {
@@ -411,11 +430,11 @@ function Set-PSTermFormTheme {
             $Control.ForeColor = $Theme.Text
             if ($Control -is [PSTerm.Render.CueTextBox]) { $Control.CueColor = $Theme.TextMuted }
             $Control.BorderStyle = 'FixedSingle'
-            # Windows draws that frame in a dark grey of its own: a light theme (and a contrast one) paints it
-            # as it outlines buttons and drop-downs.
-            if ($Theme.Mode -ne 'Dark' -or $Theme.HighContrast) { [PSTerm.Render.TextBoxOutlines]::Set($Control, $ControlTheme.ControlOutline, $Theme.Border) }
-            else { [PSTerm.Render.TextBoxOutlines]::Set($Control, [System.Drawing.Color]::Empty, [System.Drawing.Color]::Empty) }
-            if ($Control.Multiline -and [string]$Control.ScrollBars -ne 'None') { Use-PSTermDarkScrollBars -Control $Control -Theme $Theme }
+            # The frame Windows draws is brighter than the outline of a button or a drop-down, so it is painted
+            # over in theirs, and like a drop-down it gets the stronger one under the pointer or with the focus.
+            [PSTerm.Render.TextBoxOutlines]::Set($Control, $ControlTheme.ControlOutline, $Theme.Border, $ControlTheme.ControlOutlineHover)
+            if ($Control.ShortcutsEnabled) { [PSTerm.Render.EditMenu]::Attach($Control, $ControlTheme) }
+            if ($Control.Multiline -and [string]$Control.ScrollBars -ne 'None') { Use-PSTermThemedScrollBars -Control $Control -Theme $Theme }
         }
         ($Control -is [System.Windows.Forms.TreeView]) {
             $Control.BackColor = $Theme.Surface
@@ -428,10 +447,11 @@ function Set-PSTermFormTheme {
             $Control.BackColor = $Theme.Surface
             $Control.ForeColor = $Theme.Text
             $Control.BorderStyle = 'None'
-            Use-PSTermDarkScrollBars -Control $Control -Theme $Theme
+            Use-PSTermThemedScrollBars -Control $Control -Theme $Theme
         }
         ($Control -is [System.Windows.Forms.DataGridView]) {
             Set-PSTermGridTheme -Grid $Control -Theme $Theme
+            [PSTerm.Render.ScrollCover]::Attach($Control, $ControlTheme)
             return
         }
         ($Control -is [System.Windows.Forms.PictureBox]) {
@@ -716,6 +736,11 @@ function New-PSTermMenu {
     $menu.ForeColor = $Theme.Text
     $menu.Font = New-PSTermFont
     $menu.ShowImageMargin = $false
+    # Without a margin a ticked entry shows no tick, so a menu that has one gets it. Seen when it opens: ticks are set after entries are added.
+    $menu.Add_Opening({
+        param($sender, $e)
+        if (@($sender.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Checked }).Count) { $sender.ShowImageMargin = $true }
+    })
 
     # The system draws a menu item's tooltip itself, in white. Show the application's own
     # tip instead, beside the pointer like every other tip.

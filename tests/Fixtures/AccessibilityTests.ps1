@@ -53,7 +53,7 @@ Test-Case 'accessibility: the tab strip is a tab list with a New connection butt
     Assert-True (@($tabs.Children | Where-Object { $_.Name -eq 'New connection' }).Count -eq 1) 'no New connection button'
     Assert-Equal 'Saved connections' $state.Tree.AccessibilityObject.Name
     Assert-True ($state.QuickBox.AccessibilityObject.Name -like 'Connect to:*') 'the quick connect box has no name'
-    Assert-Equal 'Hide the connection list' $state.SidebarButton.AccessibilityObject.Name
+    Assert-Equal 'Hide connection list' $state.SidebarButton.AccessibilityObject.Name
 }
 Test-Case 'accessibility: a tab is announced with its title and state, and the selected one says so' {
     $item = New-Object PSTerm.Render.TabStripItem

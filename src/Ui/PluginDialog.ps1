@@ -141,7 +141,7 @@ function Set-PSTermListBoxTheme {
     $pad = [int](8 * $Scale)
     $List.DrawMode = 'OwnerDrawFixed'
     $List.ItemHeight = [int]($Font.Height * 1.6)
-    Use-PSTermDarkScrollBars -Control $List -Theme $Theme
+    Use-PSTermThemedScrollBars -Control $List -Theme $Theme
     $List.Add_DrawItem({
         param($sender, $e)
         if ($e.Index -lt 0) { return }
@@ -303,7 +303,7 @@ function New-PSTermPluginDialog {
     $splitter.MinExtra = [int](340 * $scale)
     $splitter.LineColor = $theme.Border
     $splitter.DragColor = $theme.Accent
-    $splitter.AccessibleName = 'Width of the device list'
+    $splitter.AccessibleName = 'Device list width'
     $tips.SetTip($splitter, 'Drag to make the device list wider or narrower.')
 
     $filter = New-Object PSTerm.Render.CueTextBox
@@ -324,7 +324,7 @@ function New-PSTermPluginDialog {
     $targetList.TextPadding = [int](8 * $scale)
     $targetList.EntryIndent = [int](12 * $scale)
     $targetList.ApplyTheme((New-PSTermControlTheme -Theme $theme))
-    Use-PSTermDarkScrollBars -Control $targetList -Theme $theme
+    Use-PSTermThemedScrollBars -Control $targetList -Theme $theme
     $targetList.AccessibleName = 'Devices'
     $filter.AccessibleName = 'Filter devices'
     $tips.SetTip($targetList, 'Select the devices to ask. Ctrl+click and Shift+click select several; click a folder name to select or unselect the devices under it.')

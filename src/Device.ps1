@@ -82,6 +82,22 @@ function Get-PSTermProfilePreset {
     $Default
 }
 
+# What the editor shows for a local program that is not set up as any kind of network device.
+$script:PSTermNotADevice = 'Not a network device'
+
+function Test-PSTermCiscoProfile {
+    <#
+    .SYNOPSIS
+        Whether the connection's device type is one of Cisco's. A local shell is none unless one was chosen
+        for it (an ssh or plink command line to a switch); other connections that name none are Cisco IOS.
+    #>
+    param([Parameter(Mandatory)]$Profile)
+
+    $named = [string]$(if ($Profile.PSObject.Properties['devicePreset']) { $Profile.devicePreset })
+    if ([string]$Profile.type -eq 'Shell' -and -not $named) { return $false }
+    (Get-PSTermProfilePreset -Profile $Profile) -like 'cisco-*'
+}
+
 function Connect-PSTermDevice {
     <#
     .SYNOPSIS

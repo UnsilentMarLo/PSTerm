@@ -502,7 +502,7 @@ namespace PSTerm.Render
 
         private float UiScale { get { return NativeTheme.GetScale(Font); } }
         private int Gap { get { return Math.Max(3, (int)Math.Round(4 * UiScale)); } }
-        private int HeaderHeight { get { return PaneCount > 1 ? Font.Height + (int)Math.Round(8 * UiScale) : 0; } }
+        private int HeaderHeight { get { return PaneCount > 1 ? Font.Height + (int)Math.Round(10 * UiScale) : 0; } }
         private int MinPaneWidth { get { return (int)Math.Round(140 * UiScale); } }
         private int MinPaneHeight { get { return HeaderHeight + (int)Math.Round(60 * UiScale); } }
 
@@ -639,8 +639,20 @@ namespace PSTerm.Render
         {
             bool active = ReferenceEquals(leaf, _active);
             int index = _tree.IndexOf(leaf);
+            TabStripItem item = SlotOf(leaf).Item;
+            TabGroup group = item != null ? item.Group : null;
             Color back = active ? s.ActiveTabBackground : (index == _hoverHeader ? s.HoverTabBackground : s.TabBackground);
             using (SolidBrush brush = new SolidBrush(back)) g.FillRectangle(brush, header);
+
+            // The tab's colour, as on the tab: a tint and a band along the foot.
+            if (item != null && !item.Mark.IsEmpty)
+            {
+                int band = Math.Max(3, (int)Math.Round(3 * UiScale));
+                using (SolidBrush tint = new SolidBrush(Color.FromArgb(28, item.Mark))) g.FillRectangle(tint, header);
+                using (SolidBrush bar = new SolidBrush(item.Mark)) g.FillRectangle(bar, header.Left, header.Bottom - band, header.Width, band);
+            }
+
+            // The top edge says which pane is the active one, and nothing else.
             if (active)
             {
                 using (SolidBrush accent = new SolidBrush(s.AccentColor)) g.FillRectangle(accent, header.Left, header.Top, header.Width, Math.Max(2, (int)Math.Round(2 * UiScale)));
@@ -650,7 +662,6 @@ namespace PSTerm.Render
                 using (Pen pen = new Pen(s.BorderColor)) g.DrawLine(pen, header.Left, header.Top, header.Right - 1, header.Top);
             }
 
-            TabStripItem item = SlotOf(leaf).Item;
             int left = header.Left + (int)Math.Round(10 * UiScale);
             if (item != null)
             {
@@ -672,9 +683,50 @@ namespace PSTerm.Render
                 left = dot.Right + (int)Math.Round(8 * UiScale);
             }
             string title = item != null ? item.Title : "Empty pane";
-            Rectangle text = new Rectangle(left, header.Top, Math.Max(0, header.Right - left - (int)(8 * UiScale)), header.Height);
-            TextRenderer.DrawText(g, title, Font, text, active ? s.TextColor : s.MutedTextColor,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            int right = header.Right - (int)Math.Round(8 * UiScale);
+            const TextFormatFlags line = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+
+            // The group stands at the right end: its name on its colour. The title comes first, so the label
+            // takes at most two fifths.
+            if (group != null)
+            {
+                string name = string.IsNullOrEmpty(group.Title) ? "Group" : group.Title;
+                int pad = (int)Math.Round(6 * UiScale);
+                int wanted = TextRenderer.MeasureText(name, Font, Size.Empty, TextFormatFlags.NoPrefix).Width + 2 * pad;
+                int width = Math.Max(0, Math.Min(wanted, (right - left) * 2 / 5));
+                if (width > 2 * pad)
+                {
+                    // Between the active pane's line and the tab colour's band, clear of both.
+                    int above = header.Top + (int)Math.Round(2 * UiScale);
+                    int below = header.Bottom - Math.Max(3, (int)Math.Round(3 * UiScale));
+                    int height = Math.Min(Font.Height, below - above - 2);
+                    Rectangle label = new Rectangle(right - width, above + (below - above - height) / 2, width, height);
+                    SmoothingMode smoothing = g.SmoothingMode;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (GraphicsPath shape = Rounded(label, Math.Max(2, (int)Math.Round(5 * UiScale))))
+                    using (SolidBrush fill = new SolidBrush(group.Colour)) g.FillPath(fill, shape);
+                    g.SmoothingMode = smoothing;
+                    // Black on a light colour, white on a dark one: a group can have any colour.
+                    Color ink = 0.299 * group.Colour.R + 0.587 * group.Colour.G + 0.114 * group.Colour.B > 140 ? Color.Black : Color.White;
+                    TextRenderer.DrawText(g, name, Font, label, ink, group.Colour, TextFormatFlags.HorizontalCenter | line);
+                    right -= width + (int)Math.Round(10 * UiScale);
+                }
+            }
+
+            Rectangle text = new Rectangle(left, header.Top, Math.Max(0, right - left), header.Height);
+            TextRenderer.DrawText(g, title, Font, text, active ? s.TextColor : s.MutedTextColor, TextFormatFlags.Left | line);
+        }
+
+        private static GraphicsPath Rounded(Rectangle r, int radius)
+        {
+            int d = radius * 2;
+            GraphicsPath path = new GraphicsPath();
+            path.AddArc(r.Left, r.Top, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
         }
 
         // =====================================================================

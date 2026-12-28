@@ -226,8 +226,8 @@ function Invoke-PSTermDnsCheck {
     $list.ApplyTheme((New-PSTermControlTheme -Theme $theme))
     $rows = @{}
     $groups = [ordered]@{
-        Rename = 'Rename to the name DNS gives the address'
-        Address = 'Change the address: the name points somewhere else now'
+        Rename = 'Rename to DNS name of address'
+        Address = 'Change address: name points somewhere else now'
         NotFound = 'Not found in DNS (nothing is changed)'
     }
     foreach ($kind in $groups.Keys) {
@@ -446,7 +446,7 @@ function Show-PSTermNetworkScan {
     $grid.Font = $shell.Form.Font
     $grid.AccessibleName = 'Devices found'
     [System.Windows.Forms.DataGridView].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic,Instance').SetValue($grid, $true, $null)
-    foreach ($column in @(@('Add', 9), @('Address', 26), @('Port', 10), @('Name in DNS', 32), @('SSH server', 30), @('In the list as', 24))) {
+    foreach ($column in @(@('Add', 9), @('Address', 26), @('Port', 10), @('Name in DNS', 32), @('SSH server', 30), @('In list as', 24))) {
         $at = $grid.Columns.Add(($column[0] -replace '\s', ''), $column[0])
         $grid.Columns[$at].FillWeight = $column[1]
     }

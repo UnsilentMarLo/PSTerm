@@ -24,6 +24,15 @@ $script:PSTermMarkColours = [ordered]@{
     Grey   = [System.Drawing.Color]::FromArgb(142, 150, 164)
 }
 
+function Get-PSTermMarkColour {
+    <# The colour a saved mark stands for: one of the named ones, or '#RRGGBB'. Empty for none or nonsense. #>
+    param([AllowEmptyString()][AllowNull()][string]$Name)
+    if (-not $Name) { return [System.Drawing.Color]::Empty }
+    if ($script:PSTermMarkColours.Contains($Name)) { return $script:PSTermMarkColours[$Name] }
+    if ($Name -match '^#[0-9A-Fa-f]{6}$') { return [System.Drawing.ColorTranslator]::FromHtml($Name) }
+    [System.Drawing.Color]::Empty
+}
+
 function Get-PSTermMarkLabel {
     <# A mark's colour as it is shown. The name that is saved stays as it was. #>
     param([string]$Name)
@@ -158,7 +167,7 @@ function New-PSTermMainWindow {
     $topBar = New-Object PSTerm.Render.ThemedPanel
     $topBar.Dock = 'Top'
     $topBar.Height = $rowHeight + ($padY * 2)
-    $topBar.Padding = New-Object System.Windows.Forms.Padding([int](8 * $scale), $padY, [int](8 * $scale), $padY)
+    $topBar.Padding = New-Object System.Windows.Forms.Padding($padY)
 
     # The sessions panel switch lives with the panel: a chevron at the end of its search
     # row folds it away, and a matching one at the left of the tab strip brings it back.
@@ -225,8 +234,8 @@ function New-PSTermMainWindow {
     $topBar.Controls.Add($topLayout)
 
     # A button that shows only a glyph, and boxes that explain themselves with a placeholder, have no name a screen reader could read.
-    $sidebarButton.AccessibleName = 'Hide the connection list'
-    $sidebarExpand.AccessibleName = 'Show the connection list'
+    $sidebarButton.AccessibleName = 'Hide connection list'
+    $sidebarExpand.AccessibleName = 'Show connection list'
     $quickBox.AccessibleName = 'Connect to: a host, user@host, telnet host or a serial port'
     $tips.SetTip($sidebarButton, 'Hide the connection list (Ctrl+B).')
     $tips.SetTip($sidebarExpand, 'Show the connection list (Ctrl+B).')
@@ -244,10 +253,10 @@ function New-PSTermMainWindow {
 
     # Segoe MDL2 / Fluent glyph codes; the second string is what shows if no icon
     # font is installed.
-    [void]$ribbon.Add('Connection', 'new',       'New',       ([string][char]0xE710), '+', 'New connection. Opens the connection editor (Ctrl+Shift+T types a destination instead).')
+    ($ribbon.Add('Connection', 'new',       'New',       ([string][char]0xE710), '+', 'New connection. Opens the connection editor (Ctrl+Shift+T types a destination instead).')).Wide = $true
     [void]$ribbon.Add('Connection', 'reconnect', 'Reconnect', ([string][char]0xE72C), 'R', 'Close this session and connect again with the same settings (Ctrl+Shift+R).')
     [void]$ribbon.Add('Connection', 'duplicate', 'Duplicate', ([string][char]0xE8A7), 'D', 'Open another session to the same device in a new tab.')
-    [void]$ribbon.Add('Connection', 'close',     'Close',     ([string][char]0xE711), 'X', 'Close this tab (Ctrl+Shift+W).')
+    ($ribbon.Add('Connection', 'close',     'Close',     ([string][char]0xE711), 'X', 'Close this tab (Ctrl+Shift+W).')).Wide = $true
 
     [void]$ribbon.Add('Edit',       'paste',     'Paste',     ([string][char]0xE77F), 'P', 'Paste the clipboard into the session (Ctrl+Shift+V, or right-click).')
     [void]$ribbon.Add('Edit',       'selectall', 'Select all', ([string][char]0xE8B3), 'A', 'Select everything in the terminal, scrollback included.')
@@ -269,13 +278,34 @@ function New-PSTermMainWindow {
     $importItem = $ribbon.Add('Connection list', 'import', 'Import', ([string][char]0xE896), 'I', 'Import connections from a CSV file, a PSTerm session file, PuTTY or ssh_config.')
     $importItem.DropDown = $true
     $exportItem = $ribbon.Add('Connection list', 'export', 'Export', ([string][char]0xE898), 'E', 'Export connections to a PSTerm session file to back them up or share them. Passwords are never included.')
-    $exportItem.DropDown = $true
+    # A chevron only while there is a choice (a connection or folder is selected): Update-PSTermTreeButtons.
     $sideItem = $ribbon.Add('View', 'sidebar', 'Connections', ([string][char]0xE700), 'S', 'Show or hide connection list (Ctrl+B).')
     $sideItem.Toggle = $true
     $sideItem.Checked = [bool]$settings.sidebarVisible
     $layoutItem = $ribbon.Add('View', 'layout', 'Layout', ([string][char]0xE8A9), 'L', 'Show several tabs at once, side by side, one above the other or in a grid, and arrange them. A click on a tab puts it in the pane marked as active.')
     $layoutItem.DropDown = $true
     [void]$ribbon.Add('View', 'theme', 'Theme', ([string][char]0xE790), 'T', 'Switch between the dark and the light interface.')
+    # What the menu has beyond these can be put on the toolbar as well (Menu > Customize toolbar).
+    $state | Add-Member -NotePropertyName ToolbarOwn -NotePropertyValue @($ribbon.Items | ForEach-Object { $_.Key }) -Force
+    $area = ''
+    $state | Add-Member -NotePropertyName ToolbarDefault -Force -NotePropertyValue @(foreach ($item in $ribbon.Items) {
+        if ($item.Group -ne $area) { $area = $item.Group; "#$area" }
+        $item.Key
+    })
+    foreach ($extra in @(Get-PSTermToolbarExtras)) {
+        $item = $ribbon.Add($extra.Group, $extra.Key, $extra.Text, $extra.Glyph, $extra.Fallback, $extra.Tip)
+        $item.DropDown = $extra.ContainsKey('DropDown')
+        $item.Hidden = $true
+    }
+    # Only there while the Connect to bar, which has the Menu button, is turned off.
+    $menuItem = $ribbon.Add('PSTerm', 'menu', 'Menu', ([string][char]0xE712), '=', 'Import and export connections, credentials, settings and the About box.')
+    $menuItem.Hidden = $true
+    $menuItem.DropDown = $true
+    $ribbon.Add_ContextRequested({
+        param($sender, $e)
+        Show-PSTermToolbarMenu -State $state -Item $e.Item -Location $e.MenuLocation
+    }.GetNewClosure())
+    $state | Add-Member -NotePropertyName TopBar -NotePropertyValue $topBar -Force
 
     # -------------------------------------------------------------- splitter -
 
@@ -365,12 +395,15 @@ function New-PSTermMainWindow {
     foreach ($caption in 'New', 'Folder', 'Edit', 'Pin', 'Delete') {
         $b = New-Object System.Windows.Forms.Button
         $b.Text = $caption
+        $b.AccessibleName = $caption
         $b.Dock = 'Fill'
         $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, [int](4 * $scale), 0)
         $buttons += $b
     }
     $newButton, $folderButton, $editButton, $pinButton, $deleteButton = $buttons
     for ($i = 0; $i -lt 5; $i++) { $treeButtons.Controls.Add($buttons[$i], $i, 0) }
+    $treeButtons.Font = New-PSTermFont
+    $treeButtons.Add_SizeChanged({ param($s, $e) Update-PSTermTreeButtonFaces -Row $s })
 
     $tips.SetTip($newButton, 'New connection. If a folder is selected it is created inside it, with that folder''s default settings.')
     $tips.SetTip($folderButton, 'New folder (inside the selected folder, if there is one).')
@@ -432,7 +465,17 @@ function New-PSTermMainWindow {
     Set-PSTermStartPageDrop -State $state -Control $state.StartPage.Panel
     $tabHost.Controls.Add($state.StartPage.Panel)
     $state.StartPage.Panel.BringToFront()
-    $split.Panel2.Controls.Add($tabHost)
+    # The workspaces stand at the right behind a splitter of their own, as the connections do at the left.
+    $rightSplit = New-Object PSTerm.Render.ThemedSplitContainer
+    $rightSplit.Dock = 'Fill'
+    $rightSplit.SplitterWidth = $split.SplitterWidth
+    $rightSplit.FixedPanel = 'Panel2'
+    $rightSplit.Panel1.Controls.Add($tabHost)
+    $rightSplit.Panel2.Controls.Add((New-PSTermWorkspacePanel -State $state -RowHeight $rowHeight -NewChevron $newChevron -IconFamily $iconFamily))
+    $rightSplit.Panel2Collapsed = $true
+    $state | Add-Member -NotePropertyName RightSplit -NotePropertyValue $rightSplit -Force
+    $state | Add-Member -NotePropertyName PendingWorkspaceWidth -NotePropertyValue 0 -Force
+    $split.Panel2.Controls.Add($rightSplit)
 
     # --------------------------------------------------------- status bar ----
 
@@ -462,7 +505,11 @@ function New-PSTermMainWindow {
     foreach ($tag in @($settings.collapsedFolders)) { if ($tag) { $state.Collapsed[[string]$tag] = $true } }
 
     $split.SplitterDistance = [int]([Math]::Max(180, [double]$settings.sidebarWidth) * $scale)
+    # Narrower than this the buttons under the list could not even show their icons.
+    $split.Panel1MinSize = [Math]::Min([int](170 * $scale), $split.SplitterDistance)
     Set-PSTermSidebar -State $state -Visible ([bool]$settings.sidebarVisible) -NoSave
+    Set-PSTermToolbar -State $state -Settings $settings
+    Set-PSTermWorkspaceSidebar -State $state -Visible ([bool]$settings.workspaceSidebar)
 
     # =====================================================================
     # Behaviour
@@ -527,13 +574,22 @@ function New-PSTermMainWindow {
         param($sender, $e)
         $pick = Get-PSTermDropSelection -Nodes $e.Nodes
         $pane = $e.Pane; $edge = $e.Edge
-        [void]$state.Form.BeginInvoke([System.Action]{ Open-PSTermDroppedSessions -State $state -Pick $pick -Pane $pane -Edge $edge }.GetNewClosure())
+        # A closure made inside a closure takes only the locals of the block it is made in: without this one, $state is empty by the time it runs.
+        $window = $state
+        [void]$window.Form.BeginInvoke([System.Action]{ Open-PSTermDroppedSessions -State $window -Pick $pick -Pane $pane -Edge $edge }.GetNewClosure())
     }.GetNewClosure())
     $tabs.Add_SessionsDropped({
         param($sender, $e)
         $pick = Get-PSTermDropSelection -Nodes $e.Nodes
         $index = $e.Index
-        [void]$state.Form.BeginInvoke([System.Action]{ Open-PSTermDroppedSessions -State $state -Pick $pick -Index $index }.GetNewClosure())
+        $into = $e.Group; $with = $e.With
+        $window = $state
+        [void]$window.Form.BeginInvoke([System.Action]{ Open-PSTermDroppedSessions -State $window -Pick $pick -Index $index -Group $into -With $with }.GetNewClosure())
+    }.GetNewClosure())
+    # A tab let go on another one: the two become a group.
+    $tabs.Add_JoinRequested({
+        param($sender, $e)
+        [void](New-PSTermTabGroup -State $state -Items @($e.Target, $e.Item))
     }.GetNewClosure())
     $tabs.Add_GroupContextRequested({
         param($sender, $e)
@@ -553,32 +609,62 @@ function New-PSTermMainWindow {
         Invoke-PSTermRibbonAction -State $state -Key $e.Item.Key -Location $e.MenuLocation
     }.GetNewClosure())
 
-    # A saved name that begins with what is typed is offered, and taken only with Tab: completing by itself
-    # could turn "sw1" into the saved "sw10".
+    # What is typed is matched against the saved connections; the suggestions under the box are taken with Tab,
+    # the arrows or the mouse. Enter connects to what is in the box: completing by itself could turn "sw1"
+    # into the saved "sw10".
+    $suggest = New-Object PSTerm.Render.SuggestList
+    $suggest.RowHeight = $rowHeight
+    $form.Controls.Add($suggest)
+    $state | Add-Member -NotePropertyName Suggest -NotePropertyValue $suggest -Force
+    $state | Add-Member -NotePropertyName SuggestSource -NotePropertyValue $null -Force
+
+    $suggest.Add_Picked({
+        $state.QuickBox.Text = $state.Suggest.Completion
+        $state.Suggest.Visible = $false
+        Invoke-PSTermQuickConnect -State $state
+    }.GetNewClosure())
     $quickBox.Add_TextChanged({
-        if (-not $quickBox.Focused) { return }
-        $name = Get-PSTermNameCompletion -Store $state.Store -Text $quickBox.Text
-        if ($name) { Set-PSTermStatusMessage -State $state -Message "Tab completes: $name" }
+        if ($quickBox.Focused) { Update-PSTermSuggestions -State $state }
     }.GetNewClosure())
     $quickBox.Add_PreviewKeyDown({
         param($sender, $e)
-        if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Tab -and -not $e.Shift -and -not $e.Control -and
-            (Get-PSTermNameCompletion -Store $state.Store -Text $quickBox.Text)) { $e.IsInputKey = $true }
+        if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Tab -and -not $e.Shift -and -not $e.Control -and $state.Suggest.Visible) { $e.IsInputKey = $true }
     }.GetNewClosure())
+    $quickBox.Add_Leave({
+        $state.Suggest.Visible = $false
+        # Read again the next time: connections may have been added meanwhile.
+        $state.SuggestSource = $null
+        if ($state.PSObject.Properties['QuickBarBorrowed'] -and $state.QuickBarBorrowed) {
+            $state.QuickBarBorrowed = $false
+            $state.TopBar.Visible = $false
+        }
+    }.GetNewClosure())
+    $form.Add_Resize({ $state.Suggest.Visible = $false }.GetNewClosure())
+    $form.Add_Deactivate({ $state.Suggest.Visible = $false }.GetNewClosure())
     $quickBox.Add_KeyDown({
         param($sender, $e)
+        $list = $state.Suggest
         if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
             $e.SuppressKeyPress = $true
+            if ($list.Visible -and $list.SelectedIndex -ge 0) { $sender.Text = $list.Completion }
+            $list.Visible = $false
             Invoke-PSTermQuickConnect -State $state
         }
-        elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Tab -and -not $e.Shift -and -not $e.Control -and
-                ($name = Get-PSTermNameCompletion -Store $state.Store -Text $sender.Text)) {
+        elseif ($e.KeyCode -in @([System.Windows.Forms.Keys]::Down, [System.Windows.Forms.Keys]::Up)) {
             $e.SuppressKeyPress = $true
-            $sender.Text = $name
-            $sender.SelectionStart = $name.Length
+            if (-not $list.Visible) { Update-PSTermSuggestions -State $state }
+            elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Down) { $list.Step(1) }
+            else { $list.Step(-1) }
+        }
+        elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Tab -and -not $e.Shift -and -not $e.Control -and $list.Visible) {
+            $e.SuppressKeyPress = $true
+            $sender.Text = $list.Completion
+            $sender.SelectionStart = $sender.Text.Length
+            $list.Visible = $false
         }
         elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) {
             $e.SuppressKeyPress = $true
+            if ($list.Visible) { $list.Visible = $false; return }
             $tab = Get-PSTermActiveTab -State $state
             if ($tab -and $tab.Control) { $tab.Control.Focus() | Out-Null }
         }
@@ -640,6 +726,13 @@ function New-PSTermMainWindow {
 
     $tree.Add_KeyDown({
         param($sender, $e)
+        # Undo and redo of the list. Only here: in a terminal these keys belong to the device.
+        if ($e.Control -and -not $e.Alt -and $e.KeyCode -in @([System.Windows.Forms.Keys]::Z, [System.Windows.Forms.Keys]::Y)) {
+            $e.SuppressKeyPress = $true
+            $e.Handled = $true
+            Invoke-PSTermUndo -State $state -Redo:($e.KeyCode -eq [System.Windows.Forms.Keys]::Y -or $e.Shift)
+            return
+        }
         # Several rows picked: Enter, Delete and F2 are about all of them.
         if ($sender.SelectedCount -gt 1 -and -not $e.Alt) {
             switch ($e.KeyCode) {
@@ -740,6 +833,9 @@ function New-PSTermMainWindow {
     $split.Add_SplitterMoved({
         if (-not $split.Panel1Collapsed) { $state.PendingSidebarWidth = [int]($split.SplitterDistance / $scale) }
     }.GetNewClosure())
+    $rightSplit.Add_Dragged({
+        $state.PendingWorkspaceWidth = [int](($rightSplit.Width - $rightSplit.SplitterDistance - $rightSplit.SplitterWidth) / $scale)
+    }.GetNewClosure())
 
     $form.Add_FormClosing({
         param($sender, $e)
@@ -753,6 +849,7 @@ function New-PSTermMainWindow {
     $form.Add_Shown({
         [PSTerm.Render.FontProbe]::Warm()
         Set-PSTermTitleBarTheme -Form $state.Form -Dark ($state.Theme.Mode -eq 'Dark' -and -not $state.Theme.HighContrast)
+        Set-PSTermWorkspaceWidth -State $state
         Update-PSTermTree -State $state
         Update-PSTermStatus -State $state
         $state.QuickBox.Focus() | Out-Null
@@ -868,9 +965,11 @@ function Save-PSTermWindowLayout {
     $changed = (($folded -join "`n") -ne ((@($current.collapsedFolders) | Sort-Object) -join "`n"))
     if ($changed) { $current.collapsedFolders = $folded }
     if ($State.PendingSidebarWidth -gt 0 -and $State.PendingSidebarWidth -ne $current.sidebarWidth) { $current.sidebarWidth = $State.PendingSidebarWidth; $changed = $true }
+    if ($State.PSObject.Properties['PendingWorkspaceWidth'] -and $State.PendingWorkspaceWidth -gt 0 -and $State.PendingWorkspaceWidth -ne $current.workspaceWidth) { $current.workspaceWidth = $State.PendingWorkspaceWidth; $changed = $true }
     if ($Closing) {
         # Kept only while the option is on, so turning it off does not leave a list of hosts behind.
-        $open = @(if ($current.reopenSessions) { Get-PSTermOpenSessionList -State $State })
+        # The standard tabs come back at the next start; a workspace opens its own when it is switched to.
+        $open = @(if ($current.reopenSessions) { Get-PSTermOpenSessionList -State $State -Items @(Get-PSTermWorkspaceItems -State $State -Id '') })
         if ((ConvertTo-Json -InputObject $open -Depth 4 -Compress) -ne (ConvertTo-Json -InputObject @($current.lastSessions) -Depth 4 -Compress)) { $current.lastSessions = $open; $changed = $true }
     }
     if ($changed) { Save-PSTermSettings -Root $State.Root -Settings $current }
@@ -953,7 +1052,518 @@ function Invoke-PSTermRibbonAction {
         'sidebar'   { Set-PSTermSidebar -State $State -Visible ([bool]$State.Ribbon.Find('sidebar').Checked) }
         'theme'     { Invoke-PSTermToggleTheme -State $State }
         'layout'    { Show-PSTermLayoutMenu -State $State -Location $Location }
+        'menu'      { Show-PSTermMenu -State $State -Anchor $State.Ribbon -At $State.Ribbon.PointToClient($Location) }
+        default {
+            $extra = @(Get-PSTermToolbarExtras) | Where-Object { $_.Key -eq $Key } | Select-Object -First 1
+            if ($extra) { & $extra.Action $State $Location }
+        }
     }
+}
+
+# =============================================================================
+# Toolbar: what is on it, and the Connect to bar
+# =============================================================================
+
+function Get-PSTermToolbarExtras {
+    <# The commands of the menu that can also be put on the toolbar. #>
+    $code = { param($c) [string][char]$c }
+    @(
+        @{ Key = 'x-palette';   Group = 'Tools'; Text = 'Commands';  Glyph = (& $code 0xE945); Fallback = '>'; Tip = 'The command palette: every command and connection by name.'; Action = { param($State) Show-PSTermCommandPalette -State $State } }
+        @{ Key = 'x-folder';    Group = 'Tools'; Text = 'New folder'; Glyph = (& $code 0xE8F4); Fallback = 'F'; Tip = 'New folder in the connection list.'; Action = { param($State) Invoke-PSTermNewFolder -State $State -Parent '' } }
+        @{ Key = 'x-undo';      Group = 'Tools'; Text = 'Undo';      Glyph = (& $code 0xE7A7); Fallback = 'U'; Tip = 'Undo the last change to the connection list.'; Action = { param($State) Invoke-PSTermUndo -State $State } }
+        @{ Key = 'x-redo';      Group = 'Tools'; Text = 'Redo';      Glyph = (& $code 0xE7A6); Fallback = 'R'; Tip = 'Redo the change to the connection list that was undone.'; Action = { param($State) Invoke-PSTermUndo -State $State -Redo } }
+        @{ Key = 'x-restore';   Group = 'Tools'; Text = 'Restore';   Glyph = (& $code 0xE777); Fallback = 'B'; Tip = 'Restore the connection list from a backup.'; Action = { param($State) Show-PSTermRestoreBackup -State $State } }
+        @{ Key = 'x-compare';   Group = 'Tools'; Text = 'Compare';   Glyph = (& $code 0xE8A5); Fallback = 'C'; Tip = 'Compare the configuration backups of devices.'; Action = { param($State) Show-PSTermBackupCompare -State $State } }
+        @{ Key = 'x-tftp';      Group = 'Tools'; Text = 'TFTP';      Glyph = (& $code 0xE968); Fallback = 'T'; Tip = 'TFTP server: let a device fetch a file from this PC.'; Action = { param($State) [void](Show-PSTermTftpServer -State $State) } }
+        @{ Key = 'x-workspace'; Group = 'Tools'; Text = 'Workspaces'; Glyph = (& $code 0xE8F1); Fallback = 'W'; DropDown = $true; Tip = 'Saved sets of tabs: switch, show their list beside the terminals, save and manage them.'; Action = { param($State, $Location) Show-PSTermWorkspaceDropDown -State $State -Location $Location } }
+        @{ Key = 'x-settings';  Group = 'Tools'; Text = 'Settings';  Glyph = (& $code 0xE713); Fallback = 'S'; Tip = 'Settings.'; Action = { param($State) Show-PSTermSettings -State $State } }
+        @{ Key = 'x-folderopen'; Group = 'Tools'; Text = 'PSTerm folder'; Glyph = (& $code 0xE838); Fallback = 'O'; Tip = 'Open the folder PSTerm runs from.'; Action = { param($State) Start-Process explorer.exe $State.Root } }
+        @{ Key = 'x-update';    Group = 'Tools'; Text = 'Updates';   Glyph = (& $code 0xEBD3); Fallback = 'V'; Tip = 'Check for updates.'; Action = { param($State) Invoke-PSTermUpdate -State $State } }
+        @{ Key = 'x-about';     Group = 'Tools'; Text = 'About';     Glyph = (& $code 0xE946); Fallback = '?'; Tip = 'About PSTerm.'; Action = { param($State) Show-PSTermAbout -State $State } }
+    )
+}
+
+function Add-PSTermToolbarEntry {
+    <# The entries of a row with one more button at the end of an area, which is started if the row lacks it. #>
+    param([AllowEmptyCollection()][string[]]$Items, [Parameter(Mandatory)][string]$Key, [AllowEmptyString()][string]$Area)
+
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in @($Items)) { if ($entry) { $list.Add($entry) } }
+    $at = $list.LastIndexOf("#$Area")
+    if ($at -lt 0) { $list.Add("#$Area"); $list.Add($Key) }
+    else {
+        $end = $at + 1
+        while ($end -lt $list.Count -and -not $list[$end].StartsWith('#')) { $end++ }
+        $list.Insert($end, $Key)
+    }
+    $list.ToArray()
+}
+
+function Get-PSTermToolbarArea {
+    <# The area a button belongs to on the standard toolbar. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Key)
+    $area = ''
+    foreach ($entry in $State.ToolbarDefault) {
+        if ($entry.StartsWith('#')) { $area = $entry.Substring(1) }
+        elseif ($entry -eq $Key) { return $area }
+    }
+    'Tools'
+}
+
+function Get-PSTermToolbarLayout {
+    <# The rows of the toolbar as the settings arrange them; the standard one row when they do not. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Settings)
+
+    $rows = @(foreach ($row in @($Settings.toolbarLayout)) {
+        if (-not $row) { continue }
+        [pscustomobject]@{ icons = [bool]$row.icons; text = [bool]$row.text; areas = [bool]$row.areas; names = [bool]$row.names; items = @($row.items | Where-Object { $_ } | ForEach-Object { [string]$_ }) }
+    })
+    if (-not $rows.Count) { return [pscustomobject]@{ icons = $true; text = $true; areas = $true; names = $true; items = @($State.ToolbarDefault) } }
+
+    # A button that is neither placed nor taken off is new in this version: it goes on the first row.
+    $placed = @($rows | ForEach-Object { $_.items })
+    foreach ($key in $State.ToolbarOwn) {
+        if ($placed -contains $key -or @($Settings.toolbarRemoved) -contains $key) { continue }
+        $rows[0].items = @(Add-PSTermToolbarEntry -Items $rows[0].items -Key $key -Area (Get-PSTermToolbarArea -State $State -Key $key))
+    }
+    $rows
+}
+
+function Set-PSTermRibbonRows {
+    <# Arrange a toolbar's buttons in rows and areas; those in no row are off it. #>
+    param([Parameter(Mandatory)]$Ribbon, [Parameter(Mandatory)][object[]]$Layout)
+
+    $byKey = @{}
+    foreach ($item in $Ribbon.Items) { $byKey[$item.Key] = $item }
+    $order = New-Object System.Collections.Generic.List[object]
+    $Ribbon.Rows.Clear()
+    $n = 0
+    foreach ($row in $Layout) {
+        $line = New-Object PSTerm.Render.RibbonRow
+        $line.Icons = [bool]$row.icons; $line.Text = [bool]$row.text; $line.Areas = [bool]$row.areas; $line.Names = [bool]$row.names
+        $Ribbon.Rows.Add($line)
+        $area = ''
+        foreach ($entry in @($row.items)) {
+            if ($entry.StartsWith('#')) { $area = $entry.Substring(1); continue }
+            $item = $byKey[$entry]
+            if (-not $item -or $order.Contains($item)) { continue }
+            $item.Group = $area; $item.Row = $n; $item.Hidden = $false
+            $order.Add($item)
+        }
+        $n++
+    }
+    foreach ($item in @($Ribbon.Items)) {
+        if (-not $order.Contains($item)) { $item.Hidden = $true; $item.Row = 0; $order.Add($item) }
+    }
+    $Ribbon.Items.Clear()
+    foreach ($item in $order) { $Ribbon.Items.Add($item) }
+}
+
+function Set-PSTermToolbar {
+    <# Arrange the toolbar as the settings say, and show the Connect to bar or the Menu button in its place. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Settings)
+
+    $bar = [bool]$Settings.showQuickBar
+    Set-PSTermRibbonRows -Ribbon $State.Ribbon -Layout @(Get-PSTermToolbarLayout -State $State -Settings $Settings)
+    $menu = $State.Ribbon.Find('menu')
+    $menu.Hidden = $bar
+    $menu.Group = 'PSTerm'
+    $State.Ribbon.Relayout()
+    $State | Add-Member -NotePropertyName QuickBarBorrowed -NotePropertyValue $false -Force
+    $State.TopBar.Visible = $bar
+}
+
+function Enter-PSTermQuickBox {
+    <# Put the cursor in the Connect to box; a bar that is turned off is there while it is typed in. #>
+    param([Parameter(Mandatory)]$State)
+    if (-not $State.TopBar.Visible) {
+        $State.QuickBarBorrowed = $true
+        $State.TopBar.Visible = $true
+    }
+    $State.QuickBox.Focus() | Out-Null
+    $State.QuickBox.SelectAll()
+}
+
+function Set-PSTermToolbarButton {
+    <# Put one button on the toolbar, or take it off, and keep that. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][bool]$Shown)
+
+    $settings = Import-PSTermSettings -Root $State.Root
+    $rows = @(Get-PSTermToolbarLayout -State $State -Settings $settings)
+    foreach ($row in $rows) { $row.items = @($row.items | Where-Object { $_ -ne $Key }) }
+    if ($Shown) { $rows[0].items = @(Add-PSTermToolbarEntry -Items $rows[0].items -Key $Key -Area (Get-PSTermToolbarArea -State $State -Key $Key)) }
+    $settings.toolbarLayout = $rows
+    $settings.toolbarRemoved = @(@($settings.toolbarRemoved | Where-Object { $_ -and $_ -ne $Key }) + @(if (-not $Shown -and $State.ToolbarOwn -contains $Key) { $Key }))
+    Save-PSTermSettings -Root $State.Root -Settings $settings
+    Set-PSTermToolbar -State $State -Settings $settings
+}
+
+function Show-PSTermToolbarMenu {
+    <# The right-click menu of the toolbar. #>
+    param([Parameter(Mandatory)]$State, $Item, [System.Drawing.Point]$Location)
+
+    $menu = New-PSTermMenu -Theme $State.Theme
+    if ($Item -and $Item.Key -ne 'menu') {
+        $key = [string]$Item.Key
+        [void](Add-PSTermMenuItem $menu "Remove '$($Item.Text)' from toolbar" { Set-PSTermToolbarButton -State $State -Key $key -Shown $false }.GetNewClosure() 'The command stays in the menu, on its keys and in the command palette, or can be put back here.')
+    }
+    [void](Add-PSTermMenuItem $menu 'Customize toolbar...' { Show-PSTermToolbarDialog -State $State }.GetNewClosure())
+    $menu.Show($Location)
+}
+
+function Move-PSTermToolbarEntry {
+    <#
+    .SYNOPSIS
+        Move one entry of the toolbar editor's flat list ("=" starts a row, "#Name" an area, else a button)
+        from one place to another. An area takes its buttons with it. Returns where it is afterwards.
+    #>
+    param([Parameter(Mandatory)][System.Collections.Generic.List[string]]$List, [int]$From, [int]$To)
+
+    # The first entry is the start of the first row, and nothing goes above it.
+    if ($From -lt 1 -or $From -ge $List.Count -or $List[$From] -eq '=') { return $From }
+    $length = 1
+    if ($List[$From].StartsWith('#')) {
+        while ($From + $length -lt $List.Count -and $List[$From + $length] -notmatch '^[=#]') { $length++ }
+    }
+    $block = $List.GetRange($From, $length)
+    if ($To -gt $From) {
+        # Down: behind what is there; an area goes behind the whole of the next one.
+        if ($length -gt 1 -or $List[$From].StartsWith('#')) {
+            $To = [Math]::Max($To, $From + $length)
+            if ($To -ge $List.Count) { return $From }
+            if ($List[$To].StartsWith('#')) { $To++; while ($To -lt $List.Count -and $List[$To] -notmatch '^[=#]') { $To++ } }
+            else { $To++ }
+            $To -= $length
+        }
+    }
+    elseif ($length -gt 1 -or $List[$From].StartsWith('#')) {
+        # Up: in front of the area before, or to the end of the row before.
+        while ($To -gt 1 -and $List[$To] -notmatch '^[=#]') { $To-- }
+    }
+    $To = [Math]::Max(1, [Math]::Min($To, $List.Count - $length))
+    $List.RemoveRange($From, $length)
+    $List.InsertRange($To, $block)
+    $To
+}
+
+function ConvertTo-PSTermToolbarRows {
+    <# The editor's flat list and the switches of each row, as the rows that are kept. #>
+    param([Parameter(Mandatory)][System.Collections.Generic.List[string]]$List, [Parameter(Mandatory)]$Switches)
+
+    $n = -1
+    $items = $null
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($entry in @($List) + '=') {
+        if ($entry -ne '=') { $items.Add($entry); continue }
+        if ($n -ge 0) {
+            $s = $Switches[$n]
+            $rows.Add([pscustomobject]@{ icons = [bool]$s.icons; text = [bool]$s.text; areas = [bool]$s.areas; names = [bool]$s.names; items = $items.ToArray() })
+        }
+        $n++
+        $items = New-Object System.Collections.Generic.List[string]
+    }
+    $rows.ToArray()
+}
+
+function Show-PSTermToolbarDialog {
+    <#
+    .SYNOPSIS
+        Arrange the toolbar: how many rows, what each row shows, and which buttons are where. The toolbar at
+        the top of the window shows the result while it is being made.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $shell = New-PSTermDialogShell -State $State -Title 'Customize toolbar' -Width 900 -Height 640
+    $scale = $shell.Scale
+    $theme = $State.Theme
+    $rowHeight = [int]($shell.Form.Font.Height * 1.6)
+    $settings = Import-PSTermSettings -Root $State.Root
+
+    $names = [ordered]@{}
+    foreach ($item in $State.Ribbon.Items) { if ($item.Key -ne 'menu') { $names[$item.Key] = $item } }
+
+    # One object the handlers share: the flat list, the switches of each row, and what is being dragged.
+    $edit = @{ List = (New-Object System.Collections.Generic.List[string]); Switches = (New-Object System.Collections.Generic.List[object]); Drag = -1; Busy = $false; Keys = @() }
+    $load = {
+        param($rows)
+        $edit.List.Clear(); $edit.Switches.Clear()
+        foreach ($row in @($rows)) {
+            $edit.List.Add('=')
+            foreach ($entry in @($row.items)) { if ($entry.StartsWith('#') -or $names.Contains($entry)) { $edit.List.Add($entry) } }
+            $edit.Switches.Add(@{ icons = [bool]$row.icons; text = [bool]$row.text; areas = [bool]$row.areas; names = [bool]$row.names })
+        }
+    }.GetNewClosure()
+    & $load @(Get-PSTermToolbarLayout -State $State -Settings $settings)
+
+    $preview = New-Object PSTerm.Render.RibbonBar
+    $preview.Font = New-PSTermFont
+    $preview.Dock = 'Top'
+    $preview.Enabled = $false
+    $preview.AccessibleName = 'Toolbar preview'
+    foreach ($item in $names.Values) {
+        $copy = New-Object PSTerm.Render.RibbonItem
+        $copy.Key = $item.Key; $copy.Text = $item.Text; $copy.Glyph = $item.Glyph; $copy.Fallback = $item.Fallback
+        $copy.DropDown = $item.DropDown -or $item.Key -eq 'export'; $copy.Wide = $item.Wide
+        $preview.Items.Add($copy)
+    }
+
+    $head = New-Object System.Windows.Forms.FlowLayoutPanel
+    $head.Dock = 'Top'
+    $head.FlowDirection = 'TopDown'
+    $head.WrapContents = $false
+    $head.AutoSize = $true
+    $head.Padding = New-Object System.Windows.Forms.Padding(0, [int](8 * $scale), 0, [int](8 * $scale))
+
+    $count = New-Object PSTerm.Render.ThemedComboBox
+    $count.DropDownStyle = 'DropDownList'
+    foreach ($n in 1..4) { [void]$count.Items.Add("$n row$(if ($n -gt 1) { 's' })") }
+    $count.Width = [int](110 * $scale)
+    $count.AccessibleName = 'Number of rows'
+    $head.Controls.Add($count)
+    $switchRows = New-Object System.Windows.Forms.FlowLayoutPanel
+    $switchRows.FlowDirection = 'TopDown'
+    $switchRows.WrapContents = $false
+    $switchRows.AutoSize = $true
+    $switchRows.Margin = New-Object System.Windows.Forms.Padding(0)
+    $head.Controls.Add($switchRows)
+
+    $placed = New-Object PSTerm.Render.ThemedListBox
+    $placed.Dock = 'Fill'
+    $placed.ItemHeight = $rowHeight
+    $placed.AccessibleName = 'On toolbar, in order'
+    $others = New-Object PSTerm.Render.ThemedListBox
+    $others.Dock = 'Fill'
+    $others.ItemHeight = $rowHeight
+    $others.AccessibleName = 'Buttons not on toolbar'
+
+    $side = New-Object System.Windows.Forms.FlowLayoutPanel
+    $side.Dock = 'Right'
+    $side.FlowDirection = 'TopDown'
+    $side.WrapContents = $false
+    $side.Width = [int](150 * $scale)
+    $side.Padding = New-Object System.Windows.Forms.Padding([int](10 * $scale), 0, [int](10 * $scale), 0)
+    $buttons = @{}
+    foreach ($entry in @(
+            @('Up', 'Move up', 'Move the selected button or area towards the start.'),
+            @('Down', 'Move down', 'Move the selected button or area towards the end.'),
+            @('Remove', 'Remove', 'Take the button off the toolbar; for an area, its buttons join the one before.'),
+            @('Add', 'Add', 'Put the button selected at the right onto the toolbar, after the selected entry.'),
+            @('Area', 'New area...', 'Start an area before the selected button.'),
+            @('Rename', 'Rename area...', 'Give the selected area another name.'))) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = $entry[1]
+        $b.Height = $shell.RowHeight
+        $b.Width = [int](130 * $scale)
+        $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, [int](6 * $scale))
+        $shell.Tips.SetTip($b, $entry[2])
+        $buttons[$entry[0]] = $b
+        $side.Controls.Add($b)
+    }
+    $reset = New-Object System.Windows.Forms.Button
+    $reset.Text = 'Standard toolbar'
+    $reset.Height = $shell.RowHeight
+    $reset.Width = [System.Windows.Forms.TextRenderer]::MeasureText($reset.Text, $shell.Form.Font).Width + [int](28 * $scale)
+    $shell.Tips.SetTip($reset, 'One row with the buttons PSTerm comes with.')
+    $shell.Flow.Controls.Add($reset)
+
+    $sync = {
+        $i = $placed.SelectedIndex
+        $entry = $(if ($i -ge 0 -and $i -lt $edit.List.Count) { $edit.List[$i] } else { '' })
+        $on = ($entry -and $entry -ne '=')
+        $buttons.Up.Enabled = $on -and $i -gt 1
+        $buttons.Down.Enabled = $on -and $i -lt $edit.List.Count - 1
+        $buttons.Remove.Enabled = $on
+        $buttons.Add.Enabled = $others.SelectedIndex -ge 0
+        $buttons.Rename.Enabled = $entry.StartsWith('#')
+    }.GetNewClosure()
+
+    # The lists and the preview, from the flat list. -Select: the entry to leave selected.
+    $show = {
+        param([int]$Select = -1)
+        $edit.Busy = $true
+        $top = $placed.TopIndex
+        $placed.BeginUpdate()
+        $placed.Items.Clear()
+        $row = 0
+        foreach ($entry in $edit.List) {
+            $line = New-Object PSTerm.Render.ThemedListRow
+            if ($entry -eq '=') { $row++; $line.Text = "Row $row"; $line.IsHeader = $true }
+            elseif ($entry.StartsWith('#')) { $line.Text = $(if ($entry.Length -gt 1) { $entry.Substring(1) } else { '(no name)' }); $line.Note = 'area' }
+            else { $line.Text = $names[$entry].Text; $line.Indented = $true }
+            [void]$placed.Items.Add($line)
+        }
+        if ($Select -ge 0 -and $Select -lt $placed.Items.Count) { $placed.SelectedIndex = $Select }
+        if ($placed.Items.Count) { $placed.TopIndex = [Math]::Max(0, [Math]::Min($top, $placed.Items.Count - 1)) }
+        $placed.EndUpdate()
+        $edit.Keys = @($names.Keys | Where-Object { -not $edit.List.Contains($_) })
+        $kept = $others.SelectedIndex
+        $others.Items.Clear()
+        foreach ($key in $edit.Keys) { [void]$others.Items.Add($names[$key].Text) }
+        if ($others.Items.Count) { $others.SelectedIndex = [Math]::Max(0, [Math]::Min($kept, $others.Items.Count - 1)) }
+        Set-PSTermRibbonRows -Ribbon $preview -Layout @(ConvertTo-PSTermToolbarRows -List $edit.List -Switches $edit.Switches)
+        $preview.Relayout()
+        $edit.Busy = $false
+        & $sync
+    }.GetNewClosure()
+
+    # A line of four switches for each row.
+    $switches = {
+        # Taken over for the handlers made in here, which get the locals of this block only.
+        $model = $edit; $redraw = $show; $entries = $placed
+        $edit.Busy = $true
+        foreach ($old in @($switchRows.Controls)) { $switchRows.Controls.Remove($old); $old.Dispose() }
+        for ($r = 0; $r -lt $edit.Switches.Count; $r++) {
+            $line = New-Object System.Windows.Forms.FlowLayoutPanel
+            $line.AutoSize = $true
+            $line.WrapContents = $false
+            $line.Margin = New-Object System.Windows.Forms.Padding(0)
+            $label = New-Object System.Windows.Forms.Label
+            $label.Text = "Row $($r + 1):"
+            $label.AutoSize = $true
+            $label.Margin = New-Object System.Windows.Forms.Padding(0, [int](4 * $scale), [int](8 * $scale), 0)
+            $line.Controls.Add($label)
+            $set = $edit.Switches[$r]
+            foreach ($one in @(@('icons', 'Icons'), @('text', 'Text'), @('areas', 'Area lines'), @('names', 'Area names'))) {
+                $box = New-Object System.Windows.Forms.CheckBox
+                $box.Text = $one[1]
+                $box.AutoSize = $true
+                $box.AccessibleName = "Row $($r + 1): $($one[1])"
+                $box.Checked = [bool]$set[$one[0]]
+                $box.Tag = [pscustomobject]@{ Set = $set; Name = $one[0] }
+                $box.Add_CheckedChanged({
+                    param($sender, $e)
+                    if ($model.Busy) { return }
+                    $tag = $sender.Tag
+                    $tag.Set[$tag.Name] = [bool]$sender.Checked
+                    # A row shows icons or text at least.
+                    if (-not $tag.Set.icons -and -not $tag.Set.text) {
+                        $other = $(if ($tag.Name -eq 'icons') { 'Text' } else { 'Icons' })
+                        foreach ($sibling in $sender.Parent.Controls) { if ($sibling.Text -eq $other) { $sibling.Checked = $true } }
+                    }
+                    & $redraw $entries.SelectedIndex
+                }.GetNewClosure())
+                $line.Controls.Add($box)
+            }
+            $switchRows.Controls.Add($line)
+        }
+        Set-PSTermFormTheme -Control $switchRows -Theme $theme
+        $count.SelectedIndex = $edit.Switches.Count - 1
+        $edit.Busy = $false
+    }.GetNewClosure()
+
+    $count.Add_SelectedIndexChanged({
+        if ($edit.Busy) { return }
+        $want = $count.SelectedIndex + 1
+        while ($edit.Switches.Count -lt $want) {
+            $last = $edit.Switches[$edit.Switches.Count - 1]
+            $edit.Switches.Add(@{ icons = $last.icons; text = $last.text; areas = $last.areas; names = $last.names })
+            $edit.List.Add('=')
+        }
+        while ($edit.Switches.Count -gt $want) {
+            # The buttons of a row that goes join the one above.
+            $edit.List.RemoveAt($edit.List.LastIndexOf('='))
+            $edit.Switches.RemoveAt($edit.Switches.Count - 1)
+        }
+        & $switches
+        & $show
+    }.GetNewClosure())
+
+    $move = {
+        param([int]$By)
+        $i = $placed.SelectedIndex
+        if ($i -lt 1) { return }
+        & $show (Move-PSTermToolbarEntry -List $edit.List -From $i -To ($i + $By))
+    }.GetNewClosure()
+    $buttons.Up.Add_Click({ & $move -1 }.GetNewClosure())
+    $buttons.Down.Add_Click({ & $move 1 }.GetNewClosure())
+    $buttons.Remove.Add_Click({
+        $i = $placed.SelectedIndex
+        if ($i -lt 1 -or $edit.List[$i] -eq '=') { return }
+        $edit.List.RemoveAt($i)
+        & $show ([Math]::Min($i, $edit.List.Count - 1))
+    }.GetNewClosure())
+    $add = {
+        $k = $others.SelectedIndex
+        if ($k -lt 0) { return }
+        $i = $placed.SelectedIndex
+        $at = $(if ($i -ge 0) { $i + 1 } else { $edit.List.Count })
+        $edit.List.Insert($at, [string]$edit.Keys[$k])
+        & $show $at
+    }.GetNewClosure()
+    $buttons.Add.Add_Click($add)
+    $others.Add_DoubleClick($add)
+    $others.Add_SelectedIndexChanged({ if (-not $edit.Busy) { & $sync } }.GetNewClosure())
+    $rename = {
+        $i = $placed.SelectedIndex
+        if ($i -lt 1 -or -not $edit.List[$i].StartsWith('#')) { return }
+        $answer = Show-PSTermInputDialog -State $State -Title 'Rename area' -Prompt 'Area name:' -Value $edit.List[$i].Substring(1)
+        if (-not $answer) { return }
+        $edit.List[$i] = "#$($answer.Value.Trim())"
+        & $show $i
+    }.GetNewClosure()
+    $buttons.Rename.Add_Click($rename)
+    $placed.Add_DoubleClick($rename)
+    $buttons.Area.Add_Click({
+        $answer = Show-PSTermInputDialog -State $State -Title 'New area' -Prompt 'New area name:'
+        if (-not $answer) { return }
+        $i = $placed.SelectedIndex
+        $at = $(if ($i -ge 1) { $i } else { $edit.List.Count })
+        $edit.List.Insert($at, "#$($answer.Value.Trim())")
+        & $show $at
+    }.GetNewClosure())
+    $reset.Add_Click({
+        & $load @([pscustomobject]@{ icons = $true; text = $true; areas = $true; names = $true; items = @($State.ToolbarDefault) })
+        & $switches
+        & $show
+    }.GetNewClosure())
+
+    # Entries are also dragged to their place: the list shows the new order as the pointer moves.
+    $placed.Add_SelectedIndexChanged({ if (-not $edit.Busy) { & $sync } }.GetNewClosure())
+    $placed.Add_MouseDown({ param($sender, $e) $edit.Drag = $(if ($e.Button -eq 'Left') { $sender.IndexFromPoint($e.Location) } else { -1 }) }.GetNewClosure())
+    $placed.Add_MouseUp({ $edit.Drag = -1; $placed.Cursor = [System.Windows.Forms.Cursors]::Default }.GetNewClosure())
+    $placed.Add_MouseMove({
+        param($sender, $e)
+        if ($edit.Drag -lt 1 -or $e.Button -ne 'Left' -or $edit.List[$edit.Drag] -eq '=') { return }
+        $sender.Cursor = [System.Windows.Forms.Cursors]::SizeNS
+        $at = $sender.IndexFromPoint($e.Location)
+        if ($at -lt 0 -or $at -eq $edit.Drag -or $at -ge $edit.List.Count) { return }
+        $edit.Drag = Move-PSTermToolbarEntry -List $edit.List -From $edit.Drag -To ([Math]::Max(1, $at))
+        & $show $edit.Drag
+    }.GetNewClosure())
+
+    $lists = New-Object PSTerm.Render.ThemedPanel
+    $lists.Dock = 'Fill'
+    $lists.Controls.Add($placed)
+    $lists.Controls.Add($side)
+    $spare = New-Object PSTerm.Render.ThemedPanel
+    $spare.Dock = 'Right'
+    $spare.Width = [int](220 * $scale)
+    $spareTitle = New-Object System.Windows.Forms.Label
+    $spareTitle.Text = 'Not on toolbar'
+    $spareTitle.Dock = 'Top'
+    $spareTitle.Height = $rowHeight
+    $spareTitle.TextAlign = 'MiddleLeft'
+    $spare.Controls.Add($others)
+    $spare.Controls.Add($spareTitle)
+    $lists.Controls.Add($spare)
+    $shell.Tips.SetTip($placed, 'The toolbar in order: rows, areas and buttons. Drag an entry to its place.')
+    $shell.Body.Controls.Add($lists)
+    $shell.Body.Controls.Add($head)
+    $shell.Body.Controls.Add($preview)
+    Set-PSTermFormTheme -Control $shell.Form -Theme $theme
+    $preview.ApplyTheme((New-PSTermControlTheme -Theme $theme))
+    & $switches
+    & $show 1
+
+    try {
+        if ($shell.Form.ShowDialog($State.Form) -ne 'OK') { return }
+        $settings = Import-PSTermSettings -Root $State.Root
+        $settings.toolbarLayout = @(ConvertTo-PSTermToolbarRows -List $edit.List -Switches $edit.Switches)
+        $settings.toolbarRemoved = @($State.ToolbarOwn | Where-Object { -not $edit.List.Contains($_) })
+        Save-PSTermSettings -Root $State.Root -Settings $settings
+        Set-PSTermToolbar -State $State -Settings $settings
+    }
+    finally { $shell.Form.Dispose(); $shell.Tips.Dispose() }
 }
 
 function Get-PSTermImportEntries {
@@ -988,27 +1598,23 @@ function Show-PSTermImportMenu {
 function Show-PSTermExportMenu {
     param([Parameter(Mandatory)]$State, [System.Drawing.Point]$Location)
 
-    $info = Get-PSTermNodeInfo -Node $State.Tree.SelectedNode
-    # With nothing picked in the list there is only one thing to export: no menu with one entry.
-    if (-not ($info -and $info.Kind -in @('f', 'p'))) { Invoke-PSTermExportSessions -State $State -Scope All; return }
+    # With nothing selected or open there is only one thing to export: no menu with one entry.
+    $choices = @(Get-PSTermExportChoices -State $State)
+    if (-not $choices.Count) { Invoke-PSTermExportSessions -State $State -Scope All; return }
 
     $menu = New-PSTermMenu -Theme $State.Theme
     $all = $menu.Items.Add('All connections...')
     $all.ToolTipText = 'Save every connection and folder to a .psterm file.'
     $all.Add_Click({ Invoke-PSTermExportSessions -State $State -Scope All }.GetNewClosure())
 
-    if ($info -and $info.Kind -eq 'f') {
-        $path = $info.Value
-        $item = $menu.Items.Add("Folder '$path'...")
-        $item.Add_Click({ Invoke-PSTermExportSessions -State $State -Scope Folder -Target $path }.GetNewClosure())
-    }
-    elseif ($info -and $info.Kind -eq 'p') {
-        $id = $info.Value
-        $profile = Get-PSTermProfileById -Store $State.Store -Id $id
-        if ($profile) {
-            $item = $menu.Items.Add("Connection '$($profile.name)'...")
-            $item.Add_Click({ Invoke-PSTermExportSessions -State $State -Scope Profile -Target $id }.GetNewClosure())
-        }
+    foreach ($choice in $choices) {
+        $item = $menu.Items.Add($choice.Text)
+        $item.Tag = $choice
+        $item.Add_Click({
+            param($sender, $e)
+            $what = $sender.Tag
+            Invoke-PSTermExportSessions -State $State -Scope $what.Scope -Target $what.Target -Ids $what.Ids
+        }.GetNewClosure())
     }
     $menu.Show($Location)
 }
@@ -1083,17 +1689,67 @@ function Update-PSTermFromDisk {
     $State.NextDiskCheck = [DateTime]::UtcNow.AddSeconds($(if ($watch.ElapsedMilliseconds -gt 500) { 60 } else { 3 }))
 }
 
-function Get-PSTermNameCompletion {
-    <# The first saved name, in alphabetical order, that begins with the typed text and is longer than it. #>
-    param([Parameter(Mandatory)]$Store, [AllowEmptyString()][string]$Text)
-    if ($Text.Length -lt 2) { return $null }
-    $best = $null
-    foreach ($p in @($Store.profiles)) {
-        $name = [string]$p.name
-        if ($name.Length -gt $Text.Length -and $name.StartsWith($Text, [System.StringComparison]::OrdinalIgnoreCase) -and
-            (-not $best -or [string]::Compare($name, $best, [System.StringComparison]::OrdinalIgnoreCase) -lt 0)) { $best = $name }
+function Get-PSTermSuggestionSource {
+    <# What the Connect to box can offer: saved connections, the serial ports there are, and cmd. #>
+    param([Parameter(Mandatory)]$State)
+
+    $names = New-Object System.Collections.Generic.List[string]
+    $hosts = New-Object System.Collections.Generic.List[string]
+    $hints = New-Object System.Collections.Generic.List[string]
+    foreach ($p in @($State.Store.profiles)) {
+        $address = ''
+        if ($p.type -eq 'SSH') { $address = [string]$p.ssh.host } elseif ($p.type -eq 'Telnet') { $address = [string]$p.telnet.host }
+        $names.Add([string]$p.name); $hosts.Add($address); $hints.Add((Get-PSTermProfileTarget -Profile $p))
     }
-    $best
+    $baud = [string](Import-PSTermSettings -Root $State.Root).detectedPortBaud
+    foreach ($port in @([System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object -Unique)) {
+        $names.Add("${port}:$baud"); $hosts.Add(''); $hints.Add('Serial port on this PC')
+    }
+    $names.Add('cmd'); $hosts.Add(''); $hints.Add('Command Prompt on this PC')
+    [pscustomobject]@{ Names = $names.ToArray(); Hosts = $hosts.ToArray(); Hints = $hints.ToArray() }
+}
+
+function Get-PSTermSuggestions {
+    <#
+    .SYNOPSIS
+        The entries that fit what is typed, best first: Text, Hint and the Completion that goes into the box.
+        "user@" and "telnet " stay in front of the address they complete.
+    #>
+    param([Parameter(Mandatory)]$Source, [AllowEmptyString()][string]$Text, [int]$Max = 8)
+
+    $prefix = ''
+    $needle = $Text.TrimStart()
+    if ($needle -match '^(telnet\s+|[^\s@]+@)(.*)$') { $prefix = $Matches[1]; $needle = $Matches[2] }
+    if (-not $needle.Trim()) { return }
+    foreach ($i in [PSTerm.Render.FuzzyMatch]::Best($Source.Names, $Source.Hosts, $needle.Trim(), $Max)) {
+        $name = $Source.Names[$i]
+        $address = $Source.Hosts[$i]
+        if ($prefix) {
+            if (-not $address) { continue }
+            [pscustomobject]@{ Text = "$prefix$address"; Hint = $name; Completion = "$prefix$address" }
+        }
+        else { [pscustomobject]@{ Text = $name; Hint = $Source.Hints[$i]; Completion = $name } }
+    }
+}
+
+function Update-PSTermSuggestions {
+    <# Show what fits under the Connect to box, or nothing. #>
+    param([Parameter(Mandatory)]$State)
+
+    $list = $State.Suggest
+    if (-not $State.SuggestSource) { $State.SuggestSource = Get-PSTermSuggestionSource -State $State }
+    $found = @(Get-PSTermSuggestions -Source $State.SuggestSource -Text $State.QuickBox.Text)
+    # Nothing to add when the one entry is exactly what is there already.
+    if (-not $found.Count -or ($found.Count -eq 1 -and $found[0].Completion -eq $State.QuickBox.Text)) { $list.Visible = $false; return }
+
+    $list.Font = $State.QuickBox.Font
+    $list.ApplyTheme((New-PSTermControlTheme -Theme $State.Theme))
+    $list.SetItems([string[]]@($found | ForEach-Object { $_.Text }), [string[]]@($found | ForEach-Object { $_.Hint }), [string[]]@($found | ForEach-Object { $_.Completion }))
+    $frame = $State.QuickBox.Parent
+    $at = $State.Form.PointToClient($frame.PointToScreen((New-Object System.Drawing.Point(0, $frame.Height))))
+    $list.SetBounds($at.X, $at.Y, [Math]::Min($frame.Width, [int](640 * $State.Scale)), $list.Height)
+    $list.Visible = $true
+    $list.BringToFront()
 }
 
 function Set-PSTermStatusMessage {
@@ -1147,7 +1803,7 @@ function Update-PSTermStatus {
 
     if (-not $tab) {
         $State.StatusRight.Text = ''
-        $State.Form.Text = $(if ($State.ProfileName) { "PSTerm - $($State.ProfileName)" } else { 'PSTerm' })
+        $State.Form.Text = (@('PSTerm', [string]$State.ProfileName, (Get-PSTermWorkspaceLabel -State $State)) | Where-Object { $_ }) -join ' - '
         Update-PSTermWindowTitle -State $State
         return
     }
@@ -1170,7 +1826,7 @@ function Update-PSTermStatus {
     $State.StatusRight.Text = ($parts -join '   |   ')
 
     $title = if ($tab.RemoteTitle) { "$($tab.Item.Title)  -  $($tab.RemoteTitle)" } else { $tab.Item.Title }
-    $State.Form.Text = $(if ($State.ProfileName) { "$title - PSTerm - $($State.ProfileName)" } else { "$title - PSTerm" })
+    $State.Form.Text = (@($title, 'PSTerm', [string]$State.ProfileName, (Get-PSTermWorkspaceLabel -State $State)) | Where-Object { $_ }) -join ' - '
     Update-PSTermWindowTitle -State $State
 }
 
@@ -1234,7 +1890,7 @@ function Invoke-PSTermKeyAction {
     $tab = Get-PSTermActiveTab -State $State
     switch ($Action) {
         'palette' { Show-PSTermCommandPalette -State $State }
-        'quickconnect' { $State.QuickBox.Focus() | Out-Null; $State.QuickBox.SelectAll() }
+        'quickconnect' { Enter-PSTermQuickBox -State $State }
         'search' { Set-PSTermSidebar -State $State -Visible $true; $State.SearchBox.Focus() | Out-Null; $State.SearchBox.SelectAll() }
         'newconnection' { Invoke-PSTermNewConnection -State $State }
         'duplicate' { if ($tab) { [void](New-PSTermSessionTab -State $State -Profile $tab.Profile -Temporary:([bool]$tab.Temp)) } }

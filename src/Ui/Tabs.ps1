@@ -41,14 +41,16 @@ function Update-PSTermTabActivity {
     if ($changed) {
         $State.TabStrip.Invalidate()
         Update-PSTermWindowTitle -State $State
+        Update-PSTermWorkspaceRows -State $State
     }
 }
 
 function Get-PSTermListedTabs {
-    <# The tabs that are kept as sessions (those with a connection), in tab order. #>
-    param([Parameter(Mandatory)]$State)
+    <# The tabs that are kept as sessions (those with a connection), in tab order. -Items: of a set out of sight. #>
+    param([Parameter(Mandatory)]$State, [AllowEmptyCollection()][AllowNull()][object[]]$Items)
 
-    foreach ($item in @($State.TabStrip.Items)) {
+    if (-not $PSBoundParameters.ContainsKey('Items')) { $Items = @($State.TabStrip.Items) }
+    foreach ($item in @($Items)) {
         $tab = @($State.Tabs | Where-Object { $_.Item -eq $item }) | Select-Object -First 1
         if ($tab -and $tab.Profile) { $tab }
     }
@@ -60,9 +62,11 @@ function Get-PSTermOpenSessionList {
         The sessions open now, in tab order, as they are kept for the next start: a saved connection by its id,
         one that was typed in (or a serial port that was detected) as its settings, without any password.
     #>
-    param([Parameter(Mandatory)]$State)
+    param([Parameter(Mandatory)]$State, [AllowEmptyCollection()][AllowNull()][object[]]$Items)
 
-    foreach ($tab in @(Get-PSTermListedTabs -State $State)) {
+    $of = @{}
+    if ($PSBoundParameters.ContainsKey('Items')) { $of.Items = $Items }
+    foreach ($tab in @(Get-PSTermListedTabs -State $State @of)) {
         $item = $tab.Item
         $id = [string]$tab.Profile.id
         if ($id -and (Get-PSTermProfileById -Store $State.Store -Id $id)) { $entry = [pscustomobject]@{ id = $id } }
@@ -72,6 +76,8 @@ function Get-PSTermOpenSessionList {
             foreach ($name in 'askPassword') { if ($copy.PSObject.Properties[$name]) { $copy.PSObject.Properties.Remove($name) } }
             $entry = [pscustomobject]@{ profileJson = ($copy | ConvertTo-Json -Depth 10 -Compress) }
         }
+        # A colour chosen on the tab, or taken off it, where that differs from the connection's.
+        if ($tab.Mark -ne [string]$tab.Profile.mark) { $entry | Add-Member -NotePropertyName mark -NotePropertyValue $tab.Mark -Force }
         # A tab group is kept with its tabs: its name, colour and whether it was folded away.
         if ($item.Group) {
             $entry | Add-Member -NotePropertyName group -NotePropertyValue ([string]$item.Group.Title) -Force
@@ -116,6 +122,7 @@ function Open-PSTermSessionEntries {
                 [void](New-PSTermSessionTab -State $State -Profile $profile -Temporary:(-not $saved))
                 $tabs[$i] = $State.Tabs[$State.Tabs.Count - 1]
                 $opened++
+                if ($one.PSObject.Properties['mark']) { Set-PSTermTabMark -State $State -Tab $tabs[$i] -Name ([string]$one.mark) }
                 if ($one.PSObject.Properties['groupKey'] -and $one.groupKey) {
                     $key = [string]$one.groupKey
                     if (-not $groups.Contains($key)) { $groups[$key] = [pscustomobject]@{ Entry = $one; Items = (New-Object System.Collections.Generic.List[object]) } }
@@ -216,7 +223,7 @@ function Save-PSTermScrollback {
 
     if (-not $Path) {
         $name = (Get-PSTermSuggestedLogName -Tab $Tab) -replace '\.log$', '.txt'
-        $Path = Select-PSTermSaveFile -State $State -Name $name -Title 'Save the scrollback' -Filter 'Text file (*.txt)|*.txt|All files (*.*)|*.*'
+        $Path = Select-PSTermSaveFile -State $State -Name $name -Title 'Save scrollback' -Filter 'Text file (*.txt)|*.txt|All files (*.*)|*.*'
     }
     if (-not $Path) { return }
     try {
@@ -837,12 +844,16 @@ function Restart-PSTermTab {
     $position = $State.TabStrip.IndexOf($tab.Item)
     $oldPane = $State.PaneHost.IndexOfPane($tab.Control)
     $activePane = $State.PaneHost.ActivePane
+    $group = $tab.Item.Group
     Close-PSTermTab -State $State -Index $position -Force
     $new = New-PSTermSessionTab -State $State -Profile $profile -Temporary:$temporary -BaudRate ([int]$tab.BaudRate) -ManualLog ([string]$tab.ManualLog)
 
     # The new tab is appended; put it back where the old one was, in the tab row and in the split view.
     $State.TabStrip.MoveItem($State.TabStrip.Count - 1, [Math]::Min($position, $State.TabStrip.Count - 1))
     if ($new) {
+        # It stays in its tab group and keeps its colour.
+        $new.Item.Group = $group
+        Set-PSTermTabMark -State $State -Tab $new -Name $tab.Mark
         if ($oldPane -ge 0) { $State.PaneHost.SetPane($oldPane, $new.Control, $new.Item) }
         $State.PaneHost.ActivePane = $activePane
         Show-PSTermTabContent -State $State
@@ -942,7 +953,8 @@ function Set-PSTermStartPageDrop {
         $nodes = [PSTerm.Render.ThemedTreeView]::DraggedSessions($e.Data)
         if (-not $nodes) { return }
         $pick = Get-PSTermDropSelection -Nodes $nodes
-        [void]$State.Form.BeginInvoke([System.Action]{ Open-PSTermDroppedSessions -State $State -Pick $pick }.GetNewClosure())
+        $window = $State
+        [void]$window.Form.BeginInvoke([System.Action]{ Open-PSTermDroppedSessions -State $window -Pick $pick }.GetNewClosure())
     }.GetNewClosure())
     foreach ($child in $Control.Controls) { Set-PSTermStartPageDrop -State $State -Control $child }
 }
@@ -990,6 +1002,8 @@ function Show-PSTermTabContent {
         $State.TabStrip.Invalidate()
     }
     Update-PSTermStatus -State $State
+    Update-PSTermWorkspaceRows -State $State
+    Update-PSTermExportChoice -State $State
 }
 
 # =============================================================================
@@ -1082,6 +1096,8 @@ function Get-PSTermLayoutSpec {
 function Save-PSTermPaneLayout {
     <# Remember the arrangement of the split view for the next start. #>
     param([Parameter(Mandatory)]$State)
+    # What is remembered is the arrangement of the standard tabs.
+    if (Get-PSTermWorkspaceId -State $State) { return }
     $spec = [string]$State.PaneHost.LayoutSpec
     $settings = Import-PSTermSettings -Root $State.Root
     if ((Get-PSTermLayoutSpec -Layout ([string]$settings.paneLayout)) -ne $spec) {
@@ -1193,7 +1209,7 @@ function Add-PSTermLayoutItems {
     }
     [void]$Items.Add('-')
     $more = ($paneHost.PaneCount -lt [PSTerm.Layout.PaneTree]::MaxPanes)
-    $right = $Items.Add('Split pane to the right')
+    $right = $Items.Add('Split pane right')
     $right.ToolTipText = 'Make room for one more pane beside this one.'
     $right.Enabled = $more
     $right.Add_Click({ Add-PSTermSplitPane -State $State -Edge Right -Index $PaneIndex }.GetNewClosure())
@@ -1263,21 +1279,26 @@ function Close-PSTermTab {
         if ($answer -ne 'Yes') { return }
     }
 
-    if ($tab) {
-        $tab.Closed = $true
-        if ($tab.ReconnectTimer) { try { $tab.ReconnectTimer.Stop(); $tab.ReconnectTimer.Dispose() } catch { }; $tab.ReconnectTimer = $null }
-        # The window does not wait for the connection to be taken down; the session closes its own log
-        # once the transport has delivered the last of it.
-        if ($tab.Session) { try { $tab.Session.DisposeInBackground() } catch { } }
-        elseif ($tab.Logger) { try { $tab.Logger.Close() } catch { } }
-        if ($tab.Control.Parent) { $tab.Control.Parent.Controls.Remove($tab.Control) }
-        $tab.Control.Dispose()
-        [void]$State.Tabs.Remove($tab)
-    }
+    if ($tab) { Remove-PSTermSessionTab -State $State -Tab $tab }
 
     $State.TabStrip.RemoveAt($Index)
     Show-PSTermTabContent -State $State
     Update-PSTermPortMarks -State $State
+}
+
+function Remove-PSTermSessionTab {
+    <# End a tab's session and take its terminal away. Its place in a tab row is the caller's business. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab)
+
+    $Tab.Closed = $true
+    if ($Tab.ReconnectTimer) { try { $Tab.ReconnectTimer.Stop(); $Tab.ReconnectTimer.Dispose() } catch { }; $Tab.ReconnectTimer = $null }
+    # The window does not wait for the connection to be taken down; the session closes its own log
+    # once the transport has delivered the last of it.
+    if ($Tab.Session) { try { $Tab.Session.DisposeInBackground() } catch { } }
+    elseif ($Tab.Logger) { try { $Tab.Logger.Close() } catch { } }
+    if ($Tab.Control.Parent) { $Tab.Control.Parent.Controls.Remove($Tab.Control) }
+    $Tab.Control.Dispose()
+    [void]$State.Tabs.Remove($Tab)
 }
 
 function Close-PSTermTabs {
@@ -1340,8 +1361,27 @@ function Show-PSTermTabContext {
         $g = [System.Drawing.Graphics]::FromImage($swatch)
         $g.Clear($script:PSTermMarkColours[$colourName]); $g.Dispose()
         $entry.Image = $swatch
-        $entry.Checked = ([string]$tab.Profile.mark -eq $colourName)
+        $entry.Checked = ($tab.Mark -eq $colourName)
         $entry.Add_Click({ Set-PSTermTabMark -State $State -Tab $tab -Name $colourName }.GetNewClosure())
+    }
+    [void]$mark.DropDownItems.Add('-')
+    $custom = $mark.DropDownItems.Add('Custom color...')
+    $custom.Checked = ($tab.Mark -like '#*')
+    $custom.Add_Click({
+        $start = $(if ($tab.Mark -like '#*') { $tab.Mark } else { '' })
+        $value = Show-PSTermColorPicker -State $State -Title 'Tab color' -Value $start
+        # Cancelled: nothing changes. An empty answer takes the colour off.
+        if ($null -ne $value) { Set-PSTermTabMark -State $State -Tab $tab -Name $value }
+    }.GetNewClosure())
+    $saved = $(if (-not $tab.Temp) { Get-PSTermProfileById -Store $State.Store -Id ([string]$tab.Profile.id) })
+    if ($saved) {
+        [void]$mark.DropDownItems.Add('-')
+        $keep = $mark.DropDownItems.Add('Also for new tabs of this connection')
+        $keep.ToolTipText = 'Save this tab''s color, or none, with the connection. Without this it stays on this tab.'
+        $keep.Checked = ($tab.Mark -and $tab.Mark -eq [string]$saved.mark)
+        $keep.Enabled = [bool]($tab.Mark -or [string]$saved.mark)
+        $name = $(if ($keep.Checked) { '' } else { $tab.Mark })
+        $keep.Add_Click({ Set-PSTermConnectionMark -State $State -Tab $tab -Name $name }.GetNewClosure())
     }
 
     Add-PSTermSerialSubmenu -State $State -Tab $tab -Menu $menu
@@ -1359,7 +1399,7 @@ function Show-PSTermTabContext {
     [void](Add-PSTermMenuItem $menu 'Close other tabs' {
         Close-PSTermTabs -State $State -Indexes @(0..($count - 1) | Where-Object { $_ -ne $Index })
     }.GetNewClosure() '' ($count -gt 1))
-    [void](Add-PSTermMenuItem $menu 'Close tabs to the right' {
+    [void](Add-PSTermMenuItem $menu 'Close tabs to right' {
         Close-PSTermTabs -State $State -Indexes @(($Index + 1)..($count - 1))
     }.GetNewClosure() '' ($Index -lt ($count - 1)))
     [void]$menu.Items.Add('-')
@@ -1368,13 +1408,21 @@ function Show-PSTermTabContext {
 }
 
 function Set-PSTermTabMark {
+    <# Colour this one tab. The connection keeps its own colour, which new tabs of it get. #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [string]$Name)
 
-    $Tab.Item.Mark = if ($Name) { $script:PSTermMarkColours[$Name] } else { [System.Drawing.Color]::Empty }
+    $Tab.Item.Mark = Get-PSTermMarkColour -Name $Name
+    $Tab.Mark = $Name
+    $State.TabStrip.Invalidate()
+}
+
+function Set-PSTermConnectionMark {
+    <# Save a colour, or none, with the tab's connection: new tabs of it start with it. #>
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Tab, [string]$Name)
+
     $Tab.Profile.mark = $Name
     $stored = Get-PSTermProfileById -Store $State.Store -Id ([string]$Tab.Profile.id)
     if ($stored) { $stored.mark = $Name; Save-PSTermProfiles -Root $State.Root -Store $State.Store }
-    $State.TabStrip.Invalidate()
 }
 
 function Invoke-PSTermRenameTab {
@@ -1430,14 +1478,14 @@ function New-PSTermTabGroup {
 function Invoke-PSTermNewTabGroup {
     <# Ask for a name and put a tab in a group of its own. #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Item)
-    $answer = Show-PSTermInputDialog -State $State -Title 'New tab group' -Prompt 'Name for the group (it may stay empty):' -Tip 'The tabs of a group stand together in the row, behind a colored chip. A click on the chip folds them away.'
+    $answer = Show-PSTermInputDialog -State $State -Title 'New tab group' -Prompt 'Group name (may stay empty):' -Tip 'The tabs of a group stand together in the row, behind their name and under a line of the group''s color. Dropping one tab on another also makes a group.'
     if (-not $answer) { return }
     [void](New-PSTermTabGroup -State $State -Items @($Item) -Title $answer.Value.Trim())
 }
 
 function Invoke-PSTermRenameTabGroup {
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Group)
-    $answer = Show-PSTermInputDialog -State $State -Title 'Rename group' -Prompt 'Name for the group:' -Value ([string]$Group.Title)
+    $answer = Show-PSTermInputDialog -State $State -Title 'Rename group' -Prompt 'Group name:' -Value ([string]$Group.Title)
     if (-not $answer) { return }
     $Group.Title = $answer.Value.Trim()
     $State.TabStrip.Invalidate()
@@ -1452,7 +1500,7 @@ function Close-PSTermTabGroup {
 
 function Add-PSTermGroupSwatchItems {
     <# Colour entries (with a swatch each) in a menu, checking the colour the group has. #>
-    param([Parameter(Mandatory)]$Parent, [Parameter(Mandatory)]$Menu, [Parameter(Mandatory)]$Theme, [Parameter(Mandatory)][scriptblock]$OnPick, $Current)
+    param([Parameter(Mandatory)]$Parent, [Parameter(Mandatory)]$Menu, [Parameter(Mandatory)]$Theme, [Parameter(Mandatory)][scriptblock]$OnPick, $Current, $State)
     $Parent.DropDown.Renderer = $Menu.Renderer
     $Parent.DropDown.BackColor = $Theme.Surface
     $Parent.DropDown.ForeColor = $Theme.Text
@@ -1467,6 +1515,16 @@ function Add-PSTermGroupSwatchItems {
         if ($Current -and $Current.ToArgb() -eq $colour.ToArgb()) { $entry.Checked = $true }
         $entry.Add_Click({ & $OnPick $colour }.GetNewClosure())
     }
+    if ($State) {
+        [void]$Parent.DropDownItems.Add('-')
+        $custom = $Parent.DropDownItems.Add('Custom color...')
+        if ($Current -and -not (Get-PSTermGroupColourName -Colour $Current)) { $custom.Checked = $true }
+        $custom.Add_Click({
+            $start = $(if ($Current) { '#{0:X2}{1:X2}{2:X2}' -f $Current.R, $Current.G, $Current.B } else { '' })
+            $value = Show-PSTermColorPicker -State $State -Title 'Group color' -Value $start
+            if ($value) { & $OnPick ([PSTerm.Render.TerminalPalette]::ColorFromHex($value)) }
+        }.GetNewClosure())
+    }
 }
 
 function Add-PSTermTabGroupMenu {
@@ -1474,7 +1532,7 @@ function Add-PSTermTabGroupMenu {
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Menu, [Parameter(Mandatory)]$Item)
 
     $parent = $Menu.Items.Add('Tab group')
-    $parent.ToolTipText = 'Put this tab in a named, colored group that can be folded away.'
+    $parent.ToolTipText = 'Put this tab in a named, colored group that can be collapsed.'
     $parent.DropDown.Renderer = $Menu.Renderer
     $parent.DropDown.BackColor = $State.Theme.Surface
     $parent.DropDown.ForeColor = $State.Theme.Text
@@ -1484,7 +1542,7 @@ function Add-PSTermTabGroupMenu {
     if ($groups.Count -gt 0) { [void]$parent.DropDownItems.Add('-') }
     foreach ($group in $groups) {
         $target = $group
-        $label = $(if ($target.Title) { [string]$target.Title } else { "Unnamed ($(Get-PSTermGroupColourName -Colour $target.Colour))" })
+        $label = $(if ($target.Title) { [string]$target.Title } else { "Unnamed ($(@((Get-PSTermGroupColourName -Colour $target.Colour), 'custom color') | Where-Object { $_ } | Select-Object -First 1))" })
         $entry = $parent.DropDownItems.Add($label)
         $swatch = New-Object System.Drawing.Bitmap(14, 14)
         $g = [System.Drawing.Graphics]::FromImage($swatch)
@@ -1505,10 +1563,10 @@ function Show-PSTermGroupContext {
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Group, [System.Drawing.Point]$Location)
 
     $menu = New-PSTermMenu -Theme $State.Theme
-    [void](Add-PSTermMenuItem $menu $(if ($Group.Collapsed) { 'Show the tabs' } else { 'Fold the tabs away' }) { $State.TabStrip.SetCollapsed($Group, -not $Group.Collapsed) }.GetNewClosure())
+    [void](Add-PSTermMenuItem $menu $(if ($Group.Collapsed) { 'Expand group' } else { 'Collapse group' }) { $State.TabStrip.SetCollapsed($Group, -not $Group.Collapsed) }.GetNewClosure())
     [void](Add-PSTermMenuItem $menu 'Rename group...' { Invoke-PSTermRenameTabGroup -State $State -Group $Group }.GetNewClosure())
     $colour = $menu.Items.Add('Color')
-    Add-PSTermGroupSwatchItems -Parent $colour -Menu $menu -Theme $State.Theme -Current $Group.Colour -OnPick { param($picked) $Group.Colour = $picked; $State.TabStrip.Invalidate() }.GetNewClosure()
+    Add-PSTermGroupSwatchItems -Parent $colour -Menu $menu -Theme $State.Theme -Current $Group.Colour -State $State -OnPick { param($picked) $Group.Colour = $picked; $State.TabStrip.Invalidate() }.GetNewClosure()
     [void]$menu.Items.Add('-')
     [void](Add-PSTermMenuItem $menu 'Ungroup' { $State.TabStrip.Ungroup($Group) }.GetNewClosure() 'Take the tabs out of the group. They stay open.')
     [void](Add-PSTermMenuItem $menu 'Close group' { Close-PSTermTabGroup -State $State -Group $Group }.GetNewClosure() 'Close every tab of the group.')
@@ -1577,7 +1635,9 @@ function Open-PSTermDroppedSessions {
         Each connection gets a tab. The first is the one that is put where it was dropped; a single folder
         opens as a tab group named after it.
     #>
-    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Pick, [int]$Index = -1, [int]$Pane = -1, $Edge = [PSTerm.Layout.DockEdge]::Centre)
+    param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Pick, [int]$Index = -1, [int]$Pane = -1, $Edge = [PSTerm.Layout.DockEdge]::Centre,
+        # Over the tab row: the group the tabs go into, or the tab they make a group with.
+        $Group, $With)
 
     $ids = @($Pick.Ids | Where-Object { Get-PSTermProfileById -Store $State.Store -Id $_ })
     if ($ids.Count -eq 0) { return }
@@ -1589,6 +1649,8 @@ function Open-PSTermDroppedSessions {
 
     $strip = $State.TabStrip
     $first = $strip.Count
+    # The tab they go before, taken before the new ones are in the row.
+    $before = $(if ($Index -ge 0 -and $Index -lt $first) { $strip.Items[$Index] })
     $made = New-Object System.Collections.Generic.List[object]
     # The first connection is opened last: a new tab is shown at once, in the pane that is active, so the one
     # opened last is what is on screen, and it is the one that is put where it was dropped.
@@ -1607,8 +1669,14 @@ function Open-PSTermDroppedSessions {
 
     $at = $(if ($Index -ge 0) { [Math]::Min($Index, $first) } else { $first })
     for ($j = 0; $j -lt $tabs.Count; $j++) {
+        if ($With) { break }
+        if ($Group) { $strip.Place($tabs[$j].Item, $before, $Group); continue }
         $from = $strip.IndexOf($tabs[$j].Item)
         if ($from -ge 0) { [void]$strip.MoveItemToPlace($from, $at + $j) }
+    }
+    if ($With) {
+        [void](New-PSTermTabGroup -State $State -Items (@($With) + @($tabs | ForEach-Object { $_.Item })) -Title ([string]$Pick.GroupName))
+        $Pick = [pscustomobject]@{ GroupName = '' }
     }
     if ($Pick.GroupName -and $tabs.Count -gt 1) {
         [void](New-PSTermTabGroup -State $State -Items @($tabs | ForEach-Object { $_.Item }) -Title ([string]$Pick.GroupName))

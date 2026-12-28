@@ -59,7 +59,7 @@ function New-PSTermRolloutDialog {
     $left.Padding = New-Object System.Windows.Forms.Padding(0, 0, [int](14 * $scale), 0)
 
     $templateBox = & $newBox 8
-    $templateBox.AccessibleName = 'Template: the configuration lines for one device'
+    $templateBox.AccessibleName = 'Template: configuration lines for one device'
     $tips.SetTip($templateBox, 'The configuration lines for one device. {{name}} marks a value taken from the table. Lines starting with ! are notes.')
     $valuesBox = & $newBox 7
     $valuesBox.AccessibleName = 'Values: a table with one line per device'
@@ -86,7 +86,7 @@ function New-PSTermRolloutDialog {
     $minutesBox = Add-PSTermField $grid1 'Rollback after (min)' (New-PSTermTextField '5') $theme -Tip 'The device is told to reload in this many minutes before the first line. Every 20 lines of a device add a minute, so the timer outlasts the change itself. It is canceled only when the change is confirmed good.' -Tips $tips
     $safeCheck = New-PSTermCheckField -Text 'Rollback timer on each device' -Checked $true
     $verifyCheck = New-PSTermCheckField -Text 'Check by logging in again' -Checked $true
-    $saveCheck = New-PSTermCheckField -Text 'Save the configuration afterward' -Checked $false
+    $saveCheck = New-PSTermCheckField -Text 'Save configuration afterward' -Checked $false
     foreach ($c in @($safeCheck, $verifyCheck, $saveCheck)) {
         $r = $grid1.RowCount; $grid1.RowCount = $r + 1
         [void]$grid1.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
@@ -345,7 +345,7 @@ function New-PSTermRolloutDialog {
                 "`r`nEvery command is written to the audit log. Apply now?"
             $go = $false
             if ($Confirm) { $go = [bool](& $Confirm $message) }
-            else { $go = ((Show-PSTermMessage -Theme $theme -Owner $form -Title 'Apply the rollout?' -Buttons YesNo -Level Warning -Message $message) -eq 'Yes') }
+            else { $go = ((Show-PSTermMessage -Theme $theme -Owner $form -Title 'Apply rollout?' -Buttons YesNo -Level Warning -Message $message) -eq 'Yes') }
             if (-not $go) { return $false }
         }
 

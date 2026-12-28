@@ -99,7 +99,7 @@ function Show-PSTermUpdateOffer {
     $notes.Dock = 'Fill'
     $notes.Text = $(if ($Release.Notes) { ($Release.Notes -replace "`r?`n", "`r`n") } else { 'This release has no notes.' })
     $notes.TabStop = $false
-    Use-PSTermDarkScrollBars -Control $notes -Theme $theme
+    Use-PSTermThemedScrollBars -Control $notes -Theme $theme
 
     $head = New-Object System.Windows.Forms.Label
     $head.Dock = 'Top'
@@ -292,8 +292,8 @@ function Show-PSTermShortcutDialog {
     $shell = New-PSTermDialogShell -State $State -Title 'Create shortcuts' -Width 600 -Height $(if ($FirstStart) { 215 } else { 205 }) -OkText 'Create' -CancelText $(if ($FirstStart) { 'Not now' } else { 'Cancel' })
     $grid = New-PSTermFieldGrid
     $grid.Dock = 'Top'
-    $onDesktop = Add-PSTermField $grid '' (New-PSTermCheckField 'On the desktop' $true) $theme -Tips $shell.Tips -Tip $Desktop
-    $inStart = Add-PSTermField $grid '' (New-PSTermCheckField 'In the Start menu (found by searching for PSTerm)' $true) $theme -Tips $shell.Tips -Tip $StartMenu
+    $onDesktop = Add-PSTermField $grid '' (New-PSTermCheckField 'On desktop' $true) $theme -Tips $shell.Tips -Tip $Desktop
+    $inStart = Add-PSTermField $grid '' (New-PSTermCheckField 'In Start menu (found by searching for PSTerm)' $true) $theme -Tips $shell.Tips -Tip $StartMenu
     $elsewhereRow = New-PSTermPickRow -Control (New-PSTermTextField '') -Button 'Browse...'
     [void](Add-PSTermField $grid 'Also in' $elsewhereRow $theme -Tips $shell.Tips -Tip 'Another folder for a shortcut, such as a taskbar or team folder. Empty: none.')
     $elsewhere = $elsewhereRow.Tag

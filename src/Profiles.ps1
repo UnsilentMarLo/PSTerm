@@ -133,7 +133,7 @@ function New-PSTermProfile {
             backspace     = 'Delete'
             functionKeys  = 'Xterm'
             altSendsEscape = $true
-            # Ctrl+C also sends Cisco's break key (Ctrl+Shift+6) while a command is running.
+            # Ctrl+C also sends Cisco's break key (Ctrl+Shift+6) while a command is running (Cisco device types only).
             ctrlCAbort     = $true
             enterSendsCrLf = $false
             theme         = 'Dark'
@@ -221,12 +221,17 @@ function Import-PSTermProfiles {
         $backup = "$path.corrupt-$((Get-Date).ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture))"
         $reason = $_.Exception.Message
         try { Move-Item -LiteralPath $path -Destination $backup -Force } catch { }
-        # The copy kept by the last save is the next best thing.
+        # The newest copy that can be read is the next best thing: from the Backups folder, or the one the
+        # last save left beside the file.
         $data = $null
-        if (Test-Path -LiteralPath "$path.bak") {
+        $copies = @()
+        if (Test-Path -LiteralPath "$path.bak") { $copies += "$path.bak" }
+        $copies += @(Get-PSTermProfileBackups -Root $Root | ForEach-Object { $_.Path })
+        foreach ($copy in @($copies | Sort-Object { [System.IO.File]::GetLastWriteTimeUtc($_) } -Descending)) {
             try {
-                $rawBackup = Get-Content -Raw -LiteralPath "$path.bak" -Encoding UTF8
-                if (-not [string]::IsNullOrWhiteSpace($rawBackup)) { $data = $rawBackup | ConvertFrom-Json; $raw = $rawBackup }
+                $rawBackup = Read-PSTermFileText -Path $copy
+                if (-not [string]::IsNullOrWhiteSpace($rawBackup)) { $data = $rawBackup | ConvertFrom-Json }
+                if ($null -ne $data) { $raw = $rawBackup; break }
             }
             catch { $data = $null }
         }
@@ -546,8 +551,331 @@ function Save-PSTermProfiles {
         # Written through a temporary file, so an interrupted save cannot leave a truncated store behind.
         Write-PSTermFileAtomic -Path $path -Text $text
         Set-PSTermLoaded -Object $Store -Path $path -Text $text
+        if ($loaded -and $loaded.Path -eq $path -and $loaded.Text -cne $text) {
+            Add-PSTermHistory -Path $path -Before $loaded.Text
+            Backup-PSTermProfiles -Path $path -Before $loaded.Text -Text $text
+        }
+        elseif (-not $loaded) { Backup-PSTermProfiles -Path $path -Text $text }
     }
     finally { if ($lock) { $lock.Dispose() } }
+}
+
+# ---------------------------------------------------------------- history ---
+# Two safety nets for the connection list. In memory, what it held before each save of this run, so a change
+# can be undone and done again. On disk, a copy of each saved version in a Backups folder beside it, so the
+# list can be put back after a restart too.
+
+$script:PSTermUndo = New-Object System.Collections.Generic.List[string]
+$script:PSTermRedo = New-Object System.Collections.Generic.List[string]
+$script:PSTermHistoryPath = ''
+$script:PSTermHistoryHeld = $false
+
+function Add-PSTermHistory {
+    <# Remember what the list held before a save, so that the save can be undone. #>
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Before)
+    if ($script:PSTermHistoryHeld) { return }
+    # Another profile folder is another list: its changes are not undone into this one.
+    if ($script:PSTermHistoryPath -ne $Path) { $script:PSTermUndo.Clear(); $script:PSTermHistoryPath = $Path }
+    $script:PSTermUndo.Add($Before)
+    while ($script:PSTermUndo.Count -gt 50) { $script:PSTermUndo.RemoveAt(0) }
+    $script:PSTermRedo.Clear()
+}
+
+function Get-PSTermHistoryCount {
+    <# How many changes can be undone, or done again, in the list of this profile folder. #>
+    param([Parameter(Mandatory)][string]$Root, [switch]$Redo)
+    if ($script:PSTermHistoryPath -ne (Get-PSTermProfilePath -Root $Root)) { return 0 }
+    if ($Redo) { $script:PSTermRedo.Count } else { $script:PSTermUndo.Count }
+}
+
+function Set-PSTermStoreText {
+    <# Make a loaded list hold what a saved version of it held, and save that. The object stays the same one. #>
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)]$Store, [Parameter(Mandatory)][string]$Text)
+    $new = ConvertTo-PSTermStoreData -Data ($Text | ConvertFrom-Json)
+    foreach ($property in $new.PSObject.Properties) {
+        if ($Store.PSObject.Properties[$property.Name]) { $Store.($property.Name) = $property.Value }
+        else { $Store | Add-Member -NotePropertyName $property.Name -NotePropertyValue $property.Value }
+    }
+    foreach ($name in 'sort', 'descending', 'separators') {
+        if ($Store.PSObject.Properties[$name] -and -not $new.PSObject.Properties[$name]) { $Store.PSObject.Properties.Remove($name) }
+    }
+    $held = $script:PSTermHistoryHeld
+    $script:PSTermHistoryHeld = $true
+    try { Save-PSTermProfiles -Root $Root -Store $Store }
+    finally { $script:PSTermHistoryHeld = $held }
+
+    # What is back in the list gets its saved password back, if it was deleted since PSTerm started.
+    $keys = @(
+        foreach ($p in @(@($Store.profiles) + @($Store.folders | ForEach-Object { if ($_ -and $_.PSObject.Properties['defaults']) { $_.defaults } }))) {
+            if ($p -and $p.PSObject.Properties['credentialKey']) { [string]$p.credentialKey }
+        }
+        if ($Store.PSObject.Properties['credentials']) { foreach ($one in @($Store.credentials)) { if ($one) { [string]$one.secretKey } } }
+    )
+    Restore-PSTermSecrets -Root $Root -Key ([string[]]@($keys | Where-Object { $_ }))
+}
+
+function Undo-PSTermStore {
+    <# Undo the last change to the list, or with -Redo do it again. $false when there is none. #>
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)]$Store, [switch]$Redo)
+    if ((Get-PSTermHistoryCount -Root $Root -Redo:$Redo) -eq 0) { return $false }
+    # (Not "$from = $(if ...)": that would hand back a copy of the list.)
+    $from = $script:PSTermUndo
+    $to = $script:PSTermRedo
+    if ($Redo) { $from = $script:PSTermRedo; $to = $script:PSTermUndo }
+    $current = $Store | ConvertTo-Json -Depth 8
+    $text = $from[$from.Count - 1]
+    Set-PSTermStoreText -Root $Root -Store $Store -Text $text
+    $from.RemoveAt($from.Count - 1)
+    $to.Add($current)
+    $true
+}
+
+# =============================================================================
+# Comparing a backup with the list, and taking over single parts of it
+# =============================================================================
+
+function Get-PSTermRecordDifference {
+    <#
+    .SYNOPSIS
+        The fields two versions of a record differ in, as Path ("ssh.host"), Current and Backup. The id and
+        the place in the list are not compared; nothing, an empty text and a missing field count as the same.
+    #>
+    param($Current, $Backup, [string]$Prefix = '')
+
+    $text = { param($v) if ($null -eq $v -or ($v -is [string] -and $v -eq '')) { 'null' } else { ConvertTo-Json -InputObject $v -Depth 8 -Compress } }
+    $names = @(@($Current.PSObject.Properties | ForEach-Object { $_.Name }) + @($Backup.PSObject.Properties | ForEach-Object { $_.Name }) | Select-Object -Unique)
+    foreach ($name in $names) {
+        if (-not $Prefix -and $name -in @('id', 'order')) { continue }
+        $here = $(if ($Current.PSObject.Properties[$name]) { , $Current.$name })
+        $there = $(if ($Backup.PSObject.Properties[$name]) { , $Backup.$name })
+        if ($here -is [System.Management.Automation.PSCustomObject] -and $there -is [System.Management.Automation.PSCustomObject]) {
+            Get-PSTermRecordDifference -Current $here -Backup $there -Prefix "$Prefix$name."
+        }
+        elseif ((& $text $here) -cne (& $text $there)) { [pscustomobject]@{ Path = "$Prefix$name"; Current = $here; Backup = $there } }
+    }
+}
+
+function Compare-PSTermStore {
+    <#
+    .SYNOPSIS
+        What differs between the list and a backup of it, one entry per connection, folder, saved login,
+        separator and pin.
+    .OUTPUTS
+        Kind, Key, Name, Status ('missing': only in the backup; 'added': only in the list; 'changed'), Fields,
+        Current, Backup, and Action, which starts as 'keep' (see Restore-PSTermStoreItems).
+    #>
+    param([Parameter(Mandatory)]$Current, [Parameter(Mandatory)]$Backup)
+
+    $entry = {
+        param($kind, $key, $name, $status, $fields, $here, $there)
+        [pscustomobject]@{ Kind = $kind; Key = $key; Name = $name; Status = $status; Fields = @($fields); Current = $here; Backup = $there; Action = 'keep'; Take = @() }
+    }
+    $sections = @(
+        @('Connection', 'profiles', 'id', 'name'),
+        @('Folder', 'folders', 'path', 'path'),
+        @('Saved login', 'credentials', 'id', 'name'),
+        @('Separator', 'separators', 'id', 'label'))
+    foreach ($section in $sections) {
+        $kind, $list, $keyName, $nameName = $section
+        $here = [ordered]@{}; $there = [ordered]@{}
+        foreach ($set in @(@($here, $Current), @($there, $Backup))) {
+            if (-not $set[1].PSObject.Properties[$list]) { continue }
+            foreach ($record in @($set[1].$list)) { if ($record) { $set[0][[string]$record.$keyName] = $record } }
+        }
+        $name = { param($r) $n = [string]$r.$nameName; if (-not $n) { $n = "(unnamed $($kind.ToLowerInvariant()))" }; $n }
+        foreach ($key in $there.Keys) {
+            if (-not $here.Contains($key)) { & $entry $kind $key (& $name $there[$key]) 'missing' @() $null $there[$key]; continue }
+            $fields = @(Get-PSTermRecordDifference -Current $here[$key] -Backup $there[$key])
+            if ($fields.Count) { & $entry $kind $key (& $name $here[$key]) 'changed' $fields $here[$key] $there[$key] }
+        }
+        foreach ($key in $here.Keys) {
+            if (-not $there.Contains($key)) { & $entry $kind $key (& $name $here[$key]) 'added' @() $here[$key] $null }
+        }
+    }
+
+    # A pin, for a connection both have: one that only one side has is shown with the connection itself.
+    $pinsHere = @($Current.pinned | Where-Object { $_ }); $pinsThere = @($Backup.pinned | Where-Object { $_ })
+    foreach ($id in @($pinsThere + $pinsHere | Select-Object -Unique)) {
+        if (($pinsHere -contains $id) -eq ($pinsThere -contains $id)) { continue }
+        $mine = @($Current.profiles | Where-Object { $_.id -eq $id }) | Select-Object -First 1
+        if (-not $mine -or -not @($Backup.profiles | Where-Object { $_.id -eq $id }).Count) { continue }
+        & $entry 'Pin' $id ([string]$mine.name) $(if ($pinsThere -contains $id) { 'missing' } else { 'added' }) @() $null $null
+    }
+}
+
+function Read-PSTermBackup {
+    <# A kept copy of the list, as a list to compare with. #>
+    param([Parameter(Mandatory)][string]$Path)
+    $data = Read-PSTermFileText -Path $Path | ConvertFrom-Json
+    if (-not $data -or -not $data.PSObject.Properties['version']) { throw 'It does not hold a connection list.' }
+    ConvertTo-PSTermStoreData -Data $data
+}
+
+function Restore-PSTermStoreItems {
+    <#
+    .SYNOPSIS
+        Change the list as the entries of Compare-PSTermStore say, and save it once, so that one Undo takes
+        all of it back.
+    .DESCRIPTION
+        Action 'backup' makes the item as it is in the backup (puts a deleted one back, deletes an added one,
+        reverts a changed one), 'merge' takes over only the fields named in Take, 'copy' adds the backup's
+        version of a connection beside the present one, and 'keep' does nothing. A connection brought back
+        brings its folder and the saved logins it uses with it.
+    .OUTPUTS
+        Done: how many entries were applied. NoPassword: the connections brought back whose own saved password
+        no longer exists.
+    #>
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Backup,
+        [AllowEmptyCollection()][object[]]$Change)
+
+    $lists = @{ 'Connection' = @('profiles', 'id'); 'Folder' = @('folders', 'path'); 'Saved login' = @('credentials', 'id'); 'Separator' = @('separators', 'id') }
+    $done = 0
+    $touched = New-Object System.Collections.Generic.List[object]
+    $dropped = New-Object System.Collections.Generic.List[string]
+
+    foreach ($one in @($Change)) {
+        if (-not $one -or $one.Action -eq 'keep') { continue }
+        $done++
+        if ($one.Kind -eq 'Pin') {
+            $rest = @($Store.pinned | Where-Object { $_ -and $_ -ne $one.Key })
+            $Store.pinned = $(if ($one.Status -eq 'missing') { @($rest + $one.Key) } else { $rest })
+            continue
+        }
+        $list, $keyName = $lists[$one.Kind]
+        if (-not $Store.PSObject.Properties[$list]) { $Store | Add-Member -NotePropertyName $list -NotePropertyValue @() }
+        $records = @($Store.$list)
+        $record = $null
+        if ($one.Action -eq 'copy' -and $one.Kind -eq 'Connection' -and $one.Backup) {
+            $record = Copy-PSTermObject -Value $one.Backup
+            $record.id = [guid]::NewGuid().ToString('N')
+            $taken = @($records | ForEach-Object { [string]$_.name })
+            $name = "$($one.Backup.name) (backup)"
+            for ($i = 2; $taken -contains $name; $i++) { $name = "$($one.Backup.name) (backup $i)" }
+            $record.name = $name
+            $Store.$list = @($records + $record)
+        }
+        elseif ($one.Status -eq 'missing') {
+            $record = Copy-PSTermObject -Value $one.Backup
+            $Store.$list = @($records + $record)
+        }
+        elseif ($one.Status -eq 'added') {
+            if ($one.Kind -eq 'Connection' -and $one.Current.credentialKey) { $dropped.Add([string]$one.Current.credentialKey) }
+            $Store.$list = @($records | Where-Object { [string]$_.$keyName -ne $one.Key })
+        }
+        elseif ($one.Action -eq 'merge') {
+            $record = @($records | Where-Object { [string]$_.$keyName -eq $one.Key }) | Select-Object -First 1
+            foreach ($field in @($one.Fields | Where-Object { @($one.Take) -contains $_.Path })) {
+                $target = $record
+                $parts = $field.Path -split '\.'
+                for ($i = 0; $i -lt $parts.Count - 1; $i++) { $target = $target.($parts[$i]) }
+                $value = $(if ($null -ne $field.Backup) { , (ConvertTo-Json -InputObject $field.Backup -Depth 8 | ConvertFrom-Json) })
+                $target | Add-Member -NotePropertyName $parts[-1] -NotePropertyValue $value -Force
+            }
+        }
+        else {
+            $record = Copy-PSTermObject -Value $one.Backup
+            $Store.$list = @($records | ForEach-Object { if ([string]$_.$keyName -eq $one.Key) { $record } else { $_ } })
+        }
+        if ($record -and $one.Kind -eq 'Connection') { $touched.Add($record) }
+    }
+    if (-not $done) { return [pscustomobject]@{ Done = 0; NoPassword = @() } }
+
+    # What a connection that came back needs: its folder, and the saved logins it names.
+    foreach ($profile in $touched) {
+        $path = [string]$profile.folder
+        if ($path) {
+            $segments = @($path -split '/' | Where-Object { $_ })
+            for ($i = 0; $i -lt $segments.Count; $i++) {
+                $at = ($segments[0..$i] -join '/')
+                if (@($Store.folders | Where-Object { [string]$_.path -eq $at }).Count) { continue }
+                $old = @($Backup.folders | Where-Object { [string]$_.path -eq $at }) | Select-Object -First 1
+                $Store.folders = @(@($Store.folders) + $(if ($old) { Copy-PSTermObject -Value $old } else { [pscustomobject]@{ path = $at; defaults = $null } }))
+            }
+        }
+        $ids = @(
+            if ($profile.PSObject.Properties['loginCredentialId']) { [string]$profile.loginCredentialId }
+            [string]$profile.autoEnable.credentialId
+            if ($profile.ssh.PSObject.Properties['passphraseCredentialId']) { [string]$profile.ssh.passphraseCredentialId }
+        )
+        foreach ($id in @($ids | Where-Object { $_ })) {
+            if (@($Store.credentials | Where-Object { $_.id -eq $id }).Count) { continue }
+            $old = @($Backup.credentials | Where-Object { $_.id -eq $id }) | Select-Object -First 1
+            if ($old) { $Store.credentials = @(@($Store.credentials) + (Copy-PSTermObject -Value $old)) }
+        }
+    }
+    $here = @($Store.profiles | ForEach-Object { [string]$_.id })
+    $Store.pinned = @($Store.pinned | Where-Object { $_ -and $here -contains $_ })
+    [void]@(Repair-PSTermDuplicateProfileNames -Store $Store)
+    Repair-PSTermDuplicateCredentialNames -Store $Store
+    Save-PSTermProfiles -Root $Root -Store $Store
+
+    # Passwords are not in backups. One deleted since PSTerm started can be put back; an older one is gone.
+    $inUse = @($Store.profiles | ForEach-Object { [string]$_.credentialKey } | Where-Object { $_ })
+    foreach ($key in $dropped) { if ($inUse -notcontains $key) { Remove-PSTermSecret -Root $Root -Key $key } }
+    $keys = @(@($touched | ForEach-Object { [string]$_.credentialKey }) + @($Store.credentials | ForEach-Object { [string]$_.secretKey }) | Where-Object { $_ })
+    if ($keys.Count) { Restore-PSTermSecrets -Root $Root -Key ([string[]]$keys) }
+    $lost = @($touched | Where-Object { $_.credentialKey -and -not (Test-PSTermSecretSaved -Root $Root -Key ([string]$_.credentialKey)) } | ForEach-Object { [string]$_.name })
+    [pscustomobject]@{ Done = $done; NoPassword = $lost }
+}
+
+function Get-PSTermBackupFolder {
+    param([Parameter(Mandatory)][string]$Path)
+    Join-Path (Split-Path -Parent $Path) 'Backups'
+}
+
+function Backup-PSTermProfiles {
+    <#
+    .SYNOPSIS
+        Keep a copy of a saved version of the connection list, and thin out the old ones.
+    .DESCRIPTION
+        The last 40 versions are kept, and the last one of each of the 30 days before. A copy that cannot be
+        written never stops the save itself.
+    #>
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Text, [string]$Before = '')
+    try {
+        $folder = Get-PSTermBackupFolder -Path $Path
+        if (-not [System.IO.Directory]::Exists($folder)) { [void][System.IO.Directory]::CreateDirectory($folder) }
+        $encoding = New-Object System.Text.UTF8Encoding($false)
+        $culture = [System.Globalization.CultureInfo]::InvariantCulture
+        # What the list held before the first change ever copied must not be the one version that is missing.
+        if ($Before -and [System.IO.Directory]::GetFiles($folder, 'profiles-*.json').Length -eq 0) {
+            [System.IO.File]::WriteAllText((Join-Path $folder "profiles-$((Get-Date).AddMilliseconds(-1).ToString('yyyyMMdd-HHmmss-fff', $culture)).json"), $Before, $encoding)
+        }
+        $file = Join-Path $folder "profiles-$((Get-Date).ToString('yyyyMMdd-HHmmss-fff', $culture)).json"
+        $temp = "$file.tmp"
+        [System.IO.File]::WriteAllText($temp, $Text, $encoding)
+        if ([System.IO.File]::Exists($file)) { [System.IO.File]::Delete($file) }
+        [System.IO.File]::Move($temp, $file)
+
+        $all = [System.IO.Directory]::GetFiles($folder, 'profiles-*.json')
+        if ($all.Length -le 40) { return }
+        [array]::Sort($all)
+        [array]::Reverse($all)
+        $days = New-Object System.Collections.Generic.HashSet[string]
+        for ($i = 0; $i -lt $all.Length; $i++) {
+            $day = [System.IO.Path]::GetFileName($all[$i]).Substring(9, 8)
+            $first = $days.Add($day)
+            if ($i -lt 40 -or ($first -and $days.Count -le 30)) { continue }
+            [System.IO.File]::Delete($all[$i])
+        }
+    }
+    catch { Write-Warning "A backup of the connection list could not be written: $($_.Exception.Message)" }
+}
+
+function Get-PSTermProfileBackups {
+    <# The kept versions of the connection list, newest first. #>
+    param([Parameter(Mandatory)][string]$Root)
+    $folder = Get-PSTermBackupFolder -Path (Get-PSTermProfilePath -Root $Root)
+    if (-not [System.IO.Directory]::Exists($folder)) { return }
+    $files = [System.IO.Directory]::GetFiles($folder, 'profiles-*.json')
+    [array]::Sort($files)
+    [array]::Reverse($files)
+    foreach ($file in $files) {
+        $when = [datetime]::MinValue
+        $stamp = [System.IO.Path]::GetFileNameWithoutExtension($file).Substring(9)
+        if (-not [datetime]::TryParseExact($stamp, 'yyyyMMdd-HHmmss-fff', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$when)) { continue }
+        [pscustomobject]@{ Path = $file; Time = $when }
+    }
 }
 
 function Sync-PSTermProfiles {

@@ -122,6 +122,10 @@ namespace PSTerm.Render
         /// the default one.</summary>
         public static Icon AppIcon = null;
 
+        /// <summary>Fill and text of the button Enter presses; empty leaves it like the others.</summary>
+        public static Color PrimaryBack = Color.Empty;
+        public static Color PrimaryText = Color.Empty;
+
         public ThemedForm()
         {
             // Sizes are computed from the UI font, so WinForms must not apply a
@@ -148,12 +152,23 @@ namespace PSTerm.Render
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
+            MarkPrimary(AcceptButton as Button);
             if (WindowState != FormWindowState.Normal) return;
             Rectangle room = Screen.FromControl(this).WorkingArea;
             if (Width <= room.Width && Height <= room.Height) return;
             MinimumSize = new Size(Math.Min(MinimumSize.Width, room.Width), Math.Min(MinimumSize.Height, room.Height));
             Size = new Size(Math.Min(Width, room.Width), Math.Min(Height, room.Height));
             Location = new Point(Math.Max(room.Left, Math.Min(Left, room.Right - Width)), Math.Max(room.Top, Math.Min(Top, room.Bottom - Height)));
+        }
+
+        private static void MarkPrimary(Button button)
+        {
+            if (button == null || PrimaryBack.IsEmpty || button.FlatStyle != FlatStyle.Flat) return;
+            button.BackColor = PrimaryBack;
+            button.ForeColor = PrimaryText;
+            button.FlatAppearance.BorderColor = PrimaryBack;
+            button.FlatAppearance.MouseOverBackColor = ControlPaint.Light(PrimaryBack, 0.25f);
+            button.FlatAppearance.MouseDownBackColor = ControlPaint.Dark(PrimaryBack, 0.05f);
         }
 
         /// <summary>Ask the desktop window manager for a dark title bar.</summary>
@@ -441,6 +456,14 @@ namespace PSTerm.Render
             painter.Use(line, disabled);
         }
 
+        /// <summary>The same, with a second colour for under the pointer and with the focus, as a drop-down has.</summary>
+        public static void Set(TextBox box, Color line, Color disabled, Color hot)
+        {
+            Set(box, line, disabled);
+            Painter painter;
+            if (box != null && Painters.TryGetValue(box, out painter)) painter.Hot = hot;
+        }
+
         /// <summary>The colour a box is outlined in; empty when its frame is the one of Windows.</summary>
         public static Color LineOf(TextBox box)
         {
@@ -462,10 +485,16 @@ namespace PSTerm.Render
             private readonly TextBox _box;
             public Color Line = Color.Empty;
             private Color _disabled = Color.Empty;
+            public Color Hot = Color.Empty;
+            private bool _over;
 
             public Painter(TextBox box)
             {
                 _box = box;
+                box.GotFocus += delegate { Frame(); };
+                box.LostFocus += delegate { Frame(); };
+                box.MouseEnter += delegate { _over = true; Frame(); };
+                box.MouseLeave += delegate { _over = false; Frame(); };
                 // A box gets a new window when, for one, its password characters are switched.
                 box.HandleCreated += delegate { Attach(); };
                 box.HandleDestroyed += delegate { ReleaseHandle(); };
@@ -482,6 +511,11 @@ namespace PSTerm.Render
             {
                 Line = line;
                 _disabled = disabled;
+                Frame();
+            }
+
+            private void Frame()
+            {
                 if (_box.IsHandleCreated) RedrawWindow(_box.Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_FRAME);
             }
 
@@ -507,8 +541,11 @@ namespace PSTerm.Render
             {
                 if (_box.BorderStyle != BorderStyle.FixedSingle || _box.Width < 2 || _box.Height < 2) return;
                 using (Graphics g = Graphics.FromHdc(hdc))
-                using (Pen pen = new Pen(_box.Enabled ? Line : _disabled))
-                    g.DrawRectangle(pen, 0, 0, _box.Width - 1, _box.Height - 1);
+                {
+                    Color colour = !_box.Enabled ? _disabled : (!Hot.IsEmpty && (_over || _box.Focused)) ? Hot : Line;
+                    using (Pen pen = new Pen(colour))
+                        g.DrawRectangle(pen, 0, 0, _box.Width - 1, _box.Height - 1);
+                }
             }
         }
     }
@@ -791,6 +828,10 @@ namespace PSTerm.Render
         public bool IsHeader;
         /// <summary>An entry under a heading is set in from the left.</summary>
         public bool Indented;
+        /// <summary>The one in use: a bar in the accent colour at its left.</summary>
+        public bool Marked;
+        /// <summary>Said briefly at the right end, muted.</summary>
+        public string Note = "";
         public override string ToString() { return Text; }
     }
 
@@ -917,6 +958,16 @@ namespace PSTerm.Render
             string text = row != null ? row.Text : GetItemText(Items[index]);
             if (header) text = FitPath(text, width);
 
+            if (row != null && row.Marked)
+                using (SolidBrush mark = new SolidBrush(_theme.Accent)) g.FillRectangle(mark, r.Left, r.Top + 2, Math.Max(3, TextPadding / 2 - 1), r.Height - 4);
+            if (row != null && !string.IsNullOrEmpty(row.Note))
+            {
+                int note = TextRenderer.MeasureText(row.Note, Font, new Size(int.MaxValue, ItemHeight), Flags).Width;
+                TextRenderer.DrawText(g, row.Note, Font, new Rectangle(r.Right - TextPadding - note, r.Top, note, r.Height),
+                    selected ? _theme.OnSelection : _theme.TextMuted, Flags);
+                width = Math.Max(1, width - note - TextPadding);
+            }
+
             TextRenderer.DrawText(g, text, Font, new Rectangle(left, r.Top, width, r.Height),
                 header ? _theme.TextMuted : selected ? _theme.OnSelection : _theme.Text, Flags | TextFormatFlags.EndEllipsis);
         }
@@ -961,6 +1012,26 @@ namespace PSTerm.Render
         private bool _hover;
         private bool _dragging;
         private int _dragOffset;
+
+        /// <summary>Lies along the bottom of what it scrolls instead of down its side.</summary>
+        public bool Horizontal;
+
+        /// <summary>The colour behind the thumb; empty means the background of the theme.</summary>
+        public Color TrackColor
+        {
+            get { return _track; }
+            set { if (_track != value) { _track = value; Invalidate(); } }
+        }
+        private Color _track = Color.Empty;
+
+        /// <summary>The thumb is being held.</summary>
+        public bool Dragging { get { return _dragging; } }
+
+        /// <summary>Room at the far end that is only painted: the corner where two bars meet.</summary>
+        public int Tail;
+
+        private int Length { get { return Math.Max(1, (Horizontal ? Width : Height) - Tail); } }
+        private int Thickness { get { return Horizontal ? Height : Width; } }
 
         public event EventHandler ValueChanged;
 
@@ -1038,23 +1109,23 @@ namespace PSTerm.Render
         {
             get
             {
-                int track = Math.Max(1, Height);
+                int track = Length;
                 int span = Math.Max(1, _maximum - _minimum + 1);
                 int thumb = (int)(track * (_largeChange / (float)span));
-                int minThumb = Math.Max(24, Width * 2);
+                int minThumb = Math.Max(24, Thickness * 2);
                 if (thumb < minThumb) thumb = minThumb;
                 if (thumb > track) thumb = track;
 
                 float fraction = (_value - _minimum) / (float)Range;
                 int top = (int)((track - thumb) * fraction);
-                return new Rectangle(0, top, Width, thumb);
+                return Horizontal ? new Rectangle(top, 0, thumb, Height) : new Rectangle(0, top, Width, thumb);
             }
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            using (SolidBrush brush = new SolidBrush(_theme.Background))
+            using (SolidBrush brush = new SolidBrush(_track.IsEmpty ? _theme.Background : _track))
                 g.FillRectangle(brush, ClientRectangle);
 
             if (_maximum - _minimum < _largeChange) return;   // nothing to scroll
@@ -1062,14 +1133,15 @@ namespace PSTerm.Render
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             Rectangle thumb = ThumbBounds;
-            int inset = _hover || _dragging ? 2 : 3;
-            Rectangle visual = new Rectangle(
-                thumb.Left + inset, thumb.Top + 2,
-                Math.Max(2, thumb.Width - inset * 2), Math.Max(6, thumb.Height - 4));
+            // A bar as wide as the system's keeps a thumb as slim as the narrower ones.
+            int inset = Math.Max(2, (Thickness - (_hover || _dragging ? 8 : 6)) / 2);
+            Rectangle visual = Horizontal
+                ? new Rectangle(thumb.Left + 2, thumb.Top + inset, Math.Max(6, thumb.Width - 4), Math.Max(2, thumb.Height - inset * 2))
+                : new Rectangle(thumb.Left + inset, thumb.Top + 2, Math.Max(2, thumb.Width - inset * 2), Math.Max(6, thumb.Height - 4));
 
             Color colour = (_hover || _dragging) ? _theme.BorderStrong : _theme.Border;
             using (SolidBrush brush = new SolidBrush(colour))
-            using (GraphicsPath path = RoundedRect(visual, visual.Width / 2f))
+            using (GraphicsPath path = RoundedRect(visual, Math.Min(visual.Width, visual.Height) / 2f))
                 g.FillPath(brush, path);
 
             g.SmoothingMode = SmoothingMode.None;
@@ -1101,12 +1173,13 @@ namespace PSTerm.Render
             if (thumb.Contains(e.Location))
             {
                 _dragging = true;
-                _dragOffset = e.Y - thumb.Top;
+                _dragOffset = Horizontal ? e.X - thumb.Left : e.Y - thumb.Top;
             }
             else
             {
                 // Clicking the track pages toward the click, as a scroll bar should.
-                Value += (e.Y < thumb.Top) ? -_largeChange : _largeChange;
+                bool before = Horizontal ? e.X < thumb.Left : e.Y < thumb.Top;
+                Value += before ? -_largeChange : _largeChange;
             }
         }
 
@@ -1115,8 +1188,9 @@ namespace PSTerm.Render
             base.OnMouseMove(e);
             if (!_dragging) return;
 
-            int track = Math.Max(1, Height - ThumbBounds.Height);
-            float fraction = (e.Y - _dragOffset) / (float)track;
+            Rectangle held = ThumbBounds;
+            int track = Math.Max(1, Length - (Horizontal ? held.Width : held.Height));
+            float fraction = ((Horizontal ? e.X : e.Y) - _dragOffset) / (float)track;
             if (fraction < 0) fraction = 0;
             if (fraction > 1) fraction = 1;
             Value = _minimum + (int)Math.Round(fraction * Range);

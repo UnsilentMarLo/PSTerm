@@ -143,6 +143,80 @@ try {
     }
     function Get-TopNodes { @($state.Tree.Nodes | ForEach-Object { [string]$_.Tag }) }
 
+    # --------------------------------------------------------- dropped here --
+    Write-Host "`nConnections dragged out of the list" -ForegroundColor Yellow
+
+    Test-Case 'a connection let go over the tab row, a pane or the start page opens (the deferred call still has the window)' {
+        Reset-Store
+        $p = New-PSTermProfile -Name 'dropped-shell' -Type 'Shell'; $p.shell.commandLine = 'cmd.exe'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $p)
+        Update-PSTermTree -State $state; Pump 100
+        $node = @($state.Tree.Nodes | Where-Object { [string]$_.Tag -eq "profile:$($p.id)" -or $_.Text -like 'dropped-shell*' })[0]
+        Assert-True ($null -ne $node) 'the connection is not in the list'
+
+        # What the list does while it drags: the nodes it holds are what the other controls are offered.
+        # The window is not in a variable called state while the drops run: in the program it is not either, and a handler
+        # that lost its window would otherwise find this script's.
+        $window = $state; $script:state = $null
+        $drag = [PSTerm.Render.ThemedTreeView].GetField('_activeDrag', [System.Reflection.BindingFlags]'NonPublic,Static')
+        $drag.SetValue($null, [System.Windows.Forms.TreeNode[]]@($node))
+        try {
+            $data = New-Object System.Windows.Forms.DataObject([System.Windows.Forms.TreeNode], $node.PSObject.BaseObject)
+            $drop = [System.Windows.Forms.Control].GetMethod('OnDragDrop', [System.Reflection.BindingFlags]'NonPublic,Instance')
+            foreach ($target in @($window.TabStrip, $window.PaneHost, $window.StartPage.Panel)) {
+                if ($target -eq $window.StartPage.Panel -and $window.TabStrip.Count -gt 0) { while ($window.TabStrip.Count -gt 0) { Close-PSTermTab -State $window -Index 0 -Force }; Pump 100 }
+                $before = $window.TabStrip.Count
+                $at = $target.PointToScreen((New-Object System.Drawing.Point([int]($target.Width / 2), [int]($target.Height / 2))))
+                $e = New-Object System.Windows.Forms.DragEventArgs($data.PSObject.BaseObject, 0, $at.X, $at.Y, [System.Windows.Forms.DragDropEffects]::Copy, [System.Windows.Forms.DragDropEffects]::Copy)
+                $drop.Invoke($target, [object[]]@($e.PSObject.BaseObject))
+                Pump 400
+                Assert-Equal ($before + 1) $window.TabStrip.Count "nothing opened after a drop on $($target.GetType().Name)"
+            }
+        }
+        finally {
+            $script:state = $window
+            $drag.SetValue($null, $null)
+            while ($state.TabStrip.Count -gt 0) { Close-PSTermTab -State $state -Index 0 -Force }
+            Pump 200
+        }
+    }
+
+    Test-Case 'no closure made inside a closure uses a variable of the outer one without taking it over first' {
+        # GetNewClosure copies the locals of the block it is called in, nothing else: a variable the outer closure had
+        # captured is $null when the inner one runs, unless the outer block assigns it to a local first.
+        $known = 'null', 'true', 'false', '_', 'this', 'args', 'input', 'PSScriptRoot', 'PSCommandPath', 'PSItem', 'Matches', 'PSHOME', 'Error', 'PID', 'HOME', 'LASTEXITCODE', 'ErrorActionPreference', 'PSVersionTable', 'MyInvocation', 'PSCmdlet', 'PSBoundParameters'
+        $block = [System.Management.Automation.Language.ScriptBlockExpressionAst]
+        $closured = { param($sb) $p = $sb.Parent; ($p -is [System.Management.Automation.Language.InvokeMemberExpressionAst]) -and $p.Expression -eq $sb -and $p.Member.Extent.Text -eq 'GetNewClosure' }
+        $declared = {
+            param($sb)
+            $names = @{}
+            if ($sb.ScriptBlock.ParamBlock) { foreach ($pa in $sb.ScriptBlock.ParamBlock.Parameters) { $names[$pa.Name.VariablePath.UserPath] = $true } }
+            foreach ($n in $sb.ScriptBlock.FindAll({ param($a) $a -is [System.Management.Automation.Language.AssignmentStatementAst] -or $a -is [System.Management.Automation.Language.ForEachStatementAst] }, $true)) {
+                $q = $n.Parent; while ($q -and $q -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) { $q = $q.Parent }
+                if ($q -ne $sb) { continue }
+                $v = $(if ($n -is [System.Management.Automation.Language.ForEachStatementAst]) { $n.Variable } else { $n.Left })
+                while ($v -is [System.Management.Automation.Language.ConvertExpressionAst]) { $v = $v.Child }
+                if ($v -is [System.Management.Automation.Language.VariableExpressionAst]) { $names[$v.VariablePath.UserPath] = $true }
+            }
+            $names
+        }
+        $lost = @(foreach ($file in Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.ps1) {
+                $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$null)
+                foreach ($inner in $ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.ScriptBlockExpressionAst] }, $true)) {
+                    if (-not (& $closured $inner)) { continue }
+                    $outer = $inner.Parent; while ($outer -and $outer -isnot $block) { $outer = $outer.Parent }
+                    if (-not $outer -or -not (& $closured $outer)) { continue }
+                    $have = & $declared $outer
+                    $own = & $declared $inner
+                    $names = @($inner.ScriptBlock.FindAll({ param($a) $a -is [System.Management.Automation.Language.VariableExpressionAst] }, $true) |
+                            Where-Object { $_.VariablePath.IsUnqualified } | ForEach-Object { $_.VariablePath.UserPath } | Sort-Object -Unique |
+                            Where-Object { $_ -notin $known -and -not $have.ContainsKey($_) -and -not $own.ContainsKey($_) })
+                    if ($names) { '{0}:{1} {2}' -f $file.Name, $inner.Extent.StartLineNumber, ($names -join ', ') }
+                }
+            })
+        Assert-Equal '' ($lost -join '; ') 'these are empty when the inner closure runs'
+    }
+
     # ------------------------------------------------------------------ tree --
     Write-Host "`nSession tree" -ForegroundColor Yellow
 
@@ -781,8 +855,8 @@ try {
         Switch-PSTermPinnedSelection -State $state
         Assert-Equal 3 @($state.Store.pinned).Count 'pinned'
         Assert-True ($state.Tree.SelectedCount -ge 3) "the rows were forgotten by the rebuild: $($state.Tree.SelectedCount)"
-        $pin = @($state.TreeHost.Parent.Controls | Where-Object { $_ -is [System.Windows.Forms.TableLayoutPanel] } | ForEach-Object { $_.Controls } | Where-Object { $_.Text -in 'Pin', 'Unpin' })[0]
-        Assert-Equal 'Unpin' $pin.Text 'all pinned: the button unpins'
+        $pin = @($state.TreeHost.Parent.Controls | Where-Object { $_ -is [System.Windows.Forms.TableLayoutPanel] } | ForEach-Object { $_.Controls } | Where-Object { $_.AccessibleName -in 'Pin', 'Unpin' })[0]
+        Assert-Equal 'Unpin' $pin.AccessibleName 'all pinned: the button unpins'
         Switch-PSTermPinnedSelection -State $state
         Assert-Equal 0 @($state.Store.pinned | Where-Object { $_ }).Count 'unpinned'
     }
@@ -831,7 +905,7 @@ try {
     # ----------------------------------------------------------------- tabs --
     Write-Host "`nTabs" -ForegroundColor Yellow
 
-    Test-Case 'a tab can be marked, the mark is remembered, and it can be cleared' {
+    Test-Case 'a tab color stays on its tab, is kept with the sessions, and can be cleared' {
         Reset-Store
         $p = Add-TestProfile 'local' ''
         $p.type = 'Shell'; $p.shell.commandLine = 'cmd.exe'
@@ -841,10 +915,41 @@ try {
         Set-PSTermTabMark -State $state -Tab $tab -Name 'Red'
         Assert-True (-not $tab.Item.Mark.IsEmpty) 'the tab has no mark'
         Assert-Equal $script:PSTermMarkColours['Red'].ToArgb() $tab.Item.Mark.ToArgb()
+        # The colour is the tab's own: the connection and a second tab of it stay without one.
+        Assert-Equal '' (Get-PSTermProfileById -Store (Import-PSTermProfiles -Root $sandbox) -Id $p.id).mark
+        $second = New-PSTermSessionTab -State $state -Profile $tab.Profile
+        Pump 100
+        Assert-True $second.Item.Mark.IsEmpty 'a new tab took the colour of the other one'
+        # It is kept with the open sessions, and over a reconnect.
+        $kept = @(Get-PSTermOpenSessionList -State $state)
+        Assert-Equal 'Red' $kept[0].mark
+        Assert-True (-not $kept[1].PSObject.Properties['mark']) 'a tab without its own colour was kept with one'
+        Assert-Equal 'Red' (ConvertTo-PSTermWorkspaceSession -Entry $kept[0] -Name 'local').mark 'a workspace drops the colour'
+        $again = (Open-PSTermSessionEntries -State $state -Entry @($kept[0])).Tabs[0]
+        Pump 100
+        Assert-Equal 'Red' $again.Mark 'the colour was lost on reopening'
+        Restart-PSTermTab -State $state -Index 0
+        Pump 100
+        $tab = $state.TabStrip.Items[0].Tag
+        Assert-Equal 'Red' $tab.Mark 'the colour was lost on reconnect'
+        # Saved with the connection only when asked, and new tabs then start with it.
+        Set-PSTermConnectionMark -State $state -Tab $tab -Name 'Red'
         Assert-Equal 'Red' (Get-PSTermProfileById -Store (Import-PSTermProfiles -Root $sandbox) -Id $p.id).mark
+        # The same from the tab's own menu: the tick takes the saved colour off again, the tab keeps it.
+        $real = ${function:New-PSTermMenu}
+        $made = @{}
+        function New-PSTermMenu { param($Theme) $made.Menu = & $real -Theme $Theme; $made.Menu }
+        Show-PSTermTabContext -State $state -Index 0 -Location (New-Object System.Drawing.Point(40, 40))
+        $colours = @($made.Menu.Items | Where-Object { $_.Text -eq 'Tab color' })[0]
+        $keep = @($colours.DropDownItems | Where-Object { $_.Text -eq 'Also for new tabs of this connection' })[0]
+        Assert-True ($keep.Checked -and $keep.Enabled) 'the saved colour is not ticked'
+        $keep.PerformClick()
+        $made.Menu.Close()
+        Assert-Equal '' (Get-PSTermProfileById -Store (Import-PSTermProfiles -Root $sandbox) -Id $p.id).mark 'still saved'
+        Assert-Equal 'Red' $tab.Mark 'the tab lost its colour'
         Set-PSTermTabMark -State $state -Tab $tab -Name ''
         Assert-True $tab.Item.Mark.IsEmpty 'not cleared'
-        Close-PSTermTab -State $state -Index 0 -Force
+        while ($state.TabStrip.Count) { Close-PSTermTab -State $state -Index 0 -Force }
         Pump 100
         Assert-Equal 0 $state.TabStrip.Count
     }
@@ -1015,7 +1120,9 @@ try {
             & $send 0x0200 1 ([int]($ph.ClientSize.Width * 0.3)) $y
             & $send 0x0202 0 ([int]($ph.ClientSize.Width * 0.3)) $y
             $spec = [string]$ph.LayoutSpec
-            Assert-True ($spec -match '^c\(p:0\.(2[5-9]|3[0-5])\d*,p:0\.(6[5-9]|7[0-5])\d*\)$') "the gap did not follow the mouse: $spec"
+            # The shares are written without trailing zeros (0.3, 0.298): read as numbers.
+            $left = $(if ($spec -match '^c\(p:([\d.]+),p:[\d.]+\)$') { [double]$Matches[1] } else { 0 })
+            Assert-True ($left -ge 0.25 -and $left -le 0.35) "the gap did not follow the mouse: $spec"
             Assert-Equal $spec ([string](Import-PSTermSettings -Root $state.Root).paneLayout) 'where the gap was left was not remembered'
             # A double click on the gap shares the room equally again.
             $d = @($result.Invoke($ph, @()).Dividers)[0]
@@ -1075,7 +1182,8 @@ try {
             Assert-True ($overlay -and $overlay.Visible) 'no tint was shown over the pane'
             $target = $ph.RectangleToScreen(@($bounds.Invoke($ph, @()))[3])
             Assert-Equal $target.Bottom $overlay.Bounds.Bottom 'the tint does not cover the pane'
-            Assert-Equal ([int]($target.Width / 2)) $overlay.Width 'the tint is not the right half'
+            # Half rounded down, as the pane is cut: [int] alone rounds an odd width's half up now and then.
+            Assert-Equal ([int][Math]::Floor($target.Width / 2)) $overlay.Width 'the tint is not the right half'
             Assert-Equal $target.Right $overlay.Bounds.Right 'the tint is not on the right side'
             & $press 0x0202 $to.X $to.Y
             Pump 200
@@ -1212,7 +1320,7 @@ try {
             Assert-Equal 'One tab' $ticked[0].Text
             $close = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Close pane' })[0]
             Assert-True (-not $close.Enabled) 'the only pane can be closed'
-            @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Split pane to the right' })[0].PerformClick()
+            @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Split pane right' })[0].PerformClick()
             Pump 100
             Assert-Equal 2 $ph.PaneCount
             $menu2 = New-PSTermMenu -Theme $state.Theme
@@ -1491,6 +1599,19 @@ try {
             Assert-True ($running.Invoke($term, $null)) 'a blank line after output looked like a prompt'
             $term.Feed(([string][char]27) + "[?1049h"); Pump 100
             Assert-True (-not $running.Invoke($term, $null)) 'a full-screen program was treated as a running command'
+            $term.Feed(([string][char]27) + "[?1049l"); Pump 100
+
+            # Something typed at a prompt and not sent yet: Ctrl+C throws it away and is a plain ^C.
+            $note = $term.GetType().GetMethod('NotePrompt', $flags)
+            $term.Feed("`r`nsw1#"); Pump 100
+            [void]$note.Invoke($term, $null)
+            $term.Feed("show run (all)"); Pump 100
+            [void]$note.Invoke($term, $null)
+            Assert-True (-not $running.Invoke($term, $null)) 'a half-typed command looked like a running one'
+            $term.Feed(" | include x"); Pump 100
+            Assert-True (-not $running.Invoke($term, $null)) 'typing on after a bracket looked like a running command'
+            $term.Feed("`r`nSending 5, 100-byte ICMP Echos`r`n!!!"); Pump 100
+            Assert-True ($running.Invoke($term, $null)) 'output after a typed command looked like a prompt'
         }
         finally { $frm.Close(); $frm.Dispose() }
     }
@@ -1671,7 +1792,7 @@ try {
             $typed = ConvertFrom-PSTermQuickConnect -Text 'netops@192.0.2.11'
             $typed.credentialKey = 'profile:secret'
             $tabs = New-Object System.Collections.ArrayList
-            foreach ($p in @($typed, $saved)) { [void]$tabs.Add([pscustomobject]@{ Item = $strip.Add([string]$p.name, $null); Profile = $p }) }
+            foreach ($p in @($typed, $saved)) { [void]$tabs.Add([pscustomobject]@{ Item = $strip.Add([string]$p.name, $null); Profile = $p; Mark = '' }) }
             $fake = [pscustomobject]@{ Root = $state.Root; Store = $state.Store; TabStrip = $strip; Tabs = $tabs; PendingSidebarWidth = 0; Collapsed = @{}; Theme = $state.Theme; Tree = $state.Tree }
 
             $s = Import-PSTermSettings -Root $state.Root; $s.reopenSessions = $false; Save-PSTermSettings -Root $state.Root -Settings $s
@@ -1891,7 +2012,7 @@ try {
         }
         finally { $term.Dispose() }
     }
-    Test-Case 'tabs of a group stay together behind a chip, folding hides all but the tab in front, and choosing a hidden tab opens its group' {
+    Test-Case 'tabs of a group stay together behind a chip, collapsing hides all of them and moves the tab in front out, and choosing a hidden tab opens its group' {
         $strip = New-Object PSTerm.Render.TabStrip
         $strip.Width = 900
         $t = 1..6 | ForEach-Object { $strip.Add("t$_", $null) }
@@ -1913,10 +2034,8 @@ try {
         Assert-True ($strip.TabBounds(1).Width -gt 0 -and $strip.TabBounds(3).Width -gt 0) 'the tabs did not come back'
 
         $strip.SetCollapsed($group, $true)
-        Assert-True ($strip.TabBounds(2).Width -gt 0) 'the tab in front was folded away'
-        Assert-Equal 0 $strip.TabBounds(1).Width 'a tab behind the one in front stayed'
-        $strip.SelectedIndex = 0
-        Assert-Equal 0 $strip.TabBounds(2).Width 'the old tab stayed once another was chosen'
+        Assert-Equal 4 $strip.SelectedIndex 'the tab in front did not move out of the collapsed group'
+        foreach ($i in 1, 2, 3) { Assert-Equal 0 $strip.TabBounds($i).Width "tab $i stayed in sight" }
 
         # a group that loses its last tab is gone, and closing a tab keeps the rest together
         $strip.SetCollapsed($group, $false)
@@ -1946,6 +2065,71 @@ try {
         Assert-True ($null -eq $t[1].Group) 'a tab slipped into a folded group'
         $strip.Dispose()
     }
+    Test-Case 'a dragged tab moves inside its group without leaving it, joins and leaves by where it is held, and a group moves as one' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $strip.Width = 1200
+        $t = 1..5 | ForEach-Object { $strip.Add("t$_", $null) }
+        $row = { ($strip.Items | ForEach-Object { $_.Title }) -join ' ' }
+        $group = $strip.CreateGroup([PSTerm.Render.TabStripItem[]]@($t[1], $t[2]), 'g', [System.Drawing.Color]::Green)
+
+        # What a drop would do is planned from the point, and applied on release: nothing moves before that.
+        function Point-On($index, [double]$part) { $b = $strip.TabBounds($index); New-Object System.Drawing.Point(($b.Left + [int]($b.Width * $part)), 10) }
+        function Drop($item, $point) { $strip.ApplyDrop($item, $strip.PlanDrop($item, $point)) }
+
+        $strip.Width = 1200
+        $plan = $strip.PlanDrop($t[2], (Point-On 1 0.1))     # the second of the group to the front of it
+        Assert-Equal 'Move' ([string]$plan.Kind)
+        Assert-Equal 't1 t2 t3 t4 t5' (& $row) 'planning moved something'
+        Drop $t[2] (Point-On 1 0.1)
+        Assert-Equal 't1 t3 t2 t4 t5' (& $row)
+        Assert-Equal 2 @($strip.ItemsOf($group)).Count 'moving within the group took a tab out of it'
+        Assert-Equal 'Join' ([string]$strip.PlanDrop($t[4], (Point-On 2 0.5)).Kind) 'the middle of a grouped tab'
+        Drop $t[4] (Point-On 2 0.5)
+        Assert-True ([object]::ReferenceEquals($t[4].Group, $group)) 'a tab dropped on a tab of the group did not join'
+        Drop $t[4] (Point-On ($strip.IndexOf($t[3])) 0.9)     # beside a tab outside
+        Assert-True ($null -eq $t[4].Group) 'a tab dropped beside a tab outside did not leave'
+        Assert-Equal 'NewGroup' ([string]$strip.PlanDrop($t[4], (Point-On ($strip.IndexOf($t[0])) 0.5)).Kind) 'the middle of a lone tab'
+
+        $chip = $strip.ChipBounds($group)
+        Drop $t[0] (New-Object System.Drawing.Point(($chip.Left + [int]($chip.Width / 2)), 10))
+        Assert-True ([object]::ReferenceEquals($t[0].Group, $group)) 'a tab dropped on the name did not join'
+        $chip = $strip.ChipBounds($group)
+        Drop $t[0] (New-Object System.Drawing.Point(($chip.Left + 1), 10))     # its near edge
+        Assert-True ($null -eq $t[0].Group) 'a tab dropped before the name did not leave'
+        Assert-Equal 't1 t3 t2 t4 t5' (& $row)
+
+        $strip.DragGroupTo($group, $strip.TabBounds(4).Right - 2)
+        Assert-Equal 't1 t4 t5 t3 t2' (& $row) 'the group did not move to the end in one piece'
+        $strip.DragGroupTo($group, 1)
+        Assert-Equal 't3 t2 t1 t4 t5' (& $row) 'the group did not move to the front'
+        $strip.Dispose()
+    }
+    Test-Case 'a tab dropped on the middle of another makes a group of the two' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $strip.Width = 900
+        $a = $strip.Add('one', $null); $b = $strip.Add('two', $null); $c = $strip.Add('three', $null)
+        $at = $strip.TabBounds(0)
+        $strip.ApplyDrop($c, $strip.PlanDrop($c, (New-Object System.Drawing.Point(($at.Left + [int]($at.Width / 2)), 10))))
+        Assert-Equal 'one three two' (($strip.Items | ForEach-Object { $_.Title }) -join ' ')
+        Assert-True ($a.Group -and [object]::ReferenceEquals($a.Group, $c.Group) -and $null -eq $b.Group) 'no group of the two'
+        $strip.Dispose()
+    }
+    Test-Case 'a row that does not fit scrolls, and the first group name can be scrolled back into view' {
+        $strip = New-Object PSTerm.Render.TabStrip
+        $strip.Width = 420
+        $items = 1..8 | ForEach-Object { $strip.Add("tab $_", $null) }
+        $group = $strip.CreateGroup([PSTerm.Render.TabStripItem[]]@($items[0], $items[1]), 'first', [System.Drawing.Color]::Green)
+        Assert-True $strip.Overflowing 'not overflowing'
+        $strip.SelectedIndex = 7
+        Assert-True ($strip.ScrollOffset -gt 0) 'the last tab was not scrolled to'
+        $strip.SelectedIndex = 0
+        Assert-Equal 0 $strip.ScrollOffset 'the group name stays cut off with its first tab in front'
+        $strip.ScrollOffset = 100000
+        Assert-True ($strip.TabBounds(7).Right -le 420) 'the end cannot be reached'
+        $strip.ScrollOffset = 0
+        Assert-True ($strip.ChipBounds($group).Left -ge 0) 'the name cannot be reached'
+        $strip.Dispose()
+    }
     Test-Case 'tabs on screen together are gathered without breaking up a group' {
         $strip = New-Object PSTerm.Render.TabStrip
         $strip.Width = 900
@@ -1967,7 +2151,7 @@ try {
         foreach ($p in @($a, $b, $c)) { [void](Set-PSTermProfile -Store $state.Store -Profile $p) }
         try {
             $tabs = New-Object System.Collections.ArrayList
-            foreach ($p in @($a, $b, $c)) { [void]$tabs.Add([pscustomobject]@{ Item = $strip.Add([string]$p.name, $null); Profile = $p }) }
+            foreach ($p in @($a, $b, $c)) { [void]$tabs.Add([pscustomobject]@{ Item = $strip.Add([string]$p.name, $null); Profile = $p; Mark = '' }) }
             $group = New-PSTermTabGroup -State ([pscustomobject]@{ TabStrip = $strip }) -Items @($tabs[1].Item, $tabs[2].Item) -Title 'edge' -Colour ([System.Drawing.Color]::FromArgb(245, 164, 66))
             $strip.SetCollapsed($group, $true)
             $fake = [pscustomobject]@{ Root = $state.Root; Store = $state.Store; TabStrip = $strip; Tabs = $tabs; PendingSidebarWidth = 0; Collapsed = @{}; Theme = $state.Theme; Tree = $state.Tree }
@@ -2018,7 +2202,7 @@ try {
             $field.SetValue($null, [System.Windows.Forms.TreeNode[]]$nodes)
             $data = New-Object System.Windows.Forms.DataObject
             $data.SetData($nodes[0])
-            [System.Windows.Forms.DragEventArgs]$e = New-Object System.Windows.Forms.DragEventArgs($data, 0, $screen.X, $screen.Y, ([System.Windows.Forms.DragDropEffects]'Copy,Move'), [System.Windows.Forms.DragDropEffects]::Copy)
+            [System.Windows.Forms.DragEventArgs]$e = New-Object System.Windows.Forms.DragEventArgs($data.PSObject.BaseObject, 0, $screen.X, $screen.Y, ([System.Windows.Forms.DragDropEffects]'Copy,Move'), [System.Windows.Forms.DragDropEffects]::Copy)
             [void]$control.GetType().GetMethod($method, $flags).Invoke($control, [object[]]@(,$e))
             $field.SetValue($null, $null)
             $e
@@ -2186,7 +2370,7 @@ try {
 
     function Get-SideButton([string]$Text) {
         foreach ($c in $state.TreeHost.Parent.Controls) {
-            if ($c -is [System.Windows.Forms.TableLayoutPanel]) { foreach ($b in $c.Controls) { if ($b.Text -in @($Text, 'Unpin') -and ($Text -ne 'Pin' -or $b.Text -in @('Pin', 'Unpin')) -and $b.Text -ne 'New' -or $b.Text -eq $Text) { if ($b.Text -eq $Text -or ($Text -eq 'Pin' -and $b.Text -eq 'Unpin')) { return $b } } } }
+            if ($c -is [System.Windows.Forms.TableLayoutPanel]) { foreach ($b in $c.Controls) { if ($b.AccessibleName -eq $Text -or ($Text -eq 'Pin' -and $b.AccessibleName -eq 'Unpin')) { return $b } } }
         }
     }
 
@@ -2570,6 +2754,44 @@ try {
         Assert-Equal 2222 $saved.ssh.port
     }
 
+    Test-Case 'Ctrl+C sends Cisco''s stop key only for a Cisco device type, and a shell is none unless chosen' {
+        Reset-Store
+        $p = Add-TestProfile 'local-shell' ''
+        $p.type = 'Shell'; $p.shell.commandLine = 'cmd.exe'
+        [void](Set-PSTermProfile -Store $state.Store -Profile $p); Save-PSTermProfiles -Root $sandbox -Store $state.Store
+        $sends = {
+            param($profile)
+            $tab = New-PSTermSessionTab -State $state -Profile $profile
+            Pump 100
+            $on = $tab.Control.CtrlCAbort
+            Close-PSTermTab -State $state -Index 0 -Force
+            Pump 100
+            $on
+        }
+        Assert-True (-not (& $sends $p)) 'a local shell that names no device type got the key'
+        $cisco = 'Cisco IOS and IOS XE (Catalyst switches and routers)'
+        Use-Editor { [void](Invoke-PSTermEditProfile -State $state -Profile $p) } {
+            param($f)
+            $device = Find-Field $f 'Device type'
+            Assert-Equal 'Not a network device' ([string]$device.SelectedItem)
+            # It follows the type while it is the default, and the extra choice is a shell's alone.
+            $type = Find-Field $f 'Type'
+            $type.SelectedItem = 'SSH'
+            Assert-Equal $cisco ([string]$device.SelectedItem)
+            Assert-True (-not $device.Items.Contains('Not a network device')) 'offered for SSH'
+            $type.SelectedItem = 'Shell'
+            Assert-Equal 'Not a network device' ([string]$device.SelectedItem)
+            $device.SelectedItem = $cisco
+        }
+        $saved = Get-PSTermProfileById -Store (Import-PSTermProfiles -Root $sandbox) -Id $p.id
+        Assert-Equal 'cisco-ios' $saved.devicePreset 'Cisco chosen for a shell was not kept'
+        Assert-True (& $sends $saved) 'a shell set up as a Cisco device did not get the key'
+        $saved.devicePreset = 'vyos'
+        Assert-True (-not (& $sends $saved)) 'another kind of device got the key'
+        $saved.type = 'SSH'; $saved.devicePreset = ''
+        Assert-True (Test-PSTermCiscoProfile -Profile $saved) 'an SSH connection that names no type is Cisco IOS'
+    }
+
     Test-Case 'the editor says a folder''s logging reaches the connection, can leave it out, and saves the choice' {
         Add-TrustingFolder
         (Get-PSTermFolderRecord -Store $state.Store -Path 'Lab').defaults.logging.enabled = $true
@@ -2581,7 +2803,7 @@ try {
             while ($stack.Count) { $c = $stack.Pop(); if ($c -is [PSTerm.Render.TabStrip]) { $strip = $c }; if ($c -is [System.Windows.Forms.Label]) { $labels += $c }; foreach ($k in $c.Controls) { $stack.Push($k) } }
             $strip.SelectedIndex = 4   # Logging
             $on = Find-Field $f 'Log this session to a file'
-            $follow = Find-Field $f 'Use the folder''s log settings when logging is off here'
+            $follow = Find-Field $f 'Use folder''s log settings when logging is off here'
             $hint = @($labels | Where-Object { $_.Text -like "The folder 'Lab' has logging on*" })
             Assert-Equal 1 $hint.Count 'the page does not say the folder logs'
             Assert-True $hint[0].Visible
@@ -3637,7 +3859,7 @@ try {
             $dark = New-PSTermChromeTheme -Mode Dark
             Assert-Equal $dark.Border.ToArgb() (New-PSTermControlTheme -Theme $dark).ControlOutline.ToArgb() 'the dark outlines changed'
             Set-PSTermFormTheme -Control $box -Theme $dark
-            Assert-True ([PSTerm.Render.TextBoxOutlines]::LineOf($box)).IsEmpty 'a dark text box is painted over'
+            Assert-Equal $dark.Border.ToArgb() ([PSTerm.Render.TextBoxOutlines]::LineOf($box)).ToArgb() 'a dark text box is not outlined like a dark drop-down'
         }
         finally { $box.Dispose(); $env:PSTERM_HIGH_CONTRAST = $before }
     }
@@ -4143,6 +4365,8 @@ File transfer window" -ForegroundColor Yellow
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'AccessibilityTests.ps1')
 
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'FeatureUiTests.ps1')
+
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'QuickBarUiTests.ps1')
 
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'SnippetRunUiTests.ps1')
 

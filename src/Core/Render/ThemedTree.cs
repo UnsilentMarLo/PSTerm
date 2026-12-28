@@ -813,8 +813,10 @@ namespace PSTerm.Render
             else
             {
                 bool pinned = PinnedIds.Contains(TagOf(node).Substring(2));
-                // Filled pin when pinned (E840), outline otherwise (E718).
-                IconFont.Draw(g, pinned ? "" : "", pinned ? "*" : "o", r,
+                // A pinned connection shows a filled pin; under the pointer the button shows what a click
+                // does: a pin to pin it, a struck-through pin to take it off again.
+                string glyph = !pinned ? "\uE718" : over ? "\uE77A" : "\uE842";
+                IconFont.Draw(g, glyph, pinned ? (over ? "x" : "*") : "o", r,
                     pinned && !high ? _theme.Accent : ink, r.Height * 0.6f);
             }
         }
@@ -966,6 +968,11 @@ namespace PSTerm.Render
                 if (ButtonFor(node) != null && ButtonVisible(node) && ButtonRect(node).Contains(e.Location))
                 {
                     SelectedNode = node;
+                    // What the button does has changed with the click: forget the tip, so the next move says the new one.
+                    _tips.Hide(this);
+                    _shownTip = null;
+                    _hotNode = null;
+                    _hotButton = null;
                     EventHandler<TreeButtonEventArgs> h = NodeButtonClicked;
                     if (h != null) h(this, new TreeButtonEventArgs(node, ButtonFor(node)));
                     return;

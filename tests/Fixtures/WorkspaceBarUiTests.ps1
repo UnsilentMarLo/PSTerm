@@ -116,13 +116,13 @@ Test-Case 'buttons that do not fit are behind More, none is cut off, and the men
 
         $menu = New-PSTermSnippetBarMenu -State $state -Id 'm2'
         $texts = @($menu.Items | ForEach-Object { $_.Text })
-        foreach ($want in 'Edit the snippet...', 'Unpin from the bar', 'Move left', 'Move right', 'Hide the snippet buttons') { Assert-True ($texts -contains $want) "no '$want'" }
+        foreach ($want in 'Edit snippet...', 'Unpin from bar', 'Move left', 'Move right', 'Hide snippet buttons') { Assert-True ($texts -contains $want) "no '$want'" }
         @($menu.Items | Where-Object { $_.Text -eq 'Move left' })[0].PerformClick()
         Assert-Equal 'm2' $state.SnippetBar.Items[0].Key
         $menu.Dispose()
         $menu = New-PSTermSnippetBarMenu -State $state -Id 'm2'
         Assert-True (-not @($menu.Items | Where-Object { $_.Text -eq 'Move left' })[0].Enabled) 'the first button can move left'
-        @($menu.Items | Where-Object { $_.Text -eq 'Unpin from the bar' })[0].PerformClick()
+        @($menu.Items | Where-Object { $_.Text -eq 'Unpin from bar' })[0].PerformClick()
         Assert-Equal 'm1' $state.SnippetBar.Items[0].Key
         Assert-Equal 29 $state.SnippetBar.Items.Count
         $menu.Dispose()
@@ -136,7 +136,7 @@ Test-Case 'buttons that do not fit are behind More, none is cut off, and the men
     }
 }
 
-Test-Case 'a workspace opens its sessions, tab group and split layout again, beside what is open' {
+Test-Case 'a workspace is switched to and back; what is open stays running out of sight, and opens again as saved' {
     Reset-Store
     Close-AllTestTabs
     Remove-Item -LiteralPath (Get-PSTermWorkspacePath -Root $sandbox) -Force -ErrorAction SilentlyContinue
@@ -162,10 +162,27 @@ Test-Case 'a workspace opens its sessions, tab group and split layout again, bes
         Assert-Equal $active ([string](Get-PSTermActiveTab -State $state).Profile.name)
         Assert-Equal 'Pair' (@($state.TabStrip.Groups | ForEach-Object { $_.Title }) -join ',')
 
-        # A connection that was deleted is left out and named; nothing open is closed.
+        # Back to the standard tabs: the workspace's sessions stay, out of the tab row, and come back as left.
+        Open-PSTermWorkspace -State $state -Id ''
+        Pump 200
+        Assert-Equal 0 $state.TabStrip.Count 'the workspace tabs are still in the row'
+        Assert-Equal 3 $state.Tabs.Count 'switching closed a session'
+        Assert-Equal 'p' $state.PaneHost.LayoutSpec 'the standard layout was not restored'
+        [void](New-PSTermSessionTab -State $state -Profile (Add-ShellProfile 'ws-std'))
+        Open-PSTermWorkspace -State $state -Id $saved[0].id
+        Pump 200
+        Assert-Equal 3 $state.TabStrip.Count 'switching again opened the sessions twice'
+        Assert-Equal 4 $state.Tabs.Count
+        Assert-Equal $panes (Get-PaneNames) 'the panes show other sessions'
+        Assert-Equal 'ws-std' (@(Get-PSTermWorkspaceItems -State $state -Id '' | ForEach-Object { $_.Title }) -join ',')
+
+        # A connection that was deleted is left out and named, when the workspace is opened anew.
+        [void](Invoke-WithDialog -Answer 'Yes' { Close-PSTermWorkspaceSessions -State $state -Id $saved[0].id })
+        Assert-Equal 1 $state.Tabs.Count
+        Assert-Equal 1 $state.TabStrip.Count 'not back at the standard tabs'
         $state.Store.profiles = @($state.Store.profiles | Where-Object { $_.name -ne 'ws-b' })
         $said = Invoke-WithDialog -Answer 'OK' { Open-PSTermWorkspace -State $state -Id $saved[0].id }
-        Assert-Equal 5 $state.Tabs.Count
+        Assert-Equal 3 $state.Tabs.Count
         Assert-True (($said.Texts -join ' ') -match 'no longer in the connection list: ws-b') ($said.Texts -join ' ')
 
         $menu = New-PSTermMenu -Theme $state.Theme
@@ -174,12 +191,17 @@ Test-Case 'a workspace opens its sessions, tab group and split layout again, bes
         foreach ($want in 'Test bench', 'Save as a workspace...', 'Save over', 'Rename', 'Delete') { Assert-True ($entries -contains $want) "no '$want' in $($entries -join ', ')" }
         $menu.Dispose()
         $commands = @(Get-PSTermWorkspaceCommands -State $state | ForEach-Object { $_.Title })
-        Assert-True ($commands -contains 'Open workspace: Test bench') ($commands -join ', ')
+        Assert-True ($commands -contains 'Switch to workspace: Test bench') ($commands -join ', ')
 
         [void](Invoke-WithDialog -Answer 'No' { Invoke-PSTermRemoveWorkspace -State $state -Id $saved[0].id })
         Assert-Equal 1 @(Import-PSTermWorkspaces -Root $sandbox).Count 'deleted without a yes'
         [void](Invoke-WithDialog -Answer 'Yes' { Invoke-PSTermRemoveWorkspace -State $state -Id $saved[0].id })
         Assert-Equal 0 @(Import-PSTermWorkspaces -Root $sandbox).Count
+        Assert-Equal '' (Get-PSTermWorkspaceId -State $state)
+        Assert-Equal 3 $state.TabStrip.Count 'the sessions of a deleted workspace are not in the standard tabs'
     }
-    finally { Close-AllTestTabs }
+    finally {
+        Open-PSTermWorkspace -State $state -Id ''
+        Close-AllTestTabs
+    }
 }

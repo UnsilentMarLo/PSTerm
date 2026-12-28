@@ -95,7 +95,9 @@ function New-PSTermSessionTab {
     $look = Get-PSTermTerminalLook -Store $State.Store -Profile $Profile -Settings (Import-PSTermSettings -Root $State.Root)
     $terminal.Palette = Get-PSTermLookPalette -Look $look
     $terminal.KeyMap = New-PSTermKeyEncoder -Profile $Profile
-    $terminal.CtrlCAbort = $(if ($Profile.terminal.PSObject.Properties['ctrlCAbort']) { [bool]$Profile.terminal.ctrlCAbort } else { $true })
+    # Ctrl+Shift+6 goes along with Ctrl+C only where the device type is Cisco's: anything else prints it as ^^.
+    $wanted = $(if ($Profile.terminal.PSObject.Properties['ctrlCAbort']) { [bool]$Profile.terminal.ctrlCAbort } else { $true })
+    $terminal.CtrlCAbort = $wanted -and (Test-PSTermCiscoProfile -Profile $Profile)
     $terminal.SetFont((New-PSTermMonospaceFont -Family ([string]$Profile.terminal.fontFamily) -Size ([float]$Profile.terminal.fontSize)))
     Set-PSTermTerminalHighlights -State $State -Terminal $terminal -On $look.Highlight -Driver ([string]$Profile.devicePreset)
     $terminal.FixedColumns = [int]$look.Columns
@@ -108,8 +110,8 @@ function New-PSTermSessionTab {
     $State.PaneHost.ShowNew($terminal, $item)
     $item.Tooltip = Get-PSTermProfileTarget -Profile $Profile
     $item.State = [PSTerm.Render.TabState]::Connecting
-    if ($Profile.mark -and $script:PSTermMarkColours.Contains([string]$Profile.mark)) {
-        $item.Mark = $script:PSTermMarkColours[[string]$Profile.mark]
+    if ($Profile.mark) {
+        $item.Mark = Get-PSTermMarkColour -Name ([string]$Profile.mark)
     }
 
     # The control must be realised before its grid size is meaningful, so the
@@ -147,6 +149,8 @@ function New-PSTermSessionTab {
         AutoPort    = $false
         # A line speed chosen on the tab; 0 takes the connection's.
         BaudRate    = $BaudRate
+        # The colour of this tab, by name or '#RRGGBB': the connection's when opened, or what was chosen on the tab.
+        Mark        = [string]$Profile.mark
         # "Tell me when it goes quiet / prints ...": what is waited for, or nothing.
         Watch       = $null
         WaitingForPort = $false
@@ -321,7 +325,7 @@ function Start-PSTermConnection {
     if (-not $user) {
         $answer = Show-PSTermInputDialog -State $State -Title 'SSH user name' `
             -Prompt "Which user should PSTerm log in to $($profile.ssh.host) as?" `
-            -CheckboxText 'Remember this user name for the connection' `
+            -CheckboxText 'Remember user name for this connection' `
             -Tip 'PSTerm does not guess your Windows user name, because that is rarely the account on a switch or router.'
         if (-not $answer -or -not $answer.Value.Trim()) {
             Stop-PSTermConnectionAttempt -State $State -Tab $Tab -Message 'Not connected: no user name was given.'

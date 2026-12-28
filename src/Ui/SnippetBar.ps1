@@ -127,11 +127,11 @@ function Switch-PSTermSnippetBar {
 }
 
 function Add-PSTermSnippetBarMenuItem {
-    <# "Show the snippet buttons" or "Hide the snippet buttons", for a menu. #>
+    <# "Show snippet buttons" or "Hide snippet buttons", for a menu. #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Menu)
 
     $visible = [bool](Import-PSTermSettings -Root $State.Root).snippetBarVisible
-    $item = $Menu.Items.Add($(if ($visible) { 'Hide the snippet buttons' } else { 'Show the snippet buttons' }))
+    $item = $Menu.Items.Add($(if ($visible) { 'Hide snippet buttons' } else { 'Show snippet buttons' }))
     $item.ToolTipText = 'A bar under the terminals with a button for each pinned snippet.'
     $item.Add_Click({ Switch-PSTermSnippetBar -State $State }.GetNewClosure())
 }
@@ -146,9 +146,9 @@ function New-PSTermSnippetBarMenu {
     for ($i = 0; $i -lt $data.Pinned.Count; $i++) { if ([string]$data.Pinned[$i].id -eq $Id) { $at = $i } }
 
     if ($at -ge 0) {
-        $edit = $menu.Items.Add('Edit the snippet...')
+        $edit = $menu.Items.Add('Edit snippet...')
         $edit.Add_Click({ Show-PSTermSnippetManager -State $State -SelectId $Id }.GetNewClosure())
-        $unpin = $menu.Items.Add('Unpin from the bar')
+        $unpin = $menu.Items.Add('Unpin from bar')
         $unpin.ToolTipText = 'Take the button away. The snippet itself stays.'
         $unpin.Add_Click({ Set-PSTermSnippetBarSettings -State $State -Id $Id -Action Unpin }.GetNewClosure())
         $left = $menu.Items.Add('Move left')
@@ -175,7 +175,7 @@ function New-PSTermSnippetBarMenu {
     $manage = $menu.Items.Add('Manage snippets')
     $manage.Add_Click({ Show-PSTermSnippetManager -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
-    $hide = $menu.Items.Add('Hide the snippet buttons')
+    $hide = $menu.Items.Add('Hide snippet buttons')
     $hide.ToolTipText = 'Show them again from the menu or the Snippets button.'
     $hide.Add_Click({ Set-PSTermSnippetBarSettings -State $State -Visible $false }.GetNewClosure())
     $menu

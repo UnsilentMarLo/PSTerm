@@ -62,6 +62,9 @@ namespace PSTerm.Render
         /// <summary>The colour of the line while dragging.</summary>
         public Color DragColor = Color.FromArgb(96, 176, 255);
 
+        /// <summary>The splitter was let go at a new place (not raised when a resize moves it).</summary>
+        public event EventHandler Dragged;
+
         public ThemedSplitContainer()
         {
             // Keeps the system's drag away; the mouse is handled below.
@@ -92,7 +95,10 @@ namespace PSTerm.Render
             int distance = _target;
             _target = -1;
             if (_line != null) _line.Hide();
-            if (apply && distance != SplitterDistance) SplitterDistance = distance;
+            if (!apply || distance == SplitterDistance) return;
+            SplitterDistance = distance;
+            EventHandler handler = Dragged;
+            if (handler != null) handler(this, EventArgs.Empty);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)

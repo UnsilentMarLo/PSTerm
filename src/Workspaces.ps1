@@ -96,7 +96,7 @@ function ConvertTo-PSTermWorkspaceSession {
         }
         $kept.profileJson = ConvertTo-Json -InputObject $profile -Depth 10 -Compress
     }
-    foreach ($field in 'group', 'groupColour', 'groupCollapsed', 'groupKey') {
+    foreach ($field in 'mark', 'group', 'groupColour', 'groupCollapsed', 'groupKey') {
         if ($Entry.PSObject.Properties[$field]) { $kept[$field] = $Entry.$field }
     }
     [pscustomobject]$kept
