@@ -73,11 +73,10 @@ if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
     exit 1
 }
 
-# Where the time of this start goes (see Write-PSTermStartLog). The first figure is what passed before this line:
-# starting PowerShell and reading this file.
-$startMarks = New-Object System.Collections.ArrayList
+# For the start note (Start-PSTermStartLog): what passed before this line, starting PowerShell and reading this file.
 $startClock = [System.Diagnostics.Stopwatch]::StartNew()
-try { [void]$startMarks.AddRange(@('PowerShell', ([datetime]::Now - [System.Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds)) } catch { }
+$beforeScript = 0.0
+try { $beforeScript = ([datetime]::Now - [System.Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds } catch { }
 
 # -----------------------------------------------------------------------------
 # Locate the install folder
@@ -159,19 +158,85 @@ Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::SetUnhandledExceptionMode(
     [System.Windows.Forms.UnhandledExceptionMode]::CatchException)
 
-# The core is loaded next because DPI awareness also has to be declared before
-# the first window and the call lives in the core. Loading an assembly creates
-# no windows, so this ordering is safe.
-. (Join-Path $Root 'src\Bootstrap.ps1')
+# DPI awareness has to be declared before the first window, and the loading screen is a window that comes before
+# the core is loaded. So the few calls are declared here. Where that fails there is no loading screen, and the core
+# declares the awareness further down, as it did before there was one.
+$script:DpiAwareness = ''
+$nativeCalls = $false
+if (-not $NoWindow) {
+    try {
+        Add-Type -Namespace PSTermNative -Name Win32 -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool SetProcessDpiAwarenessContext(System.IntPtr value);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern System.IntPtr GetConsoleWindow();
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern int GetConsoleProcessList(int[] processList, int count);
+'@ -ErrorAction Stop
+        $nativeCalls = $true
+        # -4: per monitor, version 2.
+        if ([PSTermNative.Win32]::SetProcessDpiAwarenessContext([IntPtr](-4))) { $script:DpiAwareness = 'per-monitor-v2' }
+    }
+    catch { }
+}
+
+# PowerShell reads a script a few KB at a time, and from a file share every piece is a trip of its own: PSTerm's
+# program files are read in one go instead. Only where unsigned scripts may run at all: under a stricter execution
+# policy they are loaded as files, so that the policy is applied to each of them.
+$oneRead = $false
+try {
+    # From PowerShell's own folder: Windows PowerShell started from a PowerShell 7 window inherits its module path,
+    # and then cannot load this module by itself.
+    Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+    $oneRead = (Get-ExecutionPolicy) -in 'Bypass', 'Unrestricted'
+}
+catch { }    # not known what the policy is: the files are loaded as files
+# Where the program files are, for code that is loaded without a file name (see below).
+$global:PSTermSourceRoot = Join-Path $Root 'src'
+# Each time Windows PowerShell compiles a block of a script that has a file name - every function and handler, the
+# first time it runs - it asks whether that file is still there. From a share that is a trip for each, hundreds in a
+# start and more with every menu opened. Code without a file name is not asked about (antivirus scans its text
+# instead), so from a share the two files that hold nearly all of it are loaded that way.
+$onShare = $env:PSTERM_AS_SHARE -eq '1' -or $Root.StartsWith('\\')
+if (-not $onShare) {
+    try { $onShare = (New-Object System.IO.DriveInfo ([System.IO.Path]::GetPathRoot($Root))).DriveType -eq [System.IO.DriveType]::Network } catch { }
+}
+function Get-PSTermProgramScript {
+    param([Parameter(Mandatory)][string]$Name, [switch]$Nameless)
+    $path = Join-Path $Root $Name
+    if (-not $oneRead) { return $path }
+    $text = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($path)).TrimStart([char]0xFEFF)
+    if ($Nameless -and $onShare) { return [scriptblock]::Create($text) }
+    $tokens = $null; $errors = $null
+    # With the file's name, so that $PSScriptRoot and error messages are what they are for the file itself.
+    [System.Management.Automation.Language.Parser]::ParseInput($text, $path, [ref]$tokens, [ref]$errors).GetScriptBlock()
+}
+
+. (Get-PSTermProgramScript 'src\Bootstrap.ps1' -Nameless)
+
+# Only for a start of the window: -NoWindow runs (the check after an update, the tests) are not starts to look into.
+if (-not $NoWindow) {
+    Start-PSTermStartLog -Before ($beforeScript + $startClock.Elapsed.TotalSeconds)
+    Write-PSTermStartNote "PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition)), Windows $([Environment]::OSVersion.Version), files read in one go: $oneRead"
+    Write-PSTermStartNote "folder: $Root ($(if (Test-PSTermNetworkPath -Path $Root) { 'on a share' } else { 'on this PC' }))"
+    if ($script:DpiAwareness) {
+        Show-PSTermSplash -Status 'Loading...'
+        Write-PSTermStartNote 'loading screen requested'
+    }
+}
 
 try {
     Initialize-PSTermCore -Root $Root -Force:$Rebuild
     # Without this Windows renders at 96 DPI and stretches the bitmap, which is
     # what makes text look soft on a scaled display.
-    $script:DpiAwareness = [PSTerm.Render.NativeTheme]::EnableDpiAwareness()
-    [void]$startMarks.AddRange(@('core', $startClock.Elapsed.TotalSeconds)); $startClock.Restart()
+    if (-not $script:DpiAwareness) { $script:DpiAwareness = [PSTerm.Render.NativeTheme]::EnableDpiAwareness() }
+    Write-PSTermStartNote "core ready, DPI awareness $script:DpiAwareness"
 }
 catch {
+    Write-PSTermStartNote "FAILED at the core: $($_.Exception.Message)"
+    Close-PSTermSplash
     $message = "PSTerm could not start:`n`n$($_.Exception.Message)"
     try {
         [void][System.Windows.Forms.MessageBox]::Show($message, 'PSTerm',
@@ -182,52 +247,76 @@ catch {
     exit 1
 }
 
-. (Join-Path $Root 'src\Settings.ps1')
-. (Join-Path $Root 'src\Secrets.ps1')
-. (Join-Path $Root 'src\Profiles.ps1')
-. (Join-Path $Root 'src\Store.ps1')
-. (Join-Path $Root 'src\Importers.ps1')
-. (Join-Path $Root 'src\CloudLmc.ps1')
-. (Join-Path $Root 'src\Connect.ps1')
-. (Join-Path $Root 'src\Device.ps1')
-. (Join-Path $Root 'src\DeviceParsers.ps1')
-. (Join-Path $Root 'src\DeviceParsersNet.ps1')
-. (Join-Path $Root 'src\TextFsm.ps1')
-. (Join-Path $Root 'src\SshNegotiation.ps1')
-. (Join-Path $Root 'src\HostKeyChange.ps1')
-. (Join-Path $Root 'src\Version.ps1')
-. (Join-Path $Root 'src\Update.ps1')
-. (Join-Path $Root 'src\Shortcuts.ps1')
-. (Join-Path $Root 'src\Compliance.ps1')
-. (Join-Path $Root 'src\Topology.ps1')
-. (Join-Path $Root 'src\Highlights.ps1')
-. (Join-Path $Root 'src\PasteGuard.ps1')
-. (Join-Path $Root 'src\Snippets.ps1')
-. (Join-Path $Root 'src\Workspaces.ps1')
-. (Join-Path $Root 'src\SnippetScript.ps1')
-. (Join-Path $Root 'src\Reconnect.ps1')
-. (Join-Path $Root 'src\Broadcast.ps1')
-. (Join-Path $Root 'src\Plugins.ps1')
-. (Join-Path $Root 'src\Rollout.ps1')
-. (Join-Path $Root 'src\RolloutRun.ps1')
-. (Join-Path $Root 'src\Ui\Theme.ps1')
-. (Join-Path $Root 'src\Ui\Dialogs.ps1')
-. (Join-Path $Root 'src\Ui\Tools.ps1')
-. (Join-Path $Root 'src\Ui\CloudUi.ps1')
-. (Join-Path $Root 'src\Ui\UpdateUi.ps1')
-. (Join-Path $Root 'src\Ui\PluginDialog.ps1')
-. (Join-Path $Root 'src\Ui\RolloutDialog.ps1')
-. (Join-Path $Root 'src\Ui\TransferUi.ps1')
-. (Join-Path $Root 'src\Ui\TftpUi.ps1')
-. (Join-Path $Root 'src\Ui\SnippetRun.ps1')
-. (Join-Path $Root 'src\Ui\SnippetBar.ps1')
-. (Join-Path $Root 'src\Ui\Workspaces.ps1')
-. (Join-Path $Root 'src\Ui\SessionTree.ps1')
-. (Join-Path $Root 'src\Ui\PortsAndNames.ps1')
-. (Join-Path $Root 'src\Ui\Connections.ps1')
-. (Join-Path $Root 'src\Ui\Tabs.ps1')
-. (Join-Path $Root 'src\Ui\MainWindow.ps1')
-[void]$startMarks.AddRange(@('program files', $startClock.Elapsed.TotalSeconds)); $startClock.Restart()
+# A release also carries these files joined into one (see build\New-PSTermProgramFile.ps1): opening one file instead
+# of fifty is what makes a start from a slow file share bearable. It steps aside when a file beside it is not the one
+# it was made from, and a git checkout has none.
+Set-PSTermSplash -Status 'Loading program files...'
+$script:PSTermProgramLoaded = $false
+$script:PSTermProgramStale = ''
+$programFile = Join-Path $Root 'src\program.ps1'
+try {    # for the note: whatever stops the files below from loading is said there, and then thrown on
+if ([System.IO.File]::Exists($programFile)) {
+    try { . (Get-PSTermProgramScript 'src\program.ps1' -Nameless) }
+    catch {
+        Write-Verbose "The joined program file could not be loaded: $($_.Exception.Message)"
+        Write-PSTermStartNote "program files: src\program.ps1 could not be loaded: $($_.Exception.Message)"
+    }
+    if ($script:PSTermProgramStale) { Write-PSTermStartNote "program files: src\program.ps1 not used, src\$script:PSTermProgramStale is not the file it was made from" }
+}
+if (-not $script:PSTermProgramLoaded) {
+    . (Get-PSTermProgramScript 'src\Settings.ps1')
+    . (Get-PSTermProgramScript 'src\Secrets.ps1')
+    . (Get-PSTermProgramScript 'src\Profiles.ps1')
+    . (Get-PSTermProgramScript 'src\Store.ps1')
+    . (Get-PSTermProgramScript 'src\Importers.ps1')
+    . (Get-PSTermProgramScript 'src\CloudLmc.ps1')
+    . (Get-PSTermProgramScript 'src\Connect.ps1')
+    . (Get-PSTermProgramScript 'src\Device.ps1')
+    . (Get-PSTermProgramScript 'src\DeviceParsers.ps1')
+    . (Get-PSTermProgramScript 'src\DeviceParsersNet.ps1')
+    . (Get-PSTermProgramScript 'src\TextFsm.ps1')
+    . (Get-PSTermProgramScript 'src\SshNegotiation.ps1')
+    . (Get-PSTermProgramScript 'src\HostKeyChange.ps1')
+    . (Get-PSTermProgramScript 'src\Version.ps1')
+    . (Get-PSTermProgramScript 'src\Update.ps1')
+    . (Get-PSTermProgramScript 'src\Shortcuts.ps1')
+    . (Get-PSTermProgramScript 'src\Compliance.ps1')
+    . (Get-PSTermProgramScript 'src\Topology.ps1')
+    . (Get-PSTermProgramScript 'src\Highlights.ps1')
+    . (Get-PSTermProgramScript 'src\PasteGuard.ps1')
+    . (Get-PSTermProgramScript 'src\Snippets.ps1')
+    . (Get-PSTermProgramScript 'src\Workspaces.ps1')
+    . (Get-PSTermProgramScript 'src\SnippetScript.ps1')
+    . (Get-PSTermProgramScript 'src\Reconnect.ps1')
+    . (Get-PSTermProgramScript 'src\Broadcast.ps1')
+    . (Get-PSTermProgramScript 'src\Plugins.ps1')
+    . (Get-PSTermProgramScript 'src\Rollout.ps1')
+    . (Get-PSTermProgramScript 'src\RolloutRun.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\Theme.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\Dialogs.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\Tools.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\CloudUi.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\UpdateUi.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\PluginDialog.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\RolloutDialog.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\TransferUi.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\TftpUi.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\SnippetRun.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\SnippetBar.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\Workspaces.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\SessionTree.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\PortsAndNames.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\Connections.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\Tabs.ps1')
+    . (Get-PSTermProgramScript 'src\Ui\MainWindow.ps1')
+}
+}
+catch {
+    Write-PSTermStartNote "FAILED while loading the program files: $($_.Exception.Message)"
+    Close-PSTermSplash
+    throw
+}
+Write-PSTermStartNote "PSTerm $(Get-PSTermVersion): program files loaded $(if ($script:PSTermProgramLoaded) { 'from src\program.ps1' } else { 'one by one' })"
 
 # What an update leaves behind: the single template files of older versions.
 [void](Remove-PSTermLooseTemplates -Root $Root)
@@ -243,6 +332,7 @@ if ($NoWindow) {
     Write-Host "Install folder  : $Root"
     Write-Host "PowerShell      : $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
     Write-Host "Native core     : loaded"
+    Write-Host "Program files   : $(if ($script:PSTermProgramLoaded) { 'from one file' } else { 'one by one' })"
     Write-Host "DPI awareness   : $script:DpiAwareness" `
         -ForegroundColor $(if ($script:DpiAwareness -eq 'none') { 'Yellow' } else { 'Green' })
 
@@ -270,8 +360,12 @@ if ($NoWindow) {
 
 # A profile folder on a drive or share that is not there: starting anyway would show an empty list and
 # begin a new one in its place.
+Set-PSTermSplash -Status 'Reading connections and settings...'
 $profileFolder = Get-PSTermProfileFolder -Root $Root
+Write-PSTermStartNote "profile folder: $profileFolder"
 if ($profileFolder -ne (Join-Path $Root 'Profiles') -and -not (Test-Path -LiteralPath $profileFolder)) {
+    Write-PSTermStartNote 'the profile folder cannot be reached: asking'
+    Close-PSTermSplash
     $answer = Show-PSTermMessage -Theme (New-PSTermChromeTheme -Mode Dark) -Title 'PSTerm' -Level Warning -Buttons YesNo -Message (
         "The profile folder cannot be reached:`r`n$profileFolder`r`n`r`nUse the Profiles folder beside PSTerm instead? Nothing in the folder above is changed.`r`n`r`nNo: close PSTerm, connect the drive and start it again.")
     if ($answer -ne 'Yes') { exit 1 }
@@ -280,15 +374,33 @@ if ($profileFolder -ne (Join-Path $Root 'Profiles') -and -not (Test-Path -Litera
 
 try { $form = New-PSTermMainWindow -Root $Root }
 catch {
+    Write-PSTermStartNote "FAILED while making the window: $($_.Exception.Message) $($_.ScriptStackTrace)"
+    Close-PSTermSplash
     # A connection list another program holds, say. Starting with an empty one would begin a new list in its place.
     [void](Show-PSTermMessage -Theme (New-PSTermChromeTheme -Mode Dark) -Title 'PSTerm' -Level Warning -Message "PSTerm could not start:`r`n`r`n$($_.Exception.Message)")
     exit 1
 }
 
-[void]$startMarks.AddRange(@('window', $startClock.Elapsed.TotalSeconds)); $startClock.Restart()
-# The next handler runs once the window is on screen with its list filled.
+Write-PSTermStartNote "window made: $(@($form.Tag.Store.profiles).Count) connections, $($form.Tag.Theme.Mode.ToLowerInvariant()) theme"
+# PSTerm.lnk beside this script starts PSTerm by double-click, also where cmd is disabled; and the daily look for
+# a newer version. Both before the window is shown: from a share they take seconds, and a window that is on screen
+# but does not answer is worse than one that comes a little later.
+Set-PSTermSplash -Status 'Checking the shortcut and for updates...'
+Update-PSTermFolderShortcut -Root $Root
+Write-PSTermStartNote 'shortcut in the folder looked at'
+# No look for an update is worth not starting over.
+try { Start-PSTermUpdateCheck -State $form.Tag } catch { Write-PSTermStartNote "update check: $($_.Exception.Message)" }
+Write-PSTermStartNote 'update check started'
+
+Set-PSTermSplash -Status 'Opening the window...'
+# The next handler runs once the window is on screen with its list filled. The window is brought to the front
+# before the loading screen goes, while this process still has it.
 $form.Add_Shown({
-    [void]$startMarks.AddRange(@('list', $startClock.Elapsed.TotalSeconds)); $startClock.Restart()
+    Write-PSTermStartNote 'window on screen, list filled'
+    $form.Activate()
+    Close-PSTermSplash
+    $form.Activate()
+    Save-PSTermSplashColors -Theme $form.Tag.Theme
 }.GetNewClosure())
 
 # An error in one handler should cost that action, not the window and every open
@@ -345,17 +457,8 @@ if ($Connect) {
 # Hide the console window when launched from one. PSTerm.cmd starts PowerShell
 # without a window, but running the script directly from a prompt would otherwise
 # leave an empty console behind the UI.
-if (-not $env:PSTERM_KEEP_CONSOLE) {
+if (-not $env:PSTERM_KEEP_CONSOLE -and $nativeCalls) {
     try {
-        Add-Type -Namespace PSTermNative -Name Win32 -MemberDefinition @'
-[System.Runtime.InteropServices.DllImport("kernel32.dll")]
-public static extern System.IntPtr GetConsoleWindow();
-[System.Runtime.InteropServices.DllImport("user32.dll")]
-public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);
-[System.Runtime.InteropServices.DllImport("kernel32.dll")]
-public static extern int GetConsoleProcessList(int[] processList, int count);
-'@ -ErrorAction Stop
-
         $handle = [PSTermNative.Win32]::GetConsoleWindow()
         if ($handle -ne [IntPtr]::Zero) {
             # Only hide a console PSTerm owns. Hiding a shared one would take the
@@ -370,19 +473,15 @@ public static extern int GetConsoleProcessList(int[] processList, int count);
     }
 }
 
-# PSTerm.lnk beside this script starts PSTerm by double-click, also where cmd is disabled; and the daily look
-# for a newer version. Both after the window is up, so neither delays it.
 $form.Add_Shown({
-    [void]$startMarks.AddRange(@('unlock and reopen', $startClock.Elapsed.TotalSeconds)); $startClock.Restart()
-    Update-PSTermFolderShortcut -Root $Root
-    Start-PSTermUpdateCheck -State $form.Tag
-    [void]$startMarks.AddRange(@('shortcut', $startClock.Elapsed.TotalSeconds))
-    Write-PSTermStartLog -Marks $startMarks.ToArray() -Root $Root
+    Write-PSTermStartNote 'start finished'
     # The first start for this Windows user: offer shortcuts, since a .ps1 cannot be started by double-click.
     if (Test-PSTermShortcutOffer -Root $Root) { Show-PSTermShortcutDialog -State $form.Tag -FirstStart }
 }.GetNewClosure())
 
 [System.Windows.Forms.Application]::Run($form)
+# The theme may have been changed since the start.
+Save-PSTermSplashColors -Theme $form.Tag.Theme
 
 if ($form.Tag.RestartRequested) {
     # After an update: the new files, in a new process.

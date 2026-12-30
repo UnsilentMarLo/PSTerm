@@ -16,3 +16,12 @@ function Get-PSTermVersion {
     $text = ([System.IO.File]::ReadAllText($file)).Trim()
     if ($text -match '^\d+\.\d+\.\d+$') { $text } else { '' }
 }
+
+function Get-PSTermSourceFolder {
+    <# The src folder. Asked for here, in a file that lies in it: the window's files lie one folder further down
+       when loaded one by one, and not when loaded from the joined file. Code loaded without a file name (from a
+       share, and in the worker threads) has no folder of its own and is told it in $global:PSTermSourceRoot. #>
+    if ($PSScriptRoot) { return $PSScriptRoot }
+    $v = Get-Variable -Name PSTermSourceRoot -Scope Global -ErrorAction SilentlyContinue
+    if ($v) { [string]$v.Value } else { '' }
+}

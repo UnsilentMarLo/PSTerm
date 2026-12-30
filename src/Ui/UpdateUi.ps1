@@ -3,8 +3,33 @@
 
 Set-StrictMode -Version Latest
 
+function Get-PSTermInstalledAhead {
+    <#
+    .SYNOPSIS
+        The version in PSTerm's folder when it is newer than the one this window runs - installed by another
+        window, or by another PC that shares the folder - else ''.
+    #>
+    param([Parameter(Mandatory)]$State)
+    $installed = Get-PSTermVersion
+    if (Test-PSTermNewerVersion -Current ([string]$State.LoadedVersion) -Candidate $installed) { $installed } else { '' }
+}
+
+function Update-PSTermRestartNotice {
+    <# Turn a shown Update button into Restart once the update is in the folder. Reads nothing without the button. #>
+    param([Parameter(Mandatory)]$State)
+    $button = $State.UpdateButton
+    if (-not $button -or $button.Text -notlike 'Update *') { return }
+    if ($button.Parent.ColumnStyles[$button.Parent.GetColumn($button)].Width -le 0) { return }
+    $ahead = Get-PSTermInstalledAhead -State $State
+    if ($ahead) { Show-PSTermUpdateNotice -State $State -Version $ahead }
+}
+
 function Show-PSTermUpdateNotice {
-    <# Show (or, with no version, take away) the Update button beside Menu. #>
+    <#
+    .SYNOPSIS
+        Show (or, with no version, take away) the Update button beside Menu. It reads Restart when that version
+        is in PSTerm's folder already.
+    #>
     param([Parameter(Mandatory)]$State, [AllowEmptyString()][string]$Version = '')
 
     $button = $State.UpdateButton
@@ -12,7 +37,12 @@ function Show-PSTermUpdateNotice {
     $layout = $button.Parent
     $column = $layout.GetColumn($button)
     if ($Version) {
-        $button.Text = "Update $Version"
+        $installed = (Get-PSTermInstalledAhead -State $State) -eq $Version
+        $button.Text = $(if ($installed) { "Restart for $Version" } else { "Update $Version" })
+        if ($State.Tips) {
+            $State.Tips.SetTip($button, $(if ($installed) { "PSTerm $Version is installed already; this window still runs $($State.LoadedVersion). Restart to use it." }
+                    else { 'A newer PSTerm has been released: see what is new and install it.' }))
+        }
         $width = [System.Windows.Forms.TextRenderer]::MeasureText($button.Text, $button.Font).Width + $button.Font.Height * 2
         $layout.ColumnStyles[$column].Width = $width
         $button.Visible = $true
@@ -38,13 +68,14 @@ function Start-PSTermUpdateCheck {
     if (Test-PSTermNewerVersion -Current $current -Candidate $known.version) { Show-PSTermUpdateNotice -State $State -Version $known.version }
     if (-not (Test-PSTermUpdateCheckDue -UpdateState $known)) { return }
 
-    $library = Get-Content -Raw -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'Update.ps1')
+    # The worker reads Update.ps1 itself: from a share that takes a moment, which the window should not wait for.
     $worker = [powershell]::Create()
-    [void]$worker.AddScript($library).AddStatement().AddScript({
-        param($url, $insecure)
+    [void]$worker.AddScript({
+        param($library, $url, $insecure)
         $ErrorActionPreference = 'Stop'
+        . ([scriptblock]::Create([System.IO.File]::ReadAllText($library)))
         Get-PSTermLatestRelease -Url $url -AllowInsecure:$insecure
-    }).AddArgument($Url).AddArgument([bool]$AllowInsecure)
+    }).AddArgument((Join-Path (Get-PSTermSourceFolder) 'Update.ps1')).AddArgument($Url).AddArgument([bool]$AllowInsecure)
     $handle = $worker.BeginInvoke()
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 500
@@ -132,6 +163,17 @@ function Invoke-PSTermUpdate {
     $theme = $State.Theme
     $title = 'PSTerm update'
     $current = Get-PSTermVersion
+    $ahead = Get-PSTermInstalledAhead -State $State
+    if ($ahead) {
+        # Nothing to download: only this window is old.
+        Show-PSTermUpdateNotice -State $State -Version $ahead
+        $live = @($State.Tabs | Where-Object { -not $_.Closed })
+        $closes = $(if ($live.Count -gt 0) { " $(Format-PSTermCount $live.Count 'session is' 'sessions are') still connected and will be closed." } else { '' })
+        $answer = Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title -Buttons YesNo -YesText 'Restart' -NoText 'Later' `
+            -Message "PSTerm $ahead is installed already; this window still runs $($State.LoadedVersion).$closes Restart now?"
+        if ($answer -eq 'Yes') { $State.RestartRequested = $true; $State.Form.Close() }
+        return
+    }
     try {
         $listed = Invoke-PSTermCloudFetch -State $State -Library 'Update.ps1' -Title $title -Message 'Asking GitHub for the newest release...' -Function 'Get-PSTermLatestRelease' -Arguments @{ Url = $Url; AllowInsecure = [bool]$AllowInsecure }
     }
@@ -164,6 +206,7 @@ function Invoke-PSTermUpdate {
     if (-not $installed) { return }
 
     Set-PSTermUpdateState -Root $State.Root -Version ''
+    Show-PSTermUpdateNotice -State $State
     [void](Show-PSTermMessage -Theme $theme -Owner $State.Form -Title $title `
         -Message "PSTerm $version is installed ($($installed.Files) files). PSTerm will now restart.`r`n`r`nThe replaced files are in:`r`n$($installed.Backup)")
     $State.RestartRequested = $true
@@ -184,7 +227,7 @@ function Show-PSTermUpdateProgress {
     $theme = $State.Theme
     $version = [string]$Release.Version
     $progress = [hashtable]::Synchronized(@{ Step = 'Start'; Done = 0L; Total = 0L; Cancel = $false })
-    $library = Get-Content -Raw -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'Update.ps1')
+    $library = Get-Content -Raw -LiteralPath (Join-Path (Get-PSTermSourceFolder) 'Update.ps1')
     $worker = [powershell]::Create()
     [void]$worker.AddScript($library).AddStatement().AddScript({
         param($release, $root, $insecure, $progress)

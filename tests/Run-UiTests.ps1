@@ -284,6 +284,29 @@ try {
         Remove-Item -LiteralPath (Get-PSTermUpdateStatePath -Root $state.Root) -Force
     }
 
+    Test-Case 'the Update button offers a restart once the update is in the folder of a window still running the old one' {
+        $button = $state.UpdateButton
+        $installed = Get-PSTermVersion
+        $loaded = $state.LoadedVersion
+        Assert-Equal $installed $loaded 'the version the window was made with'
+        try {
+            # As a window started before another one, or another PC, installed the update.
+            $state.LoadedVersion = '1.0.0'
+            Show-PSTermUpdateNotice -State $state -Version '99.0.0'
+            Pump 100
+            Assert-Equal 'Update 99.0.0' $button.Text 'a version that is not installed yet'
+            Update-PSTermRestartNotice -State $state
+            Assert-Equal "Restart for $installed" $button.Text
+            Show-PSTermUpdateNotice -State $state
+            Update-PSTermRestartNotice -State $state
+            Assert-True (-not $button.Visible) 'the button came back by itself'
+        }
+        finally {
+            $state.LoadedVersion = $loaded
+            Show-PSTermUpdateNotice -State $state
+        }
+    }
+
     Test-Case 'a folder the operator folded stays folded when the tree is rebuilt' {
         Reset-Store
         [void](Add-TestProfile 'a' 'Lab')

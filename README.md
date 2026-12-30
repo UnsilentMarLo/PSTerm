@@ -710,7 +710,15 @@ copying the folder to another machine carries the connections but not the passwo
 
 **PSTerm on a network share** works: Windows will not load the compiled core from most shares, so each PC builds
 its own on first start (a few seconds) and keeps it under `%LOCALAPPDATA%` in `PSTerm`, then `core`.
-If a start is slow, `%LOCALAPPDATA%\PSTerm\startup.log` says where the time of the last 30 starts went.
+While PSTerm starts, a small window says what it is doing. `%LOCALAPPDATA%\PSTerm\startup.log` notes what the
+last 10 starts did, step by step and with the time each took (**Menu > Open startup log**); it is what to send
+when a start is slow or fails. It holds folder paths and version numbers, no connection names or passwords.
+
+A release also carries the program files joined into one (`src\program.ps1`) and the core's sources in
+`src\Core.zip`, so that a share has few files to hand out. PSTerm goes back to the single files as soon as one is
+not the size it was packed from. From a share, the joined file is
+loaded as text rather than as a file (Windows PowerShell would otherwise ask the share about it over and over), so
+an entry in `psterm-errors.log` gives a line in `src\program.ps1` without naming the file.
 
 **Several PCs, one profile folder**: each save adds only what was changed on that PC to what is in the file,
 so two PSTerm windows do not undo each other's work, and what the other saved appears in the list within a

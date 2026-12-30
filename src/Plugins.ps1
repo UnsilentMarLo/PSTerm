@@ -47,7 +47,7 @@ function Get-PSTermPluginFolders {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root)
     @(
-        [pscustomobject]@{ Path = (Join-Path $PSScriptRoot 'Plugins'); Builtin = $true }
+        [pscustomobject]@{ Path = (Join-Path $(if ($PSScriptRoot) { $PSScriptRoot } else { $global:PSTermSourceRoot }) 'Plugins'); Builtin = $true }
         [pscustomobject]@{ Path = (Join-Path $Root 'Plugins'); Builtin = $false }
     )
 }
@@ -318,9 +318,15 @@ function Get-PSTermWorkerFunctions {
         except the window code, the plugin host itself, and the code that reads or writes the
         secret store, the settings and the connection file.
     #>
-    $src = $PSScriptRoot
-    foreach ($f in (Get-ChildItem Function:\ | Where-Object { $_.ScriptBlock -and $_.ScriptBlock.File })) {
+    $src = $(if ($PSScriptRoot) { $PSScriptRoot } else { $global:PSTermSourceRoot })
+    # Loaded from the joined program file, all functions are in that one file, or in none when it was loaded without
+    # its name: it says which file each came from. A function of neither kind is not handed out.
+    $joined = Get-Variable -Name PSTermProgramFile -ValueOnly -ErrorAction SilentlyContinue
+    $sources = Get-Variable -Name PSTermProgramSources -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($f in (Get-ChildItem Function:\ | Where-Object { $_.ScriptBlock })) {
         $file = $f.ScriptBlock.File
+        if ($sources -and $sources.ContainsKey($f.Name) -and (-not $file -or $file -eq $joined)) { $file = Join-Path $src $sources[$f.Name] }
+        if (-not $file -or $file -eq $joined) { continue }
         if (-not $file.StartsWith($src, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
         # A plain helper that sits in the store's file: Connect-PSTermDevice copies the profile with it (-AcceptHostKey).
         if ($f.Name -eq 'Copy-PSTermObject') { $f; continue }
@@ -338,7 +344,7 @@ function New-PSTermWorkerState {
         $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fn.Name, $fn.ScriptBlock.ToString())))
     }
     # The functions are made again from their text, so they cannot find the src folder (the templates are there) by themselves.
-    $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry('PSTermSourceRoot', $PSScriptRoot, 'The src folder of PSTerm')))
+    $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry('PSTermSourceRoot', $(if ($PSScriptRoot) { $PSScriptRoot } else { $global:PSTermSourceRoot }), 'The src folder of PSTerm')))
     $iss
 }
 

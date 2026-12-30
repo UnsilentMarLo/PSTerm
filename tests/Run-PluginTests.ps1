@@ -709,6 +709,7 @@ try { $Session.SendRaw("configure terminal`r"); $out += 'raw allowed' } catch { 
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'PresetTests.ps1')
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'ChangeReportTests.ps1')
     . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'SiteReportTests.ps1')
+    . (Join-Path (Join-Path $PSScriptRoot 'Fixtures') 'ProgramFileTests.ps1')
 }
 finally { Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue }
 
