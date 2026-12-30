@@ -138,6 +138,19 @@ if ($Sign) {
     }
 }
 
+# ------------------------------------------------------ one program file -----
+
+# The program files joined into one, for a quick start from a share. After signing, which changes their sizes.
+$joined = & (Join-Path $PSScriptRoot 'New-PSTermProgramFile.ps1') -Root $Output
+Write-Host "Joined $($joined.Files) program files into src\program.ps1 ($([math]::Round($joined.Bytes / 1KB)) KB)." -ForegroundColor Green
+if ($Sign) {
+    $certificate = (Get-AuthenticodeSignature -LiteralPath (Join-Path $Output 'PSTerm.ps1')).SignerCertificate
+    if ($certificate) {
+        $signed = Set-AuthenticodeSignature -FilePath $joined.Path -Certificate $certificate -HashAlgorithm SHA256
+        if ($signed.Status -notin 'Valid', 'UnknownError') { throw "src\program.ps1 could not be signed: $($signed.StatusMessage)" }
+    }
+}
+
 # ------------------------------------------------------------------ exe -----
 
 if ($Exe) {
@@ -198,6 +211,7 @@ $check | ForEach-Object { Write-Host "  $_" }
 if ($LASTEXITCODE -ne 0) {
     throw "The packaged copy failed its own installation check."
 }
+if (-not ($check -match '^Program files\s*: from one file')) { throw 'The packaged copy did not start from its joined program file.' }
 
 $total = [math]::Round((Get-ChildItem -LiteralPath $Output -Recurse -File |
     Measure-Object -Property Length -Sum).Sum / 1MB, 2)

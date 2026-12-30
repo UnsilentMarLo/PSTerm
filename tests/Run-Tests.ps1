@@ -1536,17 +1536,30 @@ Test-Case 'on a share the key of the compiled core comes from the folder listing
     finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
-Test-Case 'the start log says where the time went and keeps the last 30 starts' {
+Test-Case 'the start log writes each step as it happens and keeps the last 10 starts' {
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ('usl-' + [guid]::NewGuid().ToString('N'))
     try {
         $log = Join-Path $work 'startup.log'
-        foreach ($i in 1..32) { Write-PSTermStartLog -Marks @('core', 1.5, 'window', $i) -Root 'R:\PSTerm' -Path $log }
+        [void][System.IO.Directory]::CreateDirectory($work)
+        [System.IO.File]::WriteAllText($log, "2026-12-01 08:00:00  total 3.0 s  (core 1.0)  the one-line note of an older version`r`n")
+        foreach ($i in 1..12) {
+            Start-PSTermStartLog -Before 1.5 -Path $log
+            Write-PSTermStartNote "start $i began"
+            Write-PSTermStartNote "start $i`r`nsecond line"
+        }
         $lines = @(Get-Content -LiteralPath $log)
-        Assert-Equal 30 $lines.Count
-        Assert-True ($lines[-1] -match 'total 33\.5 s  \(core 1\.5, window 32\.0\).*R:\\PSTerm$') $lines[-1]
-        Write-PSTermStartLog -Marks @('core', 1) -Path (Join-Path $work 'startup.log\not-possible')    # must not throw
+        Assert-Equal 10 @($lines | Where-Object { $_ -like '=== PSTerm start *' }).Count 'starts kept'
+        Assert-Equal 30 $lines.Count 'lines'
+        Assert-True ($lines[1] -match 'at +1\.\d\d s  \(\+1\.\d\d\)  start 3 began$') $lines[1]
+        Assert-True ($lines[-1] -match 'start 12 \| second line$') $lines[-1]
+        Start-PSTermStartLog -Path (Join-Path $work 'startup.log\not-possible')    # must not throw
+        Write-PSTermStartNote 'nowhere'
+        Assert-Equal 30 @(Get-Content -LiteralPath $log).Count 'a note went to the log of an earlier start'
     }
-    finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    finally {
+        $script:PSTermStartLog = $null
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Test-Case 'PSTerm on a share, or with a DLL Windows blocks, builds and loads the core on this PC' {

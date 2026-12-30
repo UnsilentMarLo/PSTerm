@@ -44,3 +44,7 @@ macos-linux/dist/
 
 # macOS folder settings
 .DS_Store
+
+# made for a release by build/New-PSTermProgramFile.ps1
+/src/program.ps1
+/src/Core.zip

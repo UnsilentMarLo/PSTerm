@@ -207,7 +207,7 @@ function Start-PSTermRolloutStage {
         $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fn.Name, $fn.ScriptBlock.ToString())))
     }
     # The functions are made again from their text, so they cannot find the src folder (the templates are there) by themselves.
-    $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry('PSTermSourceRoot', $PSScriptRoot, 'The src folder of PSTerm')))
+    $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry('PSTermSourceRoot', $(if ($PSScriptRoot) { $PSScriptRoot } else { $global:PSTermSourceRoot }), 'The src folder of PSTerm')))
     $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Min([int]$o.ThrottleLimit, [Math]::Max(1, @($Item).Count)), $iss, $Host)
     $pool.Open()
 

@@ -30,7 +30,7 @@ function Get-PSTermDriver {
 
     $candidates = @()
     if ($Root) { $candidates += (Join-Path $Root "Drivers\$Name.json") }
-    $candidates += (Join-Path $PSScriptRoot "Drivers\$Name.json")
+    $candidates += (Join-Path $(if ($PSScriptRoot) { $PSScriptRoot } else { $global:PSTermSourceRoot }) "Drivers\$Name.json")
 
     $path = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $path) { throw "There is no device driver called '$Name'." }
@@ -55,7 +55,7 @@ function Get-PSTermDriverList {
     $seen = @{}
     $folders = @()
     if ($Root) { $folders += (Join-Path $Root 'Drivers') }
-    $folders += (Join-Path $PSScriptRoot 'Drivers')
+    $folders += (Join-Path $(if ($PSScriptRoot) { $PSScriptRoot } else { $global:PSTermSourceRoot }) 'Drivers')
     foreach ($folder in $folders) {
         if (-not (Test-Path -LiteralPath $folder)) { continue }
         foreach ($f in (Get-ChildItem -LiteralPath $folder -Filter '*.json' -File | Sort-Object Name)) {

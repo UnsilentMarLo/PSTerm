@@ -117,6 +117,8 @@ function New-PSTermMainWindow {
         KeyMap      = $null
         # The profile in use, by its name in Menu > Profile ('' for Default): shown in the window title.
         ProfileName = (Get-PSTermProfileName -Root $Root)
+        # The version this window runs: the files may be updated under it, by another window or another PC.
+        LoadedVersion = (Get-PSTermVersion)
         DetectedPorts = @()
     }
 
@@ -845,6 +847,9 @@ function New-PSTermMainWindow {
         if ($state.Ports) { $state.Ports.Dispose() }
         Save-PSTermWindowLayout -State $state -Closing
     }.GetNewClosure())
+
+    # Back at this window: an update offered here may have been installed meanwhile.
+    $form.Add_Activated({ Update-PSTermRestartNotice -State $state }.GetNewClosure())
 
     $form.Add_Shown({
         [PSTerm.Render.FontProbe]::Warm()

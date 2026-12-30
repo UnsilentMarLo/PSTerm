@@ -1605,6 +1605,7 @@ function Show-PSTermCommandPalette {
     Add-Command 'Create shortcuts...'    'Desktop and Start menu'      { Show-PSTermShortcutDialog -State $State }.GetNewClosure()
     Add-Command 'Check for updates'      'Newer release of PSTerm'     { Invoke-PSTermUpdate -State $State }.GetNewClosure()
     Add-Command 'Open PSTerm folder' 'Profiles, logs and settings' { Start-Process explorer.exe $State.Root }.GetNewClosure()
+    Add-Command 'Open startup log'   'What the last 10 starts did, and how long' { Show-PSTermStartLog -State $State }.GetNewClosure()
     Add-Command 'About PSTerm'           'Version and license'         { Show-PSTermAbout -State $State }.GetNewClosure()
     Add-Command 'Exit PSTerm'            'Close window'            { $State.Form.Close() }.GetNewClosure() -Words 'quit'
 
@@ -2101,6 +2102,7 @@ function Show-PSTermMenu {
     Add-PSTermSnippetBarMenuItem -State $State -Menu $menu
     [void](Add-MenuItem 'Customize toolbar...' { Show-PSTermToolbarDialog -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Open PSTerm folder' { Start-Process explorer.exe $State.Root }.GetNewClosure())
+    [void](Add-MenuItem 'Open startup log' { Show-PSTermStartLog -State $State }.GetNewClosure())
     [void](Add-MenuItem 'Check for updates' { Invoke-PSTermUpdate -State $State }.GetNewClosure())
     [void]$menu.Items.Add('-')
     [void](Add-MenuItem 'About PSTerm' { Show-PSTermAbout -State $State }.GetNewClosure())
@@ -2227,6 +2229,20 @@ function Merge-PSTermImported {
     $added
 }
 
+function Show-PSTermStartLog {
+    <# Open the note of the last starts (%LOCALAPPDATA%\PSTerm\startup.log) in Notepad. #>
+    param([Parameter(Mandatory)]$State, [string]$Path = '')
+
+    if (-not $Path) { $Path = $env:PSTERM_START_LOG }
+    if (-not $Path) { $Path = Join-Path $env:LOCALAPPDATA 'PSTerm\startup.log' }
+    if (-not (Test-Path -LiteralPath $Path)) {
+        Set-PSTermStatusMessage -State $State -Message "There is no startup log yet: $Path" -Level Warning
+        return
+    }
+    Start-Process -FilePath notepad.exe -ArgumentList ('"{0}"' -f $Path)
+    Set-PSTermStatusMessage -State $State -Message "Startup log: $Path"
+}
+
 function Show-PSTermAbout {
     param([Parameter(Mandatory)]$State)
 
@@ -2242,7 +2258,7 @@ function Show-PSTermAbout {
             }) -join "`r`n")
 
     $message = @"
-PSTerm $(Get-PSTermVersion) - a native PowerShell terminal
+PSTerm $($State.LoadedVersion) - a native PowerShell terminal
 
 PowerShell : $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))
 Pseudo-console : $ptyState

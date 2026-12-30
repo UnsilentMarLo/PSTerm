@@ -20,7 +20,7 @@ function Invoke-PSTermCloudFetch {
         [string]$Library = 'CloudLmc.ps1'
     )
 
-    $source = Get-Content -Raw -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) $Library)
+    $source = Get-Content -Raw -LiteralPath (Join-Path (Get-PSTermSourceFolder) $Library)
     $worker = [powershell]::Create()
     [void]$worker.AddScript($source).AddStatement().AddScript({
         param($name, $arguments)
